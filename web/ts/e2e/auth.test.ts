@@ -61,25 +61,7 @@ describe("authenticated Chromium server", () => {
       env: environment,
       encoding: "utf8",
     }).trim();
-    const keyPath = join(root, "localhost-key.pem");
-    const certificatePath = join(root, "localhost-cert.pem");
-    execFileSync("openssl", [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-keyout",
-      keyPath,
-      "-out",
-      certificatePath,
-      "-days",
-      "1",
-      "-nodes",
-      "-subj",
-      "/CN=localhost",
-      "-addext",
-      "subjectAltName=DNS:localhost,DNS:evil.localhost",
-    ], { cwd: process.cwd(), env: environment, stdio: "ignore" });
+    const tlsFixture = new URL("../../../tests/fixtures/browser-tls/", import.meta.url);
 
     let server: ChildProcess | undefined;
     let browser: Browser | undefined;
@@ -104,7 +86,10 @@ describe("authenticated Chromium server", () => {
         serverOutput,
       );
       proxy = createHttpsServer(
-        { key: await readFile(keyPath), cert: await readFile(certificatePath) },
+        {
+          key: await readFile(new URL("localhost-key.pem", tlsFixture)),
+          cert: await readFile(new URL("localhost-cert.pem", tlsFixture)),
+        },
         (incoming, outgoing) => {
           if (incoming.headers.host === `evil.localhost:${publicPort}` && incoming.url === "/iframe-ceremony") {
             outgoing.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
