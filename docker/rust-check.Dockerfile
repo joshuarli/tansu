@@ -1,5 +1,5 @@
 FROM alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-COPY --from=oci.17166969.xyz/owned-tools@sha256:aaec19e7a44cbc53b40db2d22093600ee888689b89be94da90e5398ed02f1883 /opt/laputa /opt/laputa
+COPY --from=oci.17166969.xyz/owned-tools@sha256:1a023331b62335ec0929d75f884501d4dd67c6a5f50e75dc731acfdacd75cdfe /opt/laputa /opt/laputa
 ENV PATH=$PATH:/opt/laputa/bin
 
 ARG TARGET=x86_64-unknown-linux-musl
@@ -16,7 +16,6 @@ RUN apk add --no-cache \
   ca-certificates=20261020-r0 \
   curl=8.23.0-r0 \
   musl-dev=1.2.6-r3 \
-  openssl=3.5.9-r2 \
   tar=1.35-r5 \
   xz=5.8.4-r0
 
@@ -62,7 +61,7 @@ COPY rust-toolchain.toml /tmp/toolchain/rust-toolchain.toml
 RUN cd /tmp/toolchain && rustup show active-toolchain && rustup target add "${TARGET}"
 RUN cd /tmp/toolchain && cargo install --locked --target "${TARGET}" --version 3.1.2 --root /usr/local jaq
 
-COPY scripts/build-sqlite-static.sh /tmp/build-sqlite-static.sh
-RUN CC=/usr/local/bin/tansu-clang sh /tmp/build-sqlite-static.sh /opt/tansu-sqlite
+COPY scripts/build-sqlite-static.sh scripts/sha3-file.py /tmp/
+RUN PATH="/opt/laputa/cpython/bin:$PATH" CC=/usr/local/bin/tansu-clang sh /tmp/build-sqlite-static.sh /opt/tansu-sqlite
 
 WORKDIR /work

@@ -1,4 +1,5 @@
 FROM alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 AS build
+COPY --from=oci.17166969.xyz/owned-tools@sha256:1a023331b62335ec0929d75f884501d4dd67c6a5f50e75dc731acfdacd75cdfe /opt/laputa/cpython /opt/laputa/cpython
 
 ARG TARGET=x86_64-unknown-linux-musl
 ARG TARGETARCH
@@ -16,7 +17,6 @@ RUN apk add --no-cache \
   curl=8.23.0-r0 \
   file=5.47-r2 \
   musl-dev=1.2.6-r3 \
-  openssl=3.5.9-r2 \
   pax-utils=1.3.9-r1 \
   tar=1.35-r5 \
   xz=5.8.4-r0
@@ -71,7 +71,7 @@ COPY scripts ./scripts
 COPY web/dist ./web/dist
 
 RUN rustup target add "${TARGET}"
-RUN CC=/usr/local/bin/tansu-clang scripts/build-sqlite-static.sh /opt/tansu-sqlite
+RUN PATH="/opt/laputa/cpython/bin:$PATH" CC=/usr/local/bin/tansu-clang scripts/build-sqlite-static.sh /opt/tansu-sqlite
 RUN if [ "${CARGO_PROFILE}" = "release" ]; then \
     cargo build --locked --release --target "${TARGET}" --bin tansu; \
   else \
