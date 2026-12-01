@@ -20,12 +20,10 @@ cleanup() {
   fi
 }
 
+script_dir=$(dirname "$0")
+
 sha3_file() {
-  if openssl list -digest-commands 2>/dev/null | grep -Eq '(^|[[:space:]])sha3-256($|[[:space:]])'; then
-    openssl dgst -sha3-256 "$1" | awk '{print $NF}'
-  else
-    python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha3_256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$1"
-  fi
+  python3 "$script_dir/sha3-file.py" "$1"
 }
 
 trap cleanup 0
