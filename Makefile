@@ -13,6 +13,9 @@ STATSCTL ?=
 STATS_ENV = STATS_ORIGIN="$(STATS_ORIGIN)" STATS_DEPLOY_TOKEN_FILE="$(STATS_DEPLOY_TOKEN_FILE)" STATSCTL="$(STATSCTL)"
 SQLITE_STATIC_DIR ?= $(CURDIR)/.work/sqlite-static
 AUTH_DRILL_BIN ?= $(CURDIR)/.work/dist/x86_64-unknown-linux-musl/tansu
+KACHE_BIN_DIR ?=
+KACHE_CACHE_DIR ?=
+KACHE_DOCKER_ARGS := $(if $(KACHE_BIN_DIR),-v "$(KACHE_BIN_DIR)/kache:/usr/local/bin/kache:ro" -v "$(KACHE_BIN_DIR)/kache-engine:/usr/local/bin/kache-engine:ro" -e RUSTC_WRAPPER=kache) $(if $(KACHE_CACHE_DIR),-v "$(KACHE_CACHE_DIR):/kache" -e KACHE_CACHE_DIR=/kache --tmpfs /kache-runtime -e KACHE_RUNTIME_DIR=/kache-runtime)
 
 setup:
 	pnpm install --frozen-lockfile
@@ -77,7 +80,7 @@ test: types-check test-ts test-rs
 # CI's Linux job: Rust check and tests for the supported musl target, in the
 # tansu-rust-check image the workflow builds first.
 test-ci:
-	docker run --rm --platform linux/amd64 -v "$(CURDIR):/work" -v "$(CURDIR)/.work/tmp/cargo-target:/target" \
+	docker run --rm --platform linux/amd64 $(KACHE_DOCKER_ARGS) -v "$(CURDIR):/work" -v "$(CURDIR)/.work/tmp/cargo-target:/target" \
 	  -e CARGO_TARGET_DIR=/target -w /work tansu-rust-check \
 	  sh -c 'cargo check --locked --workspace --target x86_64-unknown-linux-musl && cargo test --locked --workspace --target x86_64-unknown-linux-musl'
 
