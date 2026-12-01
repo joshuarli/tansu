@@ -82,7 +82,7 @@ test: types-check test-ts test-rs
 test-ci:
 	docker run --rm --platform linux/amd64 $(KACHE_DOCKER_ARGS) -v "$(CURDIR):/work" -v "$(CURDIR)/.work/tmp/cargo-target:/target" \
 	  -e CARGO_TARGET_DIR=/target -w /work tansu-rust-check \
-	  sh -c 'cargo check --locked --workspace --target x86_64-unknown-linux-musl && cargo test --locked --workspace --target x86_64-unknown-linux-musl'
+	  sh -c 'cargo check --locked --workspace --target x86_64-unknown-linux-musl && { echo "== kache diag =="; ls -l /opt/tansu-sqlite/lib; cat /target/x86_64-unknown-linux-musl/debug/build/libsqlite3-sys-*/output; } ; cargo test --locked --workspace --target x86_64-unknown-linux-musl'
 
 test-ts: setup
 	pnpm run test
