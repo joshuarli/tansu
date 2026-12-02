@@ -170,6 +170,8 @@ lockfileVersion: '9.0'
 settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
+patchedDependencies:
+  rolldown@1.2.18: 7419722fade952447936c485058b84e5dd065c300be33764bd34c2b0d3665576
 
 importers:
 
@@ -1247,7 +1249,7 @@ snapshots:
       picocolors: 1.1.1
       source-map-js: 1.2.2
 
-  rolldown@1.2.18:
+  rolldown@1.2.18(patch_hash=7419722fade952447936c485058b84e5dd065c300be33764bd34c2b0d3665576):
     dependencies:
       '@oxc-project/types': 0.156.0
       '@rolldown/pluginutils': 1.0.1
@@ -1300,7 +1302,7 @@ snapshots:
       lightningcss: 1.33.0
       picomatch: 4.0.7
       postcss: 8.5.32
-      rolldown: 1.2.18
+      rolldown: 1.2.18(patch_hash=7419722fade952447936c485058b84e5dd065c300be33764bd34c2b0d3665576)
       tinyglobby: 0.2.17
     optionalDependencies:
       '@types/node': 26.6.6

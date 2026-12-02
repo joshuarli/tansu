@@ -101,8 +101,11 @@ Generate and verify Linux Chromium and WebKit screenshot baselines with:
 make update-e2e-baselines-linux
 ```
 
-The target uses the Playwright `v1.64.0-noble` image and the Node version from
-`.node-version` on `linux/amd64`. It writes four screenshots under each of
+The target uses the pinned Playwright Noble image and owned Node release in
+[`docker/linux-e2e-baselines.Dockerfile`](../docker/linux-e2e-baselines.Dockerfile).
+Playwright supplies the glibc browsers and pnpm. The target runs the Node version
+from `.node-version` as musl, and `pnpm-workspace.yaml` selects the matching musl
+native add-ons. It runs on `linux/amd64`. The target writes four screenshots under each of
 `web/ts/e2e/baselines/chromium-linux/` and
 `web/ts/e2e/baselines/webkit-linux/`. The target sets
 `TANSU_UPDATE_BASELINES=1` to write them, then reruns the test without the

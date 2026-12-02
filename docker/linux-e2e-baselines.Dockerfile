@@ -1,16 +1,14 @@
+FROM oci.17166969.xyz/fleet/alpine@sha256:18e8d8bac0133eb0e38c6c29bf0ec278fab454b3af55de7326ef5b7afbddb793 AS node
 ARG NODE_VERSION
-FROM node:${NODE_VERSION}-bookworm@sha256:b7087bc4d973034b30854b378ba107f9fab622b47514cb7e2592e41b8bab8d49 AS node
-FROM mcr.microsoft.com/playwright:v1.65.0-noble@sha256:9beb546099e11f52d62e505537914870e01a67e0e6b00ae41da4775324e73dbe
-
-COPY --from=node /usr/local/bin/node /usr/local/bin/node
-ARG NODE_VERSION
-RUN test "$(node --version)" = "v${NODE_VERSION}"
-
 ARG PNPM_VERSION
-
-RUN apt-get update \
-  && apt-get install --yes --no-install-recommends curl \
-  && rm -rf /var/lib/apt/lists/*
+RUN NODE_VERSION="${NODE_VERSION:-}" \
+  && apk add --no-cache ca-certificates-bundle curl libgcc=15.2.0-r5 tar xz \
+  && curl --proto '=https' --tlsv1.2 -fsSL \
+    "https://github.com/laputa-systems/node-build/releases/download/release-ff57bab5e5c90bf9012c4516b781b07c2d34b790/node-${NODE_VERSION}-x86_64-unknown-linux-musl.tar.xz" \
+    -o /tmp/node.tar.xz \
+  && echo 'c695dc34a73b6918989250c6d8bf778c7e6b1f9a81badb29e7a64067e0db5e3b  /tmp/node.tar.xz' | sha256sum -c - \
+  && tar -xJf /tmp/node.tar.xz -C /opt \
+  && rm /tmp/node.tar.xz
 
 RUN curl --proto '=https' --tlsv1.2 -fsSL \
     "https://github.com/pnpm/pnpm/releases/download/v${PNPM_VERSION}/pnpm-linux-x64.tar.gz" \
@@ -19,5 +17,26 @@ RUN curl --proto '=https' --tlsv1.2 -fsSL \
   && tar -xzf /tmp/pnpm.tar.gz -C /usr/local/bin pnpm \
   && chmod 0755 /usr/local/bin/pnpm \
   && rm /tmp/pnpm.tar.gz
+
+RUN NODE_VERSION="${NODE_VERSION:-}"; \
+  set -eu; \
+  node_version="$(/opt/node/bin/node --version)"; \
+  test "$node_version" = "v${NODE_VERSION}"
+
+FROM mcr.microsoft.com/playwright:v1.65.0-noble@sha256:9beb546099e11f52d62e505537914870e01a67e0e6b00ae41da4775324e73dbe
+
+COPY --from=node /lib/libc.musl-x86_64.so.1 /lib/libc.musl-x86_64.so.1
+RUN ln -s libc.musl-x86_64.so.1 /lib/ld-musl-x86_64.so.1 \
+  && ln -s libc.musl-x86_64.so.1 /lib/libc.so
+COPY --from=node /usr/lib/libgcc_s.so.1 /opt/laputa/musl/libgcc_s.so.1
+RUN printf '/opt/laputa/musl:/lib:/usr/local/lib:/usr/lib\n' > /etc/ld-musl-x86_64.path
+COPY --from=node /opt/node/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/bin/pnpm /usr/local/bin/pnpm
+ARG NODE_VERSION
+RUN NODE_VERSION="${NODE_VERSION:-}"; \
+  set -eu; \
+  node_version="$(node --version)"; \
+  test "$node_version" = "v${NODE_VERSION}" \
+  && pnpm --version
 
 WORKDIR /work
