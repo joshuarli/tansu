@@ -1,6 +1,8 @@
 ---
 allowBuilds:
   esbuild: true
+patchedDependencies:
+  'rolldown@1.2.18': patches/rolldown@1.2.18.patch
 supportedArchitectures:
   os:
     - darwin

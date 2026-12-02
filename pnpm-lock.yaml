@@ -170,6 +170,8 @@ lockfileVersion: '9.0'
 settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
+patchedDependencies:
+  rolldown@1.2.18: 7419722fade952447936c485058b84e5dd065c300be33764bd34c2b0d3665576
 
 importers:
 
@@ -673,7 +675,7 @@ packages:
     resolution: {integrity: sha512-LJlKCCAUFKOuZxipUdYw1NzIITEsPcgyOG9LkvRJvuKj/bRzbuRY0ARXvL0pWGpsZvn8jku+LMep2eU0seHp8g==, tarball: https://npm.17166969.xyz/current/-/tarballs/2c994a08201414a3ae6718a951d630d4dcc821312c3dc832386f4b92f449bee2a3fdb4736ee458d00457bcbd29586a6c66f9fc8e4bbe2cc7a9d9e534b1e1e9f2.tgz}
     engines: {node: ^10 || ^12 || >=14}
 
-  rolldown@1.2.18:
+  rolldown@1.2.18(patch_hash=7419722fade952447936c485058b84e5dd065c300be33764bd34c2b0d3665576):
     resolution: {integrity: sha512-C1uuT3UR60SShuCaPQFAAZyefJCWZlAKB02BV3BuPE2Rs4fevRQltEKoFO2tV5W9/eJhU5RieV6vJj3euulfNQ==, tarball: https://npm.17166969.xyz/current/-/tarballs/0b5bae4f7511eb449286e09a3d0140019c9e7c909666500a074d8157706e3c4d91b387debd1425b442a814edad5795bdfde261539462795eaf263ddebae95f35.tgz}
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
@@ -1300,7 +1302,7 @@ snapshots:
       lightningcss: 1.33.0
       picomatch: 4.0.7
       postcss: 8.5.32
-      rolldown: 1.2.18
+      rolldown: 1.2.18(patch_hash=7419722fade952447936c485058b84e5dd065c300be33764bd34c2b0d3665576)
       tinyglobby: 0.2.17
     optionalDependencies:
       '@types/node': 26.6.6

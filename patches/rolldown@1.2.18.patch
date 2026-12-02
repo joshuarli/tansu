@@ -1,0 +1,47 @@
+diff --git a/dist/shared/binding-0QzXBMwt.mjs b/dist/shared/binding-0QzXBMwt.mjs
+index 01bc770..1388bd1 100644
+--- a/dist/shared/binding-0QzXBMwt.mjs
++++ b/dist/shared/binding-0QzXBMwt.mjs
+@@ -31,8 +31,8 @@ var require_binding = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+ 	const isMusl = () => {
+ 		let musl = false;
+ 		if (process.platform === "linux") {
+-			musl = isMuslFromFilesystem();
+-			if (musl === null) musl = isMuslFromReport();
++			musl = isMuslFromReport();
++			if (musl === null) musl = isMuslFromFilesystem();
+ 			if (musl === null) musl = isMuslFromChildProcess();
+ 		}
+ 		return musl;
+@@ -46,17 +46,27 @@ var require_binding = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+ 		}
+ 	};
+ 	const isMuslFromReport = () => {
++		const reportApi = process.report;
++		if (!reportApi || typeof reportApi.getReport !== "function") return null;
+ 		let report = null;
+-		if (process.report && typeof process.report.getReport === "function") {
+-			process.report.excludeNetwork = true;
+-			report = process.report.getReport();
++		let excludeNetwork;
++		try {
++			excludeNetwork = reportApi.excludeNetwork;
++			reportApi.excludeNetwork = true;
++			report = reportApi.getReport();
++		} catch {
++			return null;
++		} finally {
++			try {
++				reportApi.excludeNetwork = excludeNetwork;
++			} catch {}
+ 		}
+ 		if (!report) return null;
+ 		if (report.header && report.header.glibcVersionRuntime) return false;
+ 		if (Array.isArray(report.sharedObjects)) {
+ 			if (report.sharedObjects.some(isFileMusl)) return true;
+ 		}
+-		return false;
++		return null;
+ 	};
+ 	const isMuslFromChildProcess = () => {
+ 		try {
