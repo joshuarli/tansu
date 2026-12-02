@@ -2,7 +2,7 @@ FROM oci.17166969.xyz/fleet/alpine@sha256:18e8d8bac0133eb0e38c6c29bf0ec278fab454
 ARG NODE_VERSION
 ARG PNPM_VERSION
 RUN NODE_VERSION="${NODE_VERSION:-}" \
-  && apk add --no-cache ca-certificates-bundle curl tar xz \
+  && apk add --no-cache ca-certificates-bundle curl libgcc=15.2.0-r5 tar xz \
   && curl --proto '=https' --tlsv1.2 -fsSL \
     "https://github.com/laputa-systems/node-build/releases/download/release-ff57bab5e5c90bf9012c4516b781b07c2d34b790/node-${NODE_VERSION}-x86_64-unknown-linux-musl.tar.xz" \
     -o /tmp/node.tar.xz \
@@ -28,6 +28,8 @@ FROM mcr.microsoft.com/playwright:v1.65.0-noble@sha256:9beb546099e11f52d62e50553
 COPY --from=node /lib/libc.musl-x86_64.so.1 /lib/libc.musl-x86_64.so.1
 RUN ln -s libc.musl-x86_64.so.1 /lib/ld-musl-x86_64.so.1 \
   && ln -s libc.musl-x86_64.so.1 /lib/libc.so
+COPY --from=node /usr/lib/libgcc_s.so.1 /opt/laputa/musl/libgcc_s.so.1
+RUN printf '/opt/laputa/musl:/lib:/usr/local/lib:/usr/lib\n' > /etc/ld-musl-x86_64.path
 COPY --from=node /opt/node/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/bin/pnpm /usr/local/bin/pnpm
 ARG NODE_VERSION
