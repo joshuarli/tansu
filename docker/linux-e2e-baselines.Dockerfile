@@ -1,8 +1,9 @@
 FROM oci.17166969.xyz/fleet/alpine@sha256:18e8d8bac0133eb0e38c6c29bf0ec278fab454b3af55de7326ef5b7afbddb793 AS node
+ADD --checksum=sha256:720a05ea4b6dbac75d19bb8fd9540e5083a429f0023aeb2bb08f19f97a1eb8dd https://mirror.17166969.xyz/current/alpine/keys/stuff-078fd572.rsa.pub /etc/apk/keys/stuff-078fd572.rsa.pub
 ARG NODE_VERSION
 ARG PNPM_VERSION
 RUN NODE_VERSION="${NODE_VERSION:-}" \
-  && apk add --no-cache ca-certificates-bundle curl libgcc=15.2.0-r5 tar xz \
+  && apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community ca-certificates-bundle curl libgcc=15.2.0-r5 tar xz \
   && curl --proto '=https' --tlsv1.2 -fsSL \
     "https://github.com/laputa-systems/node-build/releases/download/release-ff57bab5e5c90bf9012c4516b781b07c2d34b790/node-${NODE_VERSION}-x86_64-unknown-linux-musl.tar.xz" \
     -o /tmp/node.tar.xz \
