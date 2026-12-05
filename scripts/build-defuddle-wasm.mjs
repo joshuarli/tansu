@@ -42,13 +42,11 @@ const repositoryRoot = resolve(import.meta.dirname, ".."),
     process.env.WASM_OPT,
     "wasm-opt",
     "/opt/homebrew/opt/binaryen/bin/wasm-opt",
-    "/usr/local/opt/binaryen/bin/wasm-opt",
   ].filter((wasmOptCandidate) => wasmOptCandidate);
 
 const prebuiltWasmBindgenReleases = {
   "0.2.129": {
     "aarch64-apple-darwin": "81d4a23d56b3c3eb8187658329116d50e0b228a93b343825fb71f70179051cd1",
-    "x86_64-apple-darwin": "7e028879a68ec53dae14048b55cc5215f6df75b17a9c1426fac8fa086d3202fd",
     "aarch64-unknown-linux-musl": "2ed4351c35dd9440308bbb02767d47ea278efe851a52465300f3c94f5b6c2a87",
     "x86_64-unknown-linux-musl": "82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e",
   },
@@ -60,8 +58,8 @@ function prebuiltWasmBindgenTarget() {
   if (!hostArchitecture) {
     return undefined;
   }
-  if (process.platform === "darwin") {
-    return `${hostArchitecture}-apple-darwin`;
+  if (process.platform === "darwin" && hostArchitecture === "aarch64") {
+    return "aarch64-apple-darwin";
   }
   if (process.platform === "linux") {
     return `${hostArchitecture}-unknown-linux-musl`;
