@@ -5,9 +5,9 @@ ARG PNPM_VERSION
 RUN NODE_VERSION="${NODE_VERSION:-}" \
   && apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community ca-certificates-bundle curl libgcc=15.2.0-r5 tar xz \
   && curl --proto '=https' --tlsv1.2 -fsSL \
-    "https://github.com/laputa-systems/node-build/releases/download/release-ff57bab5e5c90bf9012c4516b781b07c2d34b790/node-${NODE_VERSION}-x86_64-unknown-linux-musl.tar.xz" \
+    "https://github.com/laputa-systems/node-build/releases/download/release-0d7ecf8ade21af425f7a2c76b8edf74433f75d33/node-${NODE_VERSION}-x86_64-unknown-linux-musl.tar.xz" \
     -o /tmp/node.tar.xz \
-  && echo 'c695dc34a73b6918989250c6d8bf778c7e6b1f9a81badb29e7a64067e0db5e3b  /tmp/node.tar.xz' | sha256sum -c - \
+  && echo 'c05f4617182ab56c699da60e8c633d75427ab73fe9f1c2ad7c1b0a06f05c8537  /tmp/node.tar.xz' | sha256sum -c - \
   && tar -xJf /tmp/node.tar.xz -C /opt \
   && rm /tmp/node.tar.xz
 
