@@ -92,7 +92,7 @@ jobs:
           lock: .github/tools.lock.json
 
       - id: kache-store
-        uses: laputa-systems/buildlib/kache-restore@e17359d523dcc5eaa2639e675b98c40b3a17294d # v0.5.0
+        uses: laputa-systems/buildlib/kache-restore@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
         with:
           target: native
 
@@ -100,12 +100,6 @@ jobs:
         run: |
           mkdir -p "$KACHE_CACHE_DIR"
           make test-ci
-
-      - uses: laputa-systems/buildlib/kache-save@e17359d523dcc5eaa2639e675b98c40b3a17294d # v0.5.0
-        with:
-          key: ${{ steps.kache-store.outputs.key }}
-          cache-hit: ${{ steps.kache-store.outputs.cache-hit }}
-          container: true
 
       - name: Install browser dependencies
         run: pnpm run playwright:install
@@ -115,13 +109,13 @@ jobs:
       - name: Build e2e server binary
         run: |
           pnpm run build:dev
-          docker run --rm --platform linux/amd64 \
-            -v "$PWD:/work" \
-            -v "$PWD/.work/tmp/cargo-target:/target" \
-            -e CARGO_TARGET_DIR=/target \
-            -w /work \
-            tansu-rust-check \
-            cargo build --locked --bin tansu --target x86_64-unknown-linux-musl
+          make build-e2e-server
+
+      - uses: laputa-systems/buildlib/kache-save@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
+        with:
+          key: ${{ steps.kache-store.outputs.key }}
+          cache-hit: ${{ steps.kache-store.outputs.cache-hit }}
+          container: true
 
       - name: Build e2e image
         run: |
