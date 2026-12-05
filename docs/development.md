@@ -125,7 +125,7 @@ The build reads `../defuddle-rs` by default when present; set `DEFUDDLE_RS_DIR`
 to use another checkout. When neither is set and no sibling checkout exists, it
 clones and checks out a pinned defuddle-rs revision into `.work/defuddle-rs`.
 It installs the matching `wasm-bindgen` CLI and `wasm32-unknown-unknown` target
-when needed. On macOS arm64 and x86_64, and Linux arm64 and x86_64, the build
+when needed. On macOS arm64 and Linux arm64 and x86_64, the build
 downloads a checksum-verified CLI release when one is available. It caches the
 executable under `$CARGO_HOME/wasm-bindgen-cli/<version>/<target>`. Other
 platforms and CLI versions use `cargo install` into the same versioned cache.
