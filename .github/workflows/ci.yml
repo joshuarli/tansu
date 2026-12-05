@@ -96,10 +96,11 @@ jobs:
         with:
           target: native
 
+      - name: Create kache cache directory
+        run: mkdir -p "$KACHE_CACHE_DIR"
+
       - name: Rust check and tests
-        run: |
-          mkdir -p "$KACHE_CACHE_DIR"
-          make test-ci
+        run: make test-ci
 
       - name: Install browser dependencies
         run: pnpm run playwright:install
