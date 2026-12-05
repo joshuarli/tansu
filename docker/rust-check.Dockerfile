@@ -12,9 +12,9 @@ ARG LLVM_X86_64_SHA256=8039dfa9e5b2ee53b04c1dcf94d65bd76c27842b0d4128c5a7bc6ba21
 ARG LLVM_AARCH64_SHA256=7055513530fc60361e29d01d5c849d356b25e9e38124811a420970941dd32979
 
 RUN apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community \
-  aws-lc=5.0.0-r3 \
   ca-certificates-bundle=20261020-r0 \
   curl=8.23.0-r0 \
+  libgcc=15.2.0-r5 \
   musl-dev=1.2.6-r3 \
   tar=1.35-r5 \
   xz=5.8.4-r0
