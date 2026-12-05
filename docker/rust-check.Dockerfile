@@ -14,6 +14,7 @@ ARG LLVM_AARCH64_SHA256=7055513530fc60361e29d01d5c849d356b25e9e38124811a42097094
 RUN apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community \
   ca-certificates-bundle=20261020-r0 \
   curl=8.23.0-r0 \
+  libgcc=15.2.0-r5 \
   musl-dev=1.2.6-r3 \
   tar=1.35-r5 \
   xz=5.8.4-r0
