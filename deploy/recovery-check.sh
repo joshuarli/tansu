@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-src=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+src=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 work="$src/.work/tmp/tansu-recovery-check"
 rm -rf "$work"
 mkdir -p "$work/bin" "$work/state"

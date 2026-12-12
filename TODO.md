@@ -65,15 +65,6 @@ Next: 134
 - **Fix with:** none
 - **Effort:** S
 
-### TNS-126 · P3 · Review unquoted SSH option expansion in deploy-state.sh
-
-- **Area:** tooling · deployment
-- **Where:** deploy/deploy-state.sh:91
-- **Problem:** shellcheck reports SC2086 at deploy/deploy-state.sh:91, where SSH options expand unquoted. If the word splitting is intentional it is undocumented; otherwise an option value containing whitespace or glob characters changes the ssh command line.
-- **Recommendation:** Build the SSH options as an array (or prove the splitting is required), then make shellcheck clean for deploy/ apart from reasoned directives.
-- **Fix with:** none
-- **Effort:** S
-
 ### TNS-127 · P3 · A continuing login flood evicts an owner’s pending ceremony
 
 - **Area:** HTTP and auth · login availability
