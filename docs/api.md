@@ -79,7 +79,8 @@ Existing-note mutations send `precondition` with the base revision,
 `baseSourceHash`, and `baseDiskHash`. Full and delta saves include the candidate
 `sourceHash`; the server verifies it before accepting. Delta ranges are
 zero-based line and UTF-16 character offsets in the exact LF source named by
-the precondition. Edits must be sorted, non-overlapping, and may not split a
+the precondition. A delta carries at most 10,000 edits; more is a `bad_request`.
+Edits must be sorted, non-overlapping, and may not split a
 surrogate pair. The server reconstructs the full candidate from that revision
 before using the full-save path.
 

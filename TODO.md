@@ -2,14 +2,6 @@ Prefix: TNS
 Next: 134
 
 # Tansu TODO
-### TNS-119 · P3 · Delta save applies edits in quadratic time before verifying the hash
-
-- **Area:** HTTP endpoints · note save
-- **Where:** crates/tansu-note-core/src/edit.rs apply_text_edits, text_position_to_byte_offset
-- **Problem:** Each edit position rescans the document from line 0 and each edit does a separate replace_range, and apply runs before the candidate sourceHash check. A 2,000,000-line note with 250, 500 and 1,000 edits and a wrong sourceHash took 22.7, 46.3 and 89.6 seconds respectively in a debug build on the authenticated-owner path. The 32 MiB body cap allows about 300,000 edits, potentially occupying all eight blocking-request slots. Local mode accepts loopback origins.
-- **Recommendation:** Build a line-start index once and apply edits in a single pass, cap the edit count, and reject early when the declared sourceHash cannot match the size bounds.
-- **Fix with:** make-it-fast
-- **Effort:** S
 
 ### TNS-120 · P3 · One unreadable Markdown file or folder makes the whole vault unavailable
 

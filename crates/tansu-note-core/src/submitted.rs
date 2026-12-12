@@ -131,6 +131,22 @@ mod tests {
     }
 
     #[test]
+    fn delta_source_rejects_an_oversized_edit_list_before_applying_it() {
+        let edits: Vec<TextEdit> = (0..10_001)
+            .map(|_| TextEdit {
+                start: TextPosition { line: 0, character: 0 },
+                end: TextPosition { line: 0, character: 0 },
+                text: String::new(),
+            })
+            .collect();
+
+        assert_eq!(
+            SubmittedSource::from_delta("base", &edits, &source_hash("base")),
+            Err(SubmittedSourceError::Edit(TextEditError::TooManyEdits))
+        );
+    }
+
+    #[test]
     fn delta_source_applies_edits_before_checking_the_hash() {
         let edit = TextEdit {
             start: TextPosition { line: 0, character: 2 },
