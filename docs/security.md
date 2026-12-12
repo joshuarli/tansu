@@ -19,6 +19,11 @@ refusing: anonymous callers cannot keep the owner from starting a login. Floodin
 can still evict a login that is in progress, so rate-limit that route at the
 proxy on an exposed deployment.
 
+The server holds at most 64 connections and answers further connections with
+503. A connection must deliver its first byte and a complete request head within
+10 seconds, or the server closes it and frees the slot. A request body must
+arrive within 10 seconds, and any connection ends after 600 seconds.
+
 WebAuthn credentials bind to the configured origin and RP ID. Changing either
 clears credentials, sessions, enrollment capabilities, and pending ceremonies
 in one transaction. A non-increasing signature counter rejects single-device

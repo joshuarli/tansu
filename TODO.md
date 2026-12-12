@@ -20,15 +20,6 @@ Next: 134
 - **Fix with:** error-model
 - **Effort:** S
 
-### TNS-121 · P3 · Idle half-open connections hold all 64 connection slots for up to 600 s
-
-- **Area:** HTTP endpoints · resource bounds
-- **Where:** src/http.rs handle_connection, drive_connection (MAX_CONNECTIONS 64, MAX_CONNECTION_DURATION 600 s, no header-read deadline)
-- **Problem:** Only the body has a 10 s deadline; a client that sends an incomplete request head keeps its slot until the 600 s connection cap. In a debug build, 64 incomplete requests made later health requests return 503, including 30 seconds later. No credentials are needed, but only clients that reach the listener can do this; it binds loopback by default and a reverse proxy parses heads first.
-- **Recommendation:** Add a header-read timeout (hyper header_read_timeout with a timer) and a short idle deadline before the first request byte, and test it with the existing transport-limit harness.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** S
-
 ### TNS-123 · P3 · Reconcile reads oversized notes whole to hash them
 
 - **Area:** vault reconcile
