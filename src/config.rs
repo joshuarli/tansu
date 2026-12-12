@@ -342,10 +342,6 @@ pub fn settings_database_path() -> Result<PathBuf> {
     Ok(base.join("tansu").join("settings.sqlite3"))
 }
 
-pub fn load_config() -> Result<Option<Config>> {
-    ConfigStore::open_default()?.config()
-}
-
 pub fn config_from_settings(settings: AppSettings) -> Result<Config> {
     if settings.vaults.is_empty() {
         return Err(Error::BadRequest(

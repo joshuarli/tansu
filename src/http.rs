@@ -379,12 +379,6 @@ fn body_error_response(error: BodyError, headers: &HeaderMap, limits: TransportL
     response
 }
 
-pub fn serve(app: App, port: u16) -> Result<()> {
-    let listener = TcpListener::bind(("127.0.0.1", port))?;
-    log_listen(&app, port);
-    serve_listener(app, listener)
-}
-
 pub fn serve_with_services(app: App, port: u16, services: ServerServices) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     log_listen(&app, port);
@@ -393,10 +387,6 @@ pub fn serve_with_services(app: App, port: u16, services: ServerServices) -> Res
 
 pub fn serve_setup(app: App, port: u16) -> Result<()> {
     serve_with_services(app, port, ServerServices::default())
-}
-
-pub fn serve_listener(app: App, listener: TcpListener) -> Result<()> {
-    serve_until_signal(app, listener, ServerServices::default())
 }
 
 fn serve_until_signal(app: App, listener: TcpListener, services: ServerServices) -> Result<()> {

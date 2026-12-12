@@ -67,7 +67,6 @@ export const LoupeParsedPageSchema = Schema.Struct({
   ]);
 
 export type LoupeParsedPage = Schema.Schema.Type<typeof LoupeParsedPageSchema>;
-export type TansuImportResult = Schema.Schema.Type<typeof TansuImportResultSchema>;
 export type SendToTansuRequest = Schema.Schema.Type<typeof SendToTansuRequestSchema>;
 export type SendToTansuResponse = Schema.Schema.Type<typeof SendToTansuResponseSchema>;
 

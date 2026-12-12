@@ -21,12 +21,3 @@ Next: 134
 - **Fix with:** test-audit
 - **Effort:** L
 
-### TNS-133 · P4 · Review unused exports and dependencies across the workspace
-
-- **Area:** maintenance
-- **Where:** src/; crates/; web/ts/; extension-loupe/; scripts/; bench/; deploy/
-- **Problem:** Existing unused-local checks and bounded caller searches do not establish whether exported code and dependencies are used; workspace dependency analysis and external callers remain unverified.
-- **Recommendation:** Inspect candidate exports and dependencies with their real callers, preserving public contracts unless removal is authorized.
-- **Fix with:** dead-code-archaeology
-- **Effort:** L
-
