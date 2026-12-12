@@ -1473,6 +1473,26 @@ mod tests {
     }
 
     #[test]
+    fn session_leases_refuse_expired_and_revoked_sessions_and_share_revocation() {
+        let (_root, store) = store();
+        let (capability, _) = store.create_enrollment_capability(10, 30).unwrap();
+        let state = RegChallenge { challenge: "challenge".into(), user_id: "owner".into(), username: "owner".into() };
+        let ticket = store.begin_registration(&state, Some(&capability), None, 11, 30).unwrap();
+        let session = store.finish_registration(&ticket.id, 12, |_| Ok(credential(1))).unwrap().unwrap();
+
+        assert!(matches!(store.session_lease(&session.cookie_value, 3612), Err(AuthError::Unauthorized)));
+        let first = store.session_lease(&session.cookie_value, 3611).unwrap();
+        let second = store.session_lease(&session.cookie_value, 3611).unwrap();
+        drop(first);
+        assert!(!second.revoked.is_cancelled());
+
+        store.revoke_session(&session.cookie_value).unwrap();
+
+        assert!(second.revoked.is_cancelled());
+        assert!(matches!(store.session_lease(&session.cookie_value, 13), Err(AuthError::Unauthorized)));
+    }
+
+    #[test]
     fn capability_cannot_be_replayed_and_failed_finish_consumes_it() {
         let (_root, store) = store();
         let (capability, _) = store.create_enrollment_capability(10, 30).unwrap();
@@ -1849,6 +1869,77 @@ mod tests {
         assert!(policy.validate_origin_host("127.0.0.1:3000", Some("http://127.0.0.1:3000"), false).is_ok());
         assert!(policy.validate_origin_host("example.com", Some("http://example.com"), false).is_err());
         assert!(policy.validate_origin_host("localhost:3000", Some("http://localhost:4000"), false).is_err());
+    }
+
+    #[test]
+    fn loopback_policy_rejects_a_non_http_origin_even_on_a_loopback_host() {
+        let policy = AuthPolicy::loopback_development();
+        for origin in ["https://localhost:3000", "ftp://localhost:3000"] {
+            assert!(
+                matches!(
+                    policy.validate_origin_host("localhost:3000", Some(origin), false),
+                    Err(AuthError::OriginRejected)
+                ),
+                "{origin}"
+            );
+        }
+        assert!(policy.validate_origin_host("localhost:3000", Some("http://localhost:3000"), false).is_ok());
+    }
+
+    #[test]
+    fn authenticated_origin_must_be_a_bare_https_authority_with_a_valid_host_and_port() {
+        for origin in [
+            "https://",
+            "notes.example.com",
+            "https://notes.example.com/path",
+            "https://notes.example.com?query",
+            "https://notes.example.com#fragment",
+            "https://owner@notes.example.com",
+            "https://notes example.com",
+            "https://notes.example.com:0",
+            "https://notes.example.com:65536",
+            "https://notes.example.com:",
+            "https://:443",
+            "https://not_valid.example.com",
+            "https://not_valid.example.com:443",
+            "https://[::1]x",
+        ] {
+            assert!(AuthPolicy::authenticated(origin, "example.com", "Tansu").is_err(), "{origin}");
+        }
+        for origin in ["https://notes.example.com", "https://notes.example.com:8443", "https://Notes.Example.com"] {
+            assert!(AuthPolicy::authenticated(origin, "example.com", "Tansu").is_ok(), "{origin}");
+        }
+        let policy = AuthPolicy::authenticated("https://Notes.Example.com:8443", "example.com", "Tansu").unwrap();
+        assert!(policy.validate_origin_host("notes.example.com:8443", Some("https://Notes.Example.com:8443"), true).is_ok());
+    }
+
+    #[test]
+    fn constant_time_comparison_detects_every_differing_byte_and_length() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"same-bytes", b"same-bytes"));
+        assert!(!constant_time_eq(b"same-bytes", b"same-bytez"));
+        assert!(!constant_time_eq(b"same-bytes", b"Same-bytes"));
+        assert!(!constant_time_eq(b"short", b"shorter"));
+        assert!(!constant_time_eq(&[0, 0], &[0, 1]));
+        assert!(!constant_time_eq(&[1, 0], &[0, 0]));
+    }
+
+    #[test]
+    fn a_session_ceremony_is_refused_at_finish_once_the_session_is_stale_or_revoked() {
+        let (_root, store) = store();
+        let (capability, _) = store.create_enrollment_capability(10, 30).unwrap();
+        let state = RegChallenge { challenge: "first".into(), user_id: "owner".into(), username: "owner".into() };
+        let first = store.begin_registration(&state, Some(&capability), None, 11, 30).unwrap();
+        let owner = store.finish_registration(&first.id, 12, |_| Ok(credential(1))).unwrap().unwrap();
+        let later = RegChallenge { challenge: "later".into(), user_id: "owner".into(), username: "owner".into() };
+
+        let stale = store.begin_registration(&later, None, Some(&owner.cookie_value), 300, 1_000).unwrap();
+        assert_eq!(store.finish_registration(&stale.id, 400, |_| Ok(credential(2))), Err(AuthError::Unauthorized));
+
+        let revoked = store.begin_registration(&later, None, Some(&owner.cookie_value), 301, 1_000).unwrap();
+        store.revoke_session(&owner.cookie_value).unwrap();
+        assert_eq!(store.finish_registration(&revoked.id, 302, |_| Ok(credential(3))), Err(AuthError::Unauthorized));
+        assert_eq!(store.credentials().unwrap().len(), 1);
     }
 
     #[test]

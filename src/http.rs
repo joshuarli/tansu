@@ -2046,6 +2046,38 @@ mod tests {
     }
 
     #[test]
+    fn a_full_rate_limiter_forgets_refilled_clients_before_limited_ones_and_never_for_a_known_client() {
+        let limiter = ClientRateLimiter::new(1, Duration::from_secs(10), 2);
+        let start = Instant::now();
+        let client = |last| IpAddr::V4(Ipv4Addr::new(192, 0, 2, last));
+        let (first, second, third) = (client(1), client(2), client(3));
+
+        assert_eq!(limiter.acquire(first, start), Ok(()));
+        assert_eq!(limiter.acquire(second, start + Duration::from_secs(5)), Ok(()));
+        assert_eq!(
+            limiter.acquire(first, start + Duration::from_secs(6)),
+            Err(Duration::from_secs(4))
+        );
+        assert_eq!(limiter.acquire(second, start + Duration::from_secs(6)), Err(Duration::from_secs(9)));
+
+        assert_eq!(limiter.acquire(third, start + Duration::from_secs(10)), Ok(()));
+        assert_eq!(
+            limiter.acquire(second, start + Duration::from_secs(10)),
+            Err(Duration::from_secs(5))
+        );
+        assert_eq!(limiter.clients.lock().unwrap().len(), 2);
+
+        let limited = ClientRateLimiter::new(1, Duration::from_secs(10), 2);
+        assert_eq!(limited.acquire(first, start), Ok(()));
+        assert_eq!(limited.acquire(second, start + Duration::from_secs(1)), Ok(()));
+        assert!(limited.acquire(first, start + Duration::from_secs(2)).is_err());
+        assert!(limited.acquire(second, start + Duration::from_secs(2)).is_err());
+        assert_eq!(limited.acquire(third, start + Duration::from_secs(3)), Ok(()));
+        assert_eq!(limited.clients.lock().unwrap().len(), 2);
+        assert_eq!(limited.acquire(first, start + Duration::from_secs(3)), Ok(()));
+    }
+
+    #[test]
     fn login_options_flood_from_one_client_cannot_evict_the_owner_ceremony() {
         let (_auth_root, auth, _) = authenticated_test_session();
         let auth = Arc::new(auth);

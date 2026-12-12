@@ -66,4 +66,8 @@ describe("HTML clipboard conversion", () => {
     expect(markdown).toContain("![safe image](/image.png)");
     expect(markdown).toContain("plain image");
   });
+
+  it("serializes a header-only table", () => {
+    expect(sanitizeHtmlToMarkdown("<table><tr><th>A</th><th>B</th></tr></table>")).toBe("| A | B |\n| --- | --- |");
+  });
 });

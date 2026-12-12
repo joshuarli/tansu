@@ -501,3 +501,100 @@ test("prepares markdown and images with failures left as null base64", async () 
     { id: 2, url: "https://example.com/c.png", contentType: "image/webp", base64: "Aw==" },
   ]);
 });
+
+test("an image exactly at the per-image cap is kept, one byte more is not", async () => {
+  const at = new Uint8Array(8).fill(1);
+  const kept = await fetchTansuImage(
+    "https://example.com/at.png",
+    async () => imageResponse(at, { "content-type": "image/png", "content-length": "8" }),
+    noSleep,
+    { maxImageBytes: 8 },
+  );
+  assert.equal(kept.status, "fetched");
+  assert.equal(kept.status === "fetched" ? kept.bytes.byteLength : -1, 8);
+
+  const streamed = await fetchTansuImage(
+    "https://example.com/stream.png",
+    async () => imageResponse(new Uint8Array(9).fill(1)),
+    noSleep,
+    { maxImageBytes: 8 },
+  );
+  assert.deepEqual(streamed, { status: "failed", reason: "too-large" });
+});
+
+test("a response split into chunks is capped by the running total", async () => {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(5).fill(1));
+      controller.enqueue(new Uint8Array(0));
+      controller.enqueue(new Uint8Array(4).fill(2));
+      controller.close();
+    },
+  });
+  const outcome = await fetchTansuImage(
+    "https://example.com/chunks.png",
+    async () => new Response(body, { status: 200, headers: { "content-type": "image/png" } }),
+    noSleep,
+    { maxImageBytes: 8 },
+  );
+  assert.deepEqual(outcome, { status: "failed", reason: "too-large" });
+
+  const fits = await fetchTansuImage(
+    "https://example.com/chunks.png",
+    async () =>
+      new Response(new Uint8Array([1, 1, 1, 1, 1, 2, 2, 2, 2]), {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      }),
+    noSleep,
+    { maxImageBytes: 9 },
+  );
+  assert.equal(fits.status === "fetched" ? fits.bytes.byteLength : -1, 9);
+});
+
+test("downloads that exactly fill the total cap keep every image and drop later ones", async () => {
+  const outcomes = await downloadTansuImages(
+    ["https://example.com/a.png", "https://example.com/b.png", "https://example.com/c.png"],
+    async (input) => {
+      const name = String(input).slice(-5, -4);
+      return imageResponse(new Uint8Array(name === "c" ? 1 : 4).fill(name.charCodeAt(0)));
+    },
+    noSleep,
+    { maxImageBytes: 10, maxTotalBytes: 8 },
+  );
+  assert.deepEqual(
+    outcomes.map((outcome) => (outcome.status === "fetched" ? outcome.bytes.byteLength : outcome.reason)),
+    [4, 4, "total-cap"],
+  );
+});
+
+test("retries stop after the configured attempts and at least one attempt always runs", async () => {
+  let calls = 0;
+  const delays: number[] = [];
+  const result = await retryWithExponentialBackoff(
+    async () => ++calls,
+    () => true,
+    { attempts: 0, initialDelayMs: 1, maxDelayMs: 5, sleep: async (ms) => void delays.push(ms) },
+  );
+  assert.equal(result, 1);
+  assert.deepEqual(delays, []);
+
+  calls = 0;
+  const waits: number[] = [];
+  const last = await retryWithExponentialBackoff(
+    async () => ++calls,
+    () => true,
+    { attempts: 3, initialDelayMs: 1, maxDelayMs: 5, sleep: async (ms) => void waits.push(ms) },
+  );
+  assert.equal(last, 3);
+  assert.deepEqual(waits, [1, 2]);
+});
+
+test("only Substack CDN fetch urls are unwrapped to their original image for link matching", () => {
+  const original = "https%3A%2F%2Forigin.example%2Fa.png";
+  for (const prefix of ["https://example.org/image/fetch", "https://substackcdn.com/other"]) {
+    const markdown = `[![](${prefix}/w_1/${original})](${prefix}/w_2/${original})`;
+    const planned = planTansuImages(markdown, SOURCE);
+    assert.equal(planned.markdown, `[![](tansu-import-image:0)](${prefix}/w_2/${original})`);
+  }
+});
