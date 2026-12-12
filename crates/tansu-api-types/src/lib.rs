@@ -246,6 +246,7 @@ impl Default for Settings {
 pub struct SearchStatus {
     pub dirty: bool,
     pub degraded: bool,
+    pub unindexed_oversize_notes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

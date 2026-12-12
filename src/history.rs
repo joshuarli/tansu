@@ -24,10 +24,6 @@ impl SnapshotReadError {
     }
 }
 
-pub fn canonical_markdown_bytes(content: &str) -> Vec<u8> {
-    normalize_lf(content).into_bytes()
-}
-
 pub fn canonical_markdown_string(content: &str) -> String {
     normalize_lf(content)
 }
@@ -170,10 +166,6 @@ pub fn read_conflict_draft(
         return Err(Error::Internal("conflict draft hash mismatch".to_string()));
     }
     Ok(content)
-}
-
-pub fn write_visible_atomic(path: &Path, content: &str) -> Result<()> {
-    write_bytes_atomic(path, canonical_markdown_bytes(content).as_slice())
 }
 
 pub fn write_visible_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {

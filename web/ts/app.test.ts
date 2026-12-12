@@ -909,7 +909,7 @@ describe("v2 desktop shell", () => {
     expect(nextClient.connectEvents).not.toHaveBeenCalled();
     oldClient.openNote.mockResolvedValue(documentFor(updatedNote, "# Updated\n"));
     const snapshot: V2VaultSnapshot = {
-      bootstrap: { ...vaultBootstrap([updatedNote]), searchStatus: { dirty: false, degraded: true } },
+      bootstrap: { ...vaultBootstrap([updatedNote]), searchStatus: { dirty: false, degraded: true, unindexedOversizeNotes: 0 } },
       notes: [updatedNote],
       eventVersion: 2,
     };
@@ -3387,7 +3387,7 @@ function localIdFrom(editor: FakeEditor): string {
 }
 
 function vaultBootstrap(notes: V2NoteMeta[], id = DEFAULT_VAULT): V2VaultBootstrapResponse {
-  return { vault: { vaultId: id, name: id, error: null }, notes, settings: settings(), searchStatus: { dirty: false, degraded: false } };
+  return { vault: { vaultId: id, name: id, error: null }, notes, settings: settings(), searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 } };
 }
 
 function workspaceSeed(openTabs: TestSessionTab[], activeNoteId: string | null, closedTabs: TestSessionTab[] = []): WorkspaceSeed {

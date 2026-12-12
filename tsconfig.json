@@ -24,5 +24,5 @@
     "noImplicitReturns": true,
     "isolatedModules": true
   },
-  "include": ["web/ts", "scripts/**/*.ts", "extension-loupe/src/**/*.ts", "extension-loupe/test/**/*.ts", "extension-loupe/.generated/**/*.d.ts"]
+  "include": ["vitest*.config.ts", "web/ts", "scripts/**/*.ts", "extension-loupe/src/**/*.ts", "extension-loupe/test/**/*.ts", "extension-loupe/.generated/**/*.d.ts"]
 }

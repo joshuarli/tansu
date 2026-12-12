@@ -475,6 +475,22 @@ describe("view rendering", () => {
 
   });
 
+  it("tells the user how many notes search cannot find because they are too large", () => {
+    const state = baseState();
+    state.activeOverlay = "search";
+    state.searchOverlayQuery = "alpha";
+    state.searchOverlayHits = [];
+    expect(render(state).querySelector(".search-unindexed")).toBeNull();
+
+    state.boot!.searchStatus.unindexedOversizeNotes = 1;
+    expect(render(state).querySelector(".search-unindexed")?.textContent)
+      .toBe("1 note is too large to search.");
+
+    state.boot!.searchStatus.unindexedOversizeNotes = 3;
+    expect(render(state).querySelector(".search-unindexed")?.textContent)
+      .toBe("3 notes are too large to search.");
+  });
+
   it("renders search excerpts as text and preserves highlighted ranges", () => {
     const state = baseState();
     state.activeOverlay = "search";
@@ -569,7 +585,7 @@ function baseState(): State {
     vault: { vaultId: VAULT_ID, name: "Main", error: null },
     notes,
     settings: settings(),
-    searchStatus: { dirty: false, degraded: false },
+    searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
   };
   return state;
 }

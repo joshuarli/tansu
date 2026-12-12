@@ -19,6 +19,7 @@ else
   public_host=
 fi
 ssh_opts=${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10}
+read -r -a ssh_opt_args <<<"$ssh_opts"
 
 services_file="$repo_root/deploy/tansu-services"
 if [[ -f "$services_file" ]]; then
@@ -44,8 +45,7 @@ deploy_state() {
 }
 
 deploy_state_exists() {
-  # shellcheck disable=SC2086
-  ssh $ssh_opts -- "$deploy_host" 'doas -n test -f /var/lib/tansu/deploy/deploy-state.json' >/dev/null 2>&1
+  ssh "${ssh_opt_args[@]}" -- "$deploy_host" 'doas -n test -f /var/lib/tansu/deploy/deploy-state.json' >/dev/null 2>&1
 }
 
 mode=deploy
@@ -86,12 +86,10 @@ read -r remote_arch tailnet_dns_name <<< "$remote_metadata"
 
 readiness() {
   expected=$1
-  # shellcheck disable=SC2086
   readiness_host=${public_host:-$tailnet_dns_name}
   attempt=0
   while [ "$attempt" -lt 30 ]; do
-    # shellcheck disable=SC2086
-    if ssh $ssh_opts -- "$deploy_host" "doas -n sh -s -- '$expected' '$readiness_host'" <<'HEALTH'
+    if ssh "${ssh_opt_args[@]}" -- "$deploy_host" "doas -n sh -s -- '$expected' '$readiness_host'" <<'HEALTH'
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -120,8 +118,7 @@ HEALTH
 active_release() {
   local target
   if ! target=$(
-    # shellcheck disable=SC2086
-    ssh $ssh_opts -- "$deploy_host" 'doas -n readlink /opt/tansu/current 2>/dev/null || printf missing'
+    ssh "${ssh_opt_args[@]}" -- "$deploy_host" 'doas -n readlink /opt/tansu/current 2>/dev/null || printf missing'
   ); then
     printf 'unknown'
     return 0
@@ -165,8 +162,7 @@ restore_prior_release() {
 
 previous_revision=
 if deploy_state_exists; then
-  # shellcheck disable=SC2086
-  previous_revision=$(ssh $ssh_opts -- "$deploy_host" 'doas -n sh -s' <<'PREVIOUS'
+  previous_revision=$(ssh "${ssh_opt_args[@]}" -- "$deploy_host" 'doas -n sh -s' <<'PREVIOUS'
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH

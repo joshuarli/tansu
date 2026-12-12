@@ -685,22 +685,6 @@ impl Catalog {
             .map_err(Into::into)
     }
 
-    pub fn finish_repaired_mutation(
-        &mut self,
-        mutation_id: &str,
-        result_json: &str,
-        event_update_json: Option<&str>,
-        retain_events: usize,
-    ) -> Result<Option<u64>> {
-        self.complete_mutation(
-            mutation_id,
-            result_json,
-            event_update_json,
-            retain_events,
-            None,
-        )
-    }
-
     pub fn mutation(&self, mutation_id: &str) -> Result<Option<MutationRecord>> {
         self.conn
             .query_row(
@@ -710,19 +694,6 @@ impl Catalog {
             )
             .optional()
             .map_err(Into::into)
-    }
-
-    pub fn set_mutation_outcome(
-        &mut self,
-        mutation_id: &str,
-        state: &str,
-        result_json: &str,
-    ) -> Result<()> {
-        self.conn.execute(
-            "UPDATE mutation_operations SET state=?2, result_json=?3 WHERE mutation_id=?1",
-            params![mutation_id, state, result_json],
-        )?;
-        Ok(())
     }
 
     pub fn pending_mutations(&self) -> Result<Vec<MutationRecord>> {
@@ -949,29 +920,6 @@ impl Catalog {
             .map_err(Into::into)
     }
 
-    pub fn create_conflict_draft(
-        &mut self,
-        note_id: &str,
-        base_seq: i64,
-        base_hash: &str,
-        content_hash: &str,
-    ) -> Result<ConflictDraftMeta> {
-        let now = now_ms();
-        self.conn.execute(
-            "INSERT INTO conflict_drafts(note_id, base_seq, base_hash, content_hash, created_at_ms) VALUES(?1, ?2, ?3, ?4, ?5)",
-            params![note_id, base_seq, base_hash, content_hash, now],
-        )?;
-        let draft_id = self.conn.last_insert_rowid();
-        Ok(ConflictDraftMeta {
-            draft_id,
-            note_id: note_id.to_string(),
-            base_seq,
-            base_hash: base_hash.to_string(),
-            content_hash: content_hash.to_string(),
-            created_at_ms: now,
-        })
-    }
-
     pub fn conflict_draft(
         &self,
         note_id: &str,
@@ -1024,6 +972,7 @@ impl Catalog {
         Ok(SearchStatus {
             dirty: self.meta_bool("search_dirty")?,
             degraded: self.meta_bool("search_degraded")?,
+            unindexed_oversize_notes: 0,
         })
     }
 

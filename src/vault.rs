@@ -13,7 +13,7 @@ use rusqlite::ErrorCode;
 use deser::de::DeserializeOwned;
 
 use crate::api_types::{
-    ApiErrorKind, NoteEventKind, NoteEventSource, NoteMeta, Settings,
+    ApiErrorKind, NoteEventKind, NoteEventSource, NoteMeta, SearchStatus, Settings,
     V2ApiErrorKind, ValidatedSettings,
     V2CreateNoteRequest, V2DeleteNoteRequest, V2MutationOutcome,
     V2MutationResponse, V2NoteDocument, V2NoteMeta, V2NotePrecondition, V2RenameNoteRequest,
@@ -36,7 +36,7 @@ use crate::paths::{
     read_vault_asset, remove_visible_note_file, write_vault_asset_new,
     sync_visible_note_parent, write_visible_note_bytes_atomic, write_visible_note_bytes_new,
 };
-use crate::reconcile::{reconcile_note_before_write, reconcile_vault};
+use crate::reconcile::{ReconcileReport, reconcile_note_before_write, reconcile_vault};
 use crate::search::{SearchIndex, dirty_note_snapshot};
 use crate::tags::parse_markdown;
 use crate::{Error, Result};
@@ -988,6 +988,31 @@ fn drain_watcher_triggers(
     }
 }
 
+fn log_skipped_entries(logs: &LogHub, index: usize, report: &ReconcileReport) {
+    if !logs.enabled() {
+        return;
+    }
+    for entry in &report.skipped {
+        logs.server_event(
+            LogLevel::Warn,
+            "system.event",
+            None,
+            fields([
+                (
+                    "system",
+                    deser_value::value!({
+                        "component": "vault",
+                        "action": "reconcile_skipped",
+                        "path": entry.path.as_str(),
+                        "detail": entry.error.as_str(),
+                    }),
+                ),
+                ("vault", deser_value::value!(index)),
+            ]),
+        );
+    }
+}
+
 impl VaultRuntime {
     pub fn open(index: usize, config: &ResolvedVault, logs: LogHub) -> Result<Self> {
         fs::create_dir_all(&config.path)?;
@@ -998,7 +1023,8 @@ impl VaultRuntime {
         let excluded = settings.excluded_folders;
         catalog.clear_unrecoverable_prepared_mutations()?;
         repair_pending_mutations(&config.path, &config.state_path, &mut catalog)?;
-        reconcile_vault(&config.path, &config.state_path, &mut catalog, &excluded)?;
+        let report = reconcile_vault(&config.path, &config.state_path, &mut catalog, &excluded)?;
+        log_skipped_entries(&logs, index, &report);
         if catalog.watcher_reconcile_pending()? {
             let payload_json = deser_json::to_string(&V2ServerEventUpdate::ResyncRequired)?;
             catalog.append_watcher_resync_event(&payload_json, EVENT_REPLAY_LIMIT)?;
@@ -1233,6 +1259,14 @@ impl VaultRuntime {
 
     pub fn v2_vault_bootstrap(&self) -> Result<V2VaultBootstrapResponse> {
         let _op = self.lock_op();
+        let unindexed_oversize_notes = self
+            .search
+            .lock()
+            .expect("search mutex poisoned")
+            .skipped_oversize()
+            .len()
+            .try_into()
+            .unwrap_or(u32::MAX);
         let catalog = self.lock_catalog();
         let notes = catalog
             .live_notes()?
@@ -1248,7 +1282,10 @@ impl VaultRuntime {
             vault: self.vault_meta(),
             notes,
             settings: catalog.settings()?,
-            search_status: catalog.search_status()?,
+            search_status: SearchStatus {
+                unindexed_oversize_notes,
+                ..catalog.search_status()?
+            },
         })
     }
 
@@ -2711,12 +2748,13 @@ impl VaultRuntime {
             .map(|row| (row.meta.note_id.clone(), (row.meta, row.visible_hash)))
             .collect::<HashMap<_, _>>();
         let settings = catalog.settings()?;
-        reconcile_vault(
+        let report = reconcile_vault(
             &self.root,
             &self.state_root,
             &mut catalog,
             &settings.excluded_folders,
         )?;
+        log_skipped_entries(&self.logs, self.index, &report);
         let notes = catalog.live_notes()?;
         let after = catalog
             .all_rows()?
@@ -4751,6 +4789,27 @@ mod tests {
         assert_eq!(reopened.v2_vault_bootstrap().unwrap().notes[0].note_id, first_note_id);
     }
 
+    #[test]
+    fn bootstrap_reports_oversize_notes_left_out_of_the_search_index() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        fs::write(dir.join("small.md"), "# Small\n").unwrap();
+        let big = File::create(dir.join("big.md")).unwrap();
+        big.set_len(tansu_search::MAX_INDEXED_NOTE_BYTES as u64 + 1).unwrap();
+        drop(big);
+        let vault = VaultRuntime::open(
+            0,
+            &config_for(&dir, dir.join("state")),
+            LogHub::new(crate::logging::LogMode::Off),
+        )
+        .unwrap();
+
+        let bootstrap = vault.v2_vault_bootstrap().unwrap();
+
+        assert_eq!(bootstrap.notes.len(), 2);
+        let json = deser_json::to_string(&bootstrap.search_status).unwrap();
+        assert!(json.contains("\"unindexedOversizeNotes\":1"), "{json}");
+    }
+
     fn config_for(root: &Path, state_path: PathBuf) -> ResolvedVault {
         ResolvedVault {
             name: "Test".to_string(),
@@ -5088,6 +5147,221 @@ mod tests {
                 text: text.to_string(),
             }],
         }
+    }
+
+    #[test]
+    fn vault_opens_with_an_unreadable_markdown_file_and_serves_the_rest() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Good.md"), "# Good\n").unwrap();
+        let locked = dir.path().join("Locked.md");
+        fs::write(&locked, "# Locked\n").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&locked).is_ok() {
+            return;
+        }
+
+        let opened = VaultRuntime::open(
+            0,
+            &ResolvedVault {
+                name: "Test".to_string(),
+                path: dir.path().to_path_buf(),
+                vault_id: "test-vault".to_string(),
+                state_path: dir.path().join(".state"),
+            },
+            LogHub::new(crate::logging::LogMode::Off),
+        );
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let vault = opened.unwrap();
+        let notes = vault.v2_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].path, "Good.md");
+    }
+
+    #[test]
+    fn settings_mutation_left_prepared_by_a_crash_is_retried_and_applied() {
+        let (_, vault) = reopenable_vault(&[]);
+        let mut settings = vault.settings().unwrap();
+        settings.autosave_delay_ms = 400;
+        let request = V2SettingsRequest { mutation_id: "settings-crashed".to_string(), settings };
+        let payload_hash = v2_request_hash("settings", None, &request).unwrap();
+        vault
+            .lock_catalog()
+            .prepare_mutation(MutationIntent {
+                mutation_id: "settings-crashed",
+                payload_hash: &payload_hash,
+                kind: "settings",
+                note_id: None,
+                path: None,
+                old_path: None,
+                expected_disk_hash: None,
+                source_hash: None,
+                disk_hash: None,
+            })
+            .unwrap();
+        assert_eq!(mutation_state(&vault, "settings-crashed").as_deref(), Some("prepared"));
+
+        let response = vault.v2_save_settings(request).unwrap();
+
+        assert_eq!(response.mutation_id, "settings-crashed");
+        assert_eq!(response.settings.autosave_delay_ms, 400);
+        assert_eq!(vault.settings().unwrap().autosave_delay_ms, 400);
+        assert_eq!(mutation_state(&vault, "settings-crashed").as_deref(), Some("accepted"));
+    }
+
+    fn prepare_image_upload(vault: &VaultRuntime, mutation_id: &str, bytes: &[u8], name: &str) {
+        let body_hash = tansu_note_core::disk_hash(bytes);
+        let payload_hash = v2_request_hash("image_upload", None, &body_hash).unwrap();
+        vault
+            .lock_catalog()
+            .prepare_mutation(MutationIntent {
+                mutation_id,
+                payload_hash: &payload_hash,
+                kind: "image_upload",
+                note_id: None,
+                path: Some(name),
+                old_path: None,
+                expected_disk_hash: None,
+                source_hash: None,
+                disk_hash: Some(&body_hash),
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn prepared_image_upload_whose_asset_was_never_written_is_retried() {
+        let (_, vault) = reopenable_vault(&[]);
+        let bytes = b"webp";
+        let digest = tansu_note_core::disk_hash(b"interrupted-before-write");
+        let name = format!("z-images/image-{}.webp", digest.strip_prefix("blake3-v2:").unwrap());
+        prepare_image_upload(&vault, "interrupted-before-write", bytes, &name);
+
+        let response = vault.v2_upload_image("interrupted-before-write", bytes).unwrap();
+
+        assert_eq!(response.name, name);
+        assert_eq!(vault.read_asset(&name).unwrap(), bytes);
+        assert_eq!(mutation_state(&vault, "interrupted-before-write").as_deref(), Some("accepted"));
+    }
+
+    #[test]
+    fn prepared_image_upload_with_an_unreadable_asset_reports_the_failure_and_stays_prepared() {
+        let (_, vault) = reopenable_vault(&[]);
+        fs::create_dir(vault.root.join("z-images")).unwrap();
+        let name = format!("z-images/{}.webp", "a".repeat(300));
+        prepare_image_upload(&vault, "unreadable-asset", b"webp", &name);
+
+        let result = vault.v2_upload_image("unreadable-asset", b"webp");
+
+        assert!(matches!(result, Err(V2VaultError::Internal(Error::Io(_)))));
+        assert_eq!(mutation_state(&vault, "unreadable-asset").as_deref(), Some("prepared"));
+    }
+
+    #[test]
+    fn asset_reads_distinguish_a_missing_asset_from_a_failing_lookup() {
+        let vault = test_vault();
+        fs::create_dir(vault.root.join("z-images")).unwrap();
+        fs::write(vault.root.join("z-images/present.webp"), b"webp").unwrap();
+
+        assert_eq!(vault.v2_read_asset("z-images/present.webp").unwrap(), b"webp");
+        assert!(matches!(
+            vault.v2_read_asset("z-images/absent.webp"),
+            Err(V2VaultError::Api(V2ApiErrorKind::AssetNotFound { name })) if name == "z-images/absent.webp"
+        ));
+        assert!(matches!(
+            vault.v2_read_asset(&format!("z-images/{}.webp", "a".repeat(300))),
+            Err(V2VaultError::Internal(Error::Io(_)))
+        ));
+        assert!(matches!(
+            vault.v2_read_asset("../outside.webp"),
+            Err(V2VaultError::Api(V2ApiErrorKind::BadRequest { .. }))
+        ));
+    }
+
+    #[test]
+    fn restoring_a_conflict_draft_is_recorded_as_conflict_recovery_and_a_save_as_a_save() {
+        let vault = test_vault();
+        let created = v2_create(&vault, "A.md", "# A\nfirst\n");
+        let saved = v2_save(&vault, &created, "save-accepted", "# A\naccepted\n").unwrap();
+        let V2MutationOutcome::Accepted { result: Some(saved) } = saved.outcome else {
+            panic!("expected accepted save");
+        };
+        let stale = v2_save(&vault, &created, "save-stale", "# A\ndraft\n").unwrap();
+        let V2MutationOutcome::Conflict { draft, .. } = stale.outcome else {
+            panic!("expected conflict draft");
+        };
+        let kinds = |vault: &VaultRuntime| {
+            let mut revisions = vault.v2_list_revisions(&saved.note_id).unwrap();
+            revisions.sort_by_key(|revision| revision.revision);
+            revisions.into_iter().map(|revision| revision.kind).collect::<Vec<_>>()
+        };
+        assert!(matches!(kinds(&vault).as_slice(), [NoteEventKind::Create, NoteEventKind::Save]));
+
+        let restored = vault
+            .v2_restore_conflict(&saved.note_id, draft.draft_id, V2RestoreConflictRequest {
+                mutation_id: "restore-draft".to_string(),
+                precondition: V2NotePrecondition {
+                    base_revision: saved.revision,
+                    base_source_hash: saved.source_hash.clone(),
+                    base_disk_hash: saved.disk_hash.clone(),
+                },
+            })
+            .unwrap();
+
+        assert!(matches!(restored.outcome, V2MutationOutcome::Accepted { .. }));
+        assert!(matches!(
+            kinds(&vault).as_slice(),
+            [NoteEventKind::Create, NoteEventKind::Save, NoteEventKind::ConflictRecovery]
+        ));
+    }
+
+    #[test]
+    fn startup_completes_a_pending_create_whose_file_already_holds_the_candidate_bytes() {
+        use crate::failure_point::{self, FailurePoint};
+        let (config, vault) = reopenable_vault(&[]);
+        failure_point::inject(FailurePoint::VisibleFileStorageFull);
+        vault
+            .v2_create_note(V2CreateNoteRequest {
+                mutation_id: "create-pending".to_string(),
+                path: "A.md".to_string(),
+                content: "# A\nmine\n".to_string(),
+                source_hash: tansu_note_core::source_hash("# A\nmine\n"),
+            })
+            .unwrap();
+        let created_id = vault.v2_notes().unwrap().remove(0).note_id;
+        assert!(!config.path.join("A.md").exists());
+        drop(vault);
+        fs::write(config.path.join("A.md"), b"# A\nmine\n").unwrap();
+
+        let vault = reopen(&config);
+
+        assert_eq!(mutation_state(&vault, "create-pending").as_deref(), Some("accepted"));
+        let notes = vault.v2_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].note_id, created_id);
+        assert_eq!(vault.v2_open_note(&created_id).unwrap().content, "# A\nmine\n");
+        assert_eq!(fs::read(config.path.join("A.md")).unwrap(), b"# A\nmine\n");
+    }
+
+    #[test]
+    fn startup_fails_instead_of_panicking_when_a_pending_content_mutation_lost_its_source_hash() {
+        let (config, vault) = reopenable_vault(&[("A.md", b"# A\nold\n")]);
+        let note_id = vault.v2_notes().unwrap().remove(0).note_id;
+        pending_save(&vault, &note_id, "save-pending", "# A\nnew\n");
+        drop(vault);
+        let connection = rusqlite::Connection::open(config.state_path.join("vault.db")).unwrap();
+        let updated = connection
+            .execute("UPDATE mutation_operations SET source_hash = NULL WHERE mutation_id = 'save-pending'", [])
+            .unwrap();
+        assert_eq!(updated, 1);
+        drop(connection);
+
+        let opened = VaultRuntime::open(0, &config, LogHub::new(crate::logging::LogMode::Off));
+
+        assert!(matches!(
+            opened.err(),
+            Some(Error::Internal(message)) if message.contains("save-pending has no source hash")
+        ));
     }
 
     fn test_vault() -> VaultRuntime {

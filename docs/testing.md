@@ -52,3 +52,117 @@ TANSU_UPDATE_BASELINES=1 TANSU_E2E_BROWSER=chromium pnpm run test:browser -t bas
 
 Review the generated images in the diff. A failing run writes the actual image
 under `.work/tmp/`.
+
+## Coverage and mutation analysis
+
+Measured 2026-12-12 on base `bdcfffe` to find untested behavior in the critical
+invariants (snapshots and conflict drafts, note identity, path safety, auth and
+origin checks, delta edits and hashes, editor transactions). Coverage and
+mutation scores are reports. They are not gates or targets, and every test added
+from them has to fail for a plausible wrong behavior.
+
+Reproduce:
+
+```sh
+cargo llvm-cov --branch --lib --workspace --summary-only
+cargo mutants --gitignore false -j 4 --baseline run --timeout 150 \
+  --file src/paths.rs -- --lib
+```
+
+Run `cargo mutants` in an rsync copy of the repository that excludes `.git`,
+`.work`, `node_modules` and `target` (keep `web/dist` and `vendor/`).
+`--in-place` cannot run in parallel, and the default copy skips the gitignored
+`web/dist` that `build.rs` needs. Scope a run with `--file` and `--re` on
+function names; a full run is far beyond a working session. `-- --lib` runs only
+the unit tests, so mutants that only `tests/` or the browser suites catch show as
+missed. Stryker and a vitest coverage provider are not installed. TypeScript used
+a throwaway operator-substitution harness (`===` with `!==`, comparison and
+arithmetic operators, `&&` with `||`, `true` with `false`, 0/1/2 literals), one
+mutant per `vitest run` of the owning test files; a mutant is killed when the run
+fails.
+
+Branch coverage of the Rust unit tests (all workspace crates 71.0%, lines 90.9%):
+`src/vault.rs` 68%, `src/paths.rs` 59%, `src/auth.rs` 68%, `src/http.rs` 68%,
+`src/api.rs` 82%, `src/reconcile.rs` 76%, and 56 of 60 branches in
+`tansu-note-core`. `src/telemetry.rs` reads low only because its tests are in
+`tests/`.
+
+| Area | Mutants run | Caught | Missed | Unviable or timeout | Missed after new tests |
+| --- | --- | --- | --- | --- | --- |
+| `tansu-note-core` (whole crate) | 103 | 85 | 9 | 9 | 6 |
+| `src/vault.rs` save, restore, create, rename, delete, pending repair, assets | 232 | 77 | 20 | 135 | 13 |
+| `src/paths.rs` | 205 of 206 | 141 | 54 | 10 | see below |
+| `src/auth.rs` and `src/http.rs` (origin, session, CSRF, rate limit) | 212 of 248 | 172 | 18 | 22 | see below |
+| `web/ts/editor` block, format, frontmatter, tags, clipboard | 362 | 235 | 127 | 0 | 38 |
+| `extension-loupe/src/tansu-import.ts` | 82 | 66 | 16 | 0 | 11 |
+
+Mutants are scored against the unit tests that existed when each run started.
+"Missed after" reruns the missed mutants of the gaps below against the new tests.
+For `paths.rs` and `auth.rs`/`http.rs` the reruns of the fixed gaps all pass
+except the equivalent cases listed below. About 30 of the 54 `paths.rs` survivors
+are `|` to `^` on disjoint flag bits. The runs were stopped at the time limit, so the
+unevaluated mutants are unmeasured.
+
+Gaps found and covered by behavior tests:
+
+- Vault: a settings mutation or image upload left `prepared` by a crash is retried and
+  applied; an unreadable prepared asset reports the failure and stays prepared; a
+  pending content mutation without a source hash fails startup instead of panicking;
+  a create whose file already holds the candidate bytes completes; asset reads tell a
+  missing asset from a failing lookup; restoring a conflict draft is recorded as
+  `conflict-recovery`, not as a plain save.
+- Paths: `.` components are dropped; a non-directory or symlinked vault root is
+  refused by every write and remove; lookup failures other than a missing entry are
+  reported; operations in a missing directory create nothing; atomic writes create a
+  missing note but refuse a directory, a FIFO, or a symlink as the leaf.
+- Auth and HTTP: an `https` or `ftp` origin is rejected in loopback development mode;
+  expired and revoked sessions cannot lease and revocation reaches every lease; a
+  registration ceremony is refused at finish when its session went stale or was
+  revoked; origins with a path, userinfo, port 0, a bad host or an empty host are
+  refused; constant-time comparison detects every differing byte; a full rate limiter
+  evicts refilled clients before limited ones and never forgets a known client.
+- Note core: an unterminated last line does not lend its line ending to an earlier
+  copy of the same text; only a live note is live.
+- Editor: block move planning and gap preservation, selection-wrapping format
+  toggles, heading toggles, tag addition and reading, the frontmatter transaction
+  guard (edits inside a closed block, creating frontmatter, reload rewrites), frontmatter
+  end offsets, the format-selection command, stale `markSaved`, and clipboard table
+  serialization.
+- Loupe import: byte caps at their exact boundaries, chunked streams, and the Substack
+  wrapper host and path rules.
+
+Accepted survivors, with the reason each is not tested:
+
+- Display text of the five `tansu-note-core` error types and the capacity hint in
+  `edit.rs`: diagnostics and an allocation size, not behavior.
+- Race-only branches in `vault.rs` (`is_unique_violation` guards, the re-reconcile at
+  save, the `NotFound` guards in rename and create after a prior existence check) and
+  the `||` of the rename result, which cannot be reached without a hook that changes
+  the filesystem between two calls.
+- Flag arithmetic in `paths.rs` where `|` becomes `^` on disjoint `O_*` bits, an
+  `fd < 0` check that only a failing syscall reaches, and a dropped `O_DIRECTORY` that
+  the `is_dir` check and the next `openat` already enforce.
+- Defense-in-depth that is redundant by construction: the scheme and empty-authority
+  checks in `split_origin` (the host validator and the scheme check in the caller reject
+  the same inputs), the leading `||` in `read_vault_asset` and `write_vault_asset_new`
+  (an absolute path always has a root component), redundant bounds guards in
+  `format-ops.ts`, `blockSeparator`'s always-false `listItem` parameter, and
+  `frontmatterEndOffset`'s unreachable `doc.lines === 0`. These are
+  `dead-code-archaeology` leads: `blockSeparator` `listItem`, `allWrapped` in
+  `format-ops.ts`, the `closingLine.newline` fallback in `tags.ts`, and the attribute
+  stripping of `on*`, `style` and `srcdoc` in `clipboard.ts`, which the Markdown
+  output cannot show.
+
+Open and unmeasured:
+
+- Not triaged: `paths.rs` open-flag `&` mutants in `write_vault_asset_new` and
+  `open_vault_file` (a dropped `O_NOFOLLOW` may survive in the asset paths), the
+  `openat_path` error comparison, and `create_visible_parent`; `http.rs` header byte
+  limit (`>` to `>=`, enforced by hyper before the handler), the
+  `POST /api/v2/auth/enrollment/options` arm and one `&&` in `handle_auth_route_sync`
+  (reached only by `tests/` and the browser suites).
+- `extension-loupe/src/tansu-send.ts` (28 mutants, all missed) has no unit tests;
+  the service worker and `make test-e2e-loupe` own it, and that suite was not run.
+- `tests/`, the browser end-to-end and acceptance suites, wiki-link and URL-card
+  DOM glue, and scroll and reveal code in `codemirror-adapter.ts` (37 of 81 mutants in
+  the session API survive) were not measured.

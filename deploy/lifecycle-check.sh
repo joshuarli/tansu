@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-src=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+src=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/tansu-deploy-check.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 

@@ -2,7 +2,7 @@ use std::any::Any;
 use std::convert::Infallible;
 use std::future::{pending, Future};
 use std::io;
-use std::net::TcpListener;
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -18,6 +18,7 @@ use futures_lite::future;
 use futures_lite::io::{AsyncReadExt, AsyncWriteExt};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
+use rustc_hash::FxHashMap;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, ORIGIN};
@@ -44,6 +45,10 @@ const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 64;
 const MAX_BLOCKING_REQUESTS: usize = 8;
 const MAX_REQUEST_BODY_DURATION: Duration = Duration::from_secs(10);
+const MAX_REQUEST_HEAD_DURATION: Duration = Duration::from_secs(10);
+const LOGIN_OPTIONS_BURST: u32 = 8;
+const LOGIN_OPTIONS_REFILL: Duration = Duration::from_secs(10);
+const MAX_RATE_LIMITED_CLIENTS: usize = 1024;
 const MAX_CONNECTION_DURATION: Duration = Duration::from_secs(600);
 const MAX_SSE_REPLAY_EVENTS: usize = 512;
 const MAX_SSE_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -216,6 +221,7 @@ struct TransportLimits {
     max_body_bytes: usize,
     max_connections: usize,
     max_blocking_requests: usize,
+    request_head_duration: Duration,
     request_body_duration: Duration,
     connection_duration: Duration,
 }
@@ -226,9 +232,91 @@ impl Default for TransportLimits {
             max_body_bytes: MAX_BODY_BYTES,
             max_connections: MAX_CONNECTIONS,
             max_blocking_requests: MAX_BLOCKING_REQUESTS,
+            request_head_duration: MAX_REQUEST_HEAD_DURATION,
             request_body_duration: MAX_REQUEST_BODY_DURATION,
             connection_duration: MAX_CONNECTION_DURATION,
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ClientKey {
+    V4(Ipv4Addr),
+    V6Prefix([u8; 8]),
+}
+
+impl ClientKey {
+    fn new(address: IpAddr) -> Self {
+        match address.to_canonical() {
+            IpAddr::V4(address) => Self::V4(address),
+            IpAddr::V6(address) => {
+                let mut prefix = [0_u8; 8];
+                prefix.copy_from_slice(&address.octets()[..8]);
+                Self::V6Prefix(prefix)
+            }
+        }
+    }
+}
+
+struct ClientBucket {
+    tokens: u32,
+    refilled_at: Instant,
+}
+
+impl ClientBucket {
+    fn refill(&mut self, burst: u32, interval: Duration, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.refilled_at);
+        let intervals = u32::try_from(elapsed.as_nanos() / interval.as_nanos().max(1)).unwrap_or(u32::MAX);
+        if intervals == 0 {
+            return;
+        }
+        if self.tokens.saturating_add(intervals) >= burst {
+            self.tokens = burst;
+            self.refilled_at = now;
+        } else {
+            self.tokens += intervals;
+            self.refilled_at += interval.saturating_mul(intervals);
+        }
+    }
+}
+
+struct ClientRateLimiter {
+    burst: u32,
+    interval: Duration,
+    max_clients: usize,
+    clients: std::sync::Mutex<FxHashMap<ClientKey, ClientBucket>>,
+}
+
+impl ClientRateLimiter {
+    fn new(burst: u32, interval: Duration, max_clients: usize) -> Self {
+        Self { burst, interval, max_clients, clients: std::sync::Mutex::new(FxHashMap::default()) }
+    }
+
+    fn login_options() -> Self {
+        Self::new(LOGIN_OPTIONS_BURST, LOGIN_OPTIONS_REFILL, MAX_RATE_LIMITED_CLIENTS)
+    }
+
+    fn acquire(&self, client: IpAddr, now: Instant) -> std::result::Result<(), Duration> {
+        let key = ClientKey::new(client);
+        let mut clients = self.clients.lock().expect("login rate limiter mutex poisoned");
+        if !clients.contains_key(&key) && clients.len() >= self.max_clients {
+            clients.retain(|_, bucket| {
+                bucket.refill(self.burst, self.interval, now);
+                bucket.tokens < self.burst
+            });
+            if clients.len() >= self.max_clients
+                && let Some(oldest) = clients.iter().min_by_key(|(_, bucket)| bucket.refilled_at).map(|(key, _)| *key)
+            {
+                clients.remove(&oldest);
+            }
+        }
+        let bucket = clients.entry(key).or_insert(ClientBucket { tokens: self.burst, refilled_at: now });
+        bucket.refill(self.burst, self.interval, now);
+        if bucket.tokens == 0 {
+            return Err((bucket.refilled_at + self.interval).saturating_duration_since(now));
+        }
+        bucket.tokens -= 1;
+        Ok(())
     }
 }
 
@@ -241,6 +329,8 @@ struct ServerState {
     shutdown: CancellationToken,
     executor: Arc<Executor<'static>>,
     limits: TransportLimits,
+    peer: IpAddr,
+    login_options_limiter: Arc<ClientRateLimiter>,
 }
 
 struct RequestAuthorization {
@@ -289,12 +379,6 @@ fn body_error_response(error: BodyError, headers: &HeaderMap, limits: TransportL
     response
 }
 
-pub fn serve(app: App, port: u16) -> Result<()> {
-    let listener = TcpListener::bind(("127.0.0.1", port))?;
-    log_listen(&app, port);
-    serve_listener(app, listener)
-}
-
 pub fn serve_with_services(app: App, port: u16, services: ServerServices) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     log_listen(&app, port);
@@ -303,10 +387,6 @@ pub fn serve_with_services(app: App, port: u16, services: ServerServices) -> Res
 
 pub fn serve_setup(app: App, port: u16) -> Result<()> {
     serve_with_services(app, port, ServerServices::default())
-}
-
-pub fn serve_listener(app: App, listener: TcpListener) -> Result<()> {
-    serve_until_signal(app, listener, ServerServices::default())
 }
 
 fn serve_until_signal(app: App, listener: TcpListener, services: ServerServices) -> Result<()> {
@@ -356,6 +436,8 @@ async fn serve_listener_with_limits(
         shutdown: shutdown.clone(),
         executor: executor.clone(),
         limits,
+        peer: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        login_options_limiter: Arc::new(ClientRateLimiter::login_options()),
     };
     let connection_slots = Arc::new(Semaphore::new(limits.max_connections));
     let mut connections = FuturesUnordered::new();
@@ -382,14 +464,14 @@ async fn serve_listener_with_limits(
             completed.map(ListenerWake::Connection),
         ).await;
         match wake {
-            ListenerWake::Accepted(Ok((mut stream, _))) => {
+            ListenerWake::Accepted(Ok((mut stream, peer))) => {
                 let Some(slot) = connection_slots.try_acquire_arc() else {
                     if let Err(error) = write_overloaded(&mut stream).await {
                         log_connection_error(&state.app, error.to_string());
                     }
                     continue;
                 };
-                let state = state.clone();
+                let state = ServerState { peer: peer.ip(), ..state.clone() };
                 let connection = async move {
                     let _slot = slot;
                     handle_connection(stream, state).await
@@ -467,7 +549,15 @@ async fn handle_connection(stream: TcpStream, state: ServerState) -> Option<Conn
 }
 
 async fn drive_connection(mut stream: TcpStream, state: ServerState) -> std::result::Result<(), ConnectionError> {
-    let Some((prefix, protocol)) = connection_prefix(&mut stream).await? else {
+    let head_duration = state.limits.request_head_duration;
+    let prefix = future::or(
+        connection_prefix(&mut stream),
+        async {
+            Timer::after(head_duration).await;
+            Ok(None)
+        },
+    ).await?;
+    let Some((prefix, protocol)) = prefix else {
         return Ok(());
     };
     let io = PrefixedIo::new(stream, prefix);
@@ -482,6 +572,8 @@ async fn drive_connection(mut stream: TcpStream, state: ServerState) -> std::res
             builder.max_buf_size(MAX_HEADER_BYTES);
             builder.max_headers(MAX_HEADER_COUNT);
             builder.keep_alive(false);
+            builder.timer(HeadTimer);
+            builder.header_read_timeout(head_duration);
             builder.serve_connection(io, service).await.map_err(|error| Box::new(error) as ConnectionError)
         }
         Protocol::Http2 => {
@@ -490,6 +582,31 @@ async fn drive_connection(mut stream: TcpStream, state: ServerState) -> std::res
             builder.max_concurrent_streams(32);
             builder.serve_connection(io, service).await.map_err(|error| Box::new(error) as ConnectionError)
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HeadTimer;
+
+struct HeadSleep(Timer);
+
+impl Future for HeadSleep {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        Pin::new(&mut self.0).poll(context).map(|_| ())
+    }
+}
+
+impl hyper::rt::Sleep for HeadSleep {}
+
+impl hyper::rt::Timer for HeadTimer {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn hyper::rt::Sleep>> {
+        Box::pin(HeadSleep(Timer::after(duration)))
+    }
+
+    fn sleep_until(&self, deadline: Instant) -> Pin<Box<dyn hyper::rt::Sleep>> {
+        Box::pin(HeadSleep(Timer::at(deadline)))
     }
 }
 
@@ -906,6 +1023,13 @@ async fn handle_auth_route(
         return v2_api_error_response(V2ApiErrorKind::RateLimited { retry_after_ms: 100 }, &request_id)
             .with_no_store().into_hyper();
     };
+    if *method == Method::POST && uri.path() == "/api/v2/auth/login/options"
+        && let Err(retry_after) = state.login_options_limiter.acquire(state.peer, Instant::now())
+    {
+        let retry_after_ms = u32::try_from(retry_after.as_millis().max(1)).unwrap_or(u32::MAX);
+        return v2_api_error_response(V2ApiErrorKind::RateLimited { retry_after_ms }, &request_id)
+            .with_no_store().into_hyper();
+    }
     let body = match collect_body(body, headers, state.limits).await {
         Ok(body) => body,
         Err(error) => return body_error_response(error, headers, state.limits).with_no_store().into_hyper(),
@@ -1873,6 +1997,114 @@ mod tests {
     }
 
     #[test]
+    fn client_rate_limiter_isolates_clients_and_refills_over_time() {
+        let limiter = ClientRateLimiter::new(3, Duration::from_secs(10), 16);
+        let start = Instant::now();
+        let flooder = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+        let owner = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
+
+        for _ in 0..3 {
+            assert_eq!(limiter.acquire(flooder, start), Ok(()));
+        }
+        assert_eq!(limiter.acquire(flooder, start), Err(Duration::from_secs(10)));
+        assert_eq!(limiter.acquire(flooder, start + Duration::from_secs(4)), Err(Duration::from_secs(6)));
+        assert_eq!(limiter.acquire(owner, start + Duration::from_secs(4)), Ok(()));
+
+        assert_eq!(limiter.acquire(flooder, start + Duration::from_secs(10)), Ok(()));
+        assert!(limiter.acquire(flooder, start + Duration::from_secs(10)).is_err());
+        for _ in 0..3 {
+            assert_eq!(limiter.acquire(flooder, start + Duration::from_secs(600)), Ok(()));
+        }
+        assert!(limiter.acquire(flooder, start + Duration::from_secs(600)).is_err());
+    }
+
+    #[test]
+    fn client_rate_limiter_groups_ipv6_by_prefix_and_bounds_tracked_clients() {
+        let limiter = ClientRateLimiter::new(1, Duration::from_secs(10), 4);
+        let start = Instant::now();
+        let first = IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 1));
+        let same_prefix = IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0xffff, 0, 0, 2));
+        let other_prefix = IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 2, 0, 0, 0, 1));
+        assert_eq!(limiter.acquire(first, start), Ok(()));
+        assert!(limiter.acquire(same_prefix, start).is_err());
+        assert_eq!(limiter.acquire(other_prefix, start), Ok(()));
+
+        for host in 0..64 {
+            let _ = limiter.acquire(IpAddr::V4(Ipv4Addr::new(198, 51, 100, host)), start);
+        }
+        assert!(limiter.clients.lock().unwrap().len() <= 4);
+    }
+
+    #[test]
+    fn a_full_rate_limiter_forgets_refilled_clients_before_limited_ones_and_never_for_a_known_client() {
+        let limiter = ClientRateLimiter::new(1, Duration::from_secs(10), 2);
+        let start = Instant::now();
+        let client = |last| IpAddr::V4(Ipv4Addr::new(192, 0, 2, last));
+        let (first, second, third) = (client(1), client(2), client(3));
+
+        assert_eq!(limiter.acquire(first, start), Ok(()));
+        assert_eq!(limiter.acquire(second, start + Duration::from_secs(5)), Ok(()));
+        assert_eq!(
+            limiter.acquire(first, start + Duration::from_secs(6)),
+            Err(Duration::from_secs(4))
+        );
+        assert_eq!(limiter.acquire(second, start + Duration::from_secs(6)), Err(Duration::from_secs(9)));
+
+        assert_eq!(limiter.acquire(third, start + Duration::from_secs(10)), Ok(()));
+        assert_eq!(
+            limiter.acquire(second, start + Duration::from_secs(10)),
+            Err(Duration::from_secs(5))
+        );
+        assert_eq!(limiter.clients.lock().unwrap().len(), 2);
+
+        let limited = ClientRateLimiter::new(1, Duration::from_secs(10), 2);
+        assert_eq!(limited.acquire(first, start), Ok(()));
+        assert_eq!(limited.acquire(second, start + Duration::from_secs(1)), Ok(()));
+        assert!(limited.acquire(first, start + Duration::from_secs(2)).is_err());
+        assert!(limited.acquire(second, start + Duration::from_secs(2)).is_err());
+        assert_eq!(limited.acquire(third, start + Duration::from_secs(3)), Ok(()));
+        assert_eq!(limited.clients.lock().unwrap().len(), 2);
+        assert_eq!(limited.acquire(first, start + Duration::from_secs(3)), Ok(()));
+    }
+
+    #[test]
+    fn login_options_flood_from_one_client_cannot_evict_the_owner_ceremony() {
+        let (_auth_root, auth, _) = authenticated_test_session();
+        let auth = Arc::new(auth);
+        let root = tempfile::tempdir().unwrap();
+        let app = App::new(Config { data_root: root.path().join("data"), vaults: vec![VaultConfig { name: "test".into(), path: root.path().join("vault") }], auth: None }).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (address, shutdown, server) = spawn_server(app, listener, ServerServices { auth: Some(auth.clone()), events: None }, TransportLimits::default());
+        let challenge = tansu_webauthn::AuthChallenge {
+            challenge: "owner".into(),
+            allowed_credential_ids: vec![vec![1]],
+            owner_handle: b"tansu-owner-v1".to_vec(),
+        };
+        let owner = auth.begin_authentication(&challenge, unix_time_seconds().unwrap(), 300).unwrap();
+
+        let mut limited = 0;
+        for _ in 0..300 {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream.write_all(b"POST /api/v2/auth/login/options HTTP/1.1\r\nHost: notes.example.com\r\nOrigin: https://notes.example.com\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+            if response.starts_with("HTTP/1.1 429") {
+                assert!(response.contains("rate_limited") && response.contains("retryAfterMs"), "{response}");
+                limited += 1;
+            } else {
+                assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            }
+        }
+
+        let finished = auth.finish_authentication(&owner.id, unix_time_seconds().unwrap(), |_, _| Err(AuthError::Unauthorized));
+        assert_ne!(finished, Err(AuthError::CeremonyUsed), "the flood evicted the owner ceremony");
+        assert!(limited > 0, "the flood was never rate limited");
+        shutdown.cancel();
+        server.join().unwrap();
+    }
+
+    #[test]
     fn request_metadata_and_error_fields_preserve_transport_contracts() {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -2577,6 +2809,7 @@ mod tests {
                 max_body_bytes: 8,
                 max_connections: 4,
                 max_blocking_requests: 1,
+                request_head_duration: Duration::from_secs(1),
                 request_body_duration: Duration::from_millis(60),
                 connection_duration: Duration::from_secs(2),
             },
@@ -2610,6 +2843,59 @@ mod tests {
         h2c.read_to_string(&mut h2c_response).unwrap();
         assert!(h2c_response.starts_with("HTTP/1.1 400"), "{h2c_response}");
         assert!(h2c_response.contains("bad_request"), "{h2c_response}");
+
+        shutdown.cancel();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stalled_request_heads_release_their_connection_slots() {
+        let root = tempfile::tempdir().unwrap();
+        let vault_path = root.path().join("vault");
+        std::fs::create_dir_all(&vault_path).unwrap();
+        let app = App::new(Config {
+            data_root: root.path().join("data"),
+            vaults: vec![VaultConfig { name: "Test".into(), path: vault_path }],
+            auth: None,
+        }).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (address, shutdown, server) = spawn_server(
+            app,
+            listener,
+            ServerServices::default(),
+            TransportLimits {
+                max_connections: 3,
+                request_head_duration: Duration::from_millis(300),
+                connection_duration: Duration::from_secs(30),
+                ..TransportLimits::default()
+            },
+        );
+        let health = |address| {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream.write_all(b"GET /api/v2/health HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+            response
+        };
+
+        let mut silent = TcpStream::connect(address).unwrap();
+        let mut one_byte = TcpStream::connect(address).unwrap();
+        one_byte.write_all(b"G").unwrap();
+        let mut partial_head = TcpStream::connect(address).unwrap();
+        partial_head.write_all(b"GET /api/v2/health HTTP/1.1\r\nHost: localhost\r\n").unwrap();
+        thread::sleep(Duration::from_millis(100));
+        assert!(health(address).starts_with("HTTP/1.1 503"));
+
+        let started = Instant::now();
+        for stalled in [&mut silent, &mut one_byte, &mut partial_head] {
+            stalled.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut received = Vec::new();
+            let _ = stalled.read_to_end(&mut received);
+            assert!(started.elapsed() < Duration::from_secs(3), "stalled connection stayed open for {:?}", started.elapsed());
+        }
+        let response = health(address);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 
         shutdown.cancel();
         server.join().unwrap();

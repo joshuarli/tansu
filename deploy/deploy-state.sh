@@ -73,12 +73,19 @@ fi
 
 ssh_opts=${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10}
 
+ssh_host() {
+  set -f
+  # shellcheck disable=SC2086 # SSH_OPTS is a whitespace-separated option list; globbing is off while it splits
+  set -- $ssh_opts -- "$host" "$@"
+  set +f
+  ssh "$@"
+}
+
 read_state() {
   if [ "$local_state" -eq 1 ]; then
     cat "$state_path"
   else
-    # shellcheck disable=SC2086
-    ssh $ssh_opts -- "$host" "doas -n cat '$state_path'"
+    ssh_host "doas -n cat '$state_path'"
   fi
 }
 
@@ -88,13 +95,13 @@ write_state() {
     printf '%s\n' "$1" > "$state_path.new"
     mv -f "$state_path.new" "$state_path"
   else
-    printf '%s\n' "$1" | ssh $ssh_opts -- "$host" "doas -n sh -c 'umask 077; cat > \"$state_path.new\"'"
-    # shellcheck disable=SC2086
-    ssh $ssh_opts -- "$host" "doas -n sh -c 'chown tansu:tansu \"$state_path.new\"; chmod 0600 \"$state_path.new\"; mv -f \"$state_path.new\" \"$state_path\"'"
+    printf '%s\n' "$1" | ssh_host "doas -n sh -c 'umask 077; cat > \"$state_path.new\"'"
+    ssh_host "doas -n sh -c 'chown tansu:tansu \"$state_path.new\"; chmod 0600 \"$state_path.new\"; mv -f \"$state_path.new\" \"$state_path\"'"
   fi
 }
 
 state_field() {
+  # shellcheck disable=SC2016 # the jaq program's $ variables are jaq bindings, not shell expansions
   printf '%s' "$1" | jaq -r --arg field "$2" '(.marker // {}) as $m | {revision: (.revision // ""), marker_id: ($m.id // ""), marker_version: ($m.version // ""), marker_status: ($m.status // ""), attemptedAtMs: ($m.attemptedAtMs // 0)}[$field]'
 }
 
@@ -104,6 +111,7 @@ set_marker() {
   marker_version=$3
   attempted=$4
   recorded=$5
+  # shellcheck disable=SC2016 # the jaq program's $ variables are jaq bindings, not shell expansions
   state_json=$(printf '%s' "$state_json" | jaq -c --arg status "$status" --arg id "$id" --arg version "$marker_version" --argjson attempted "$attempted" --arg recorded "$recorded" \
     '.marker = ({id: $id, version: $version, status: $status, attemptedAtMs: $attempted} + (if $recorded == "" then {} else {recordedAtMs: ($recorded | tonumber)} end))')
   write_state "$state_json"

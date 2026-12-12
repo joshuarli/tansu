@@ -683,6 +683,13 @@ function renderOverlays(state: State, actions: ViewActions): HTMLElement {
       }
       const coverage = draftCoverageMessage(state.searchOverlayCoverage);
       if (coverage !== null) list.append(coverage);
+      const unindexed = state.boot?.searchStatus.unindexedOversizeNotes ?? 0;
+      if (unindexed > 0) {
+        list.append(span(
+          unindexed === 1 ? "1 note is too large to search." : `${unindexed} notes are too large to search.`,
+          "search-status search-unindexed",
+        ));
+      }
     } else {
       for (const [index, note] of recentNotes.entries()) {
         const row = button(

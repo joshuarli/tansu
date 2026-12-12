@@ -166,6 +166,13 @@ mod tests {
     }
 
     #[test]
+    fn an_unterminated_last_line_does_not_lend_an_ending_to_an_earlier_copy_of_its_text() {
+        let source = SourceDocument::from_disk(b"a\r\nb").unwrap();
+        assert_eq!(source.disk_bytes_for_source("b\na\nb").unwrap(), b"b\r\na\r\nb");
+        assert_eq!(source.disk_bytes_for_source("a\nb\nb").unwrap(), b"a\r\nb\r\nb");
+    }
+
+    #[test]
     fn source_document_preserves_original_bytes_for_no_op_edits() {
         for bytes in [b"\xef\xbb\xbfalpha\r\n\r\nomega".as_slice(), b"x\rY\nZ"] {
             let source = SourceDocument::from_disk(bytes).unwrap();

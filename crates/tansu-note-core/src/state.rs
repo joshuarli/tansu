@@ -32,6 +32,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_live_note_is_live() {
+        assert!(NoteState::Live.is_live());
+        assert!(!NoteState::Tombstoned.is_live());
+        assert!(!NoteState::Unresolved(UnresolvedReason::MissingSnapshot).is_live());
+    }
+
+    #[test]
     fn only_live_notes_accept_mutations() {
         assert_eq!(NoteState::Live.require_live(), Ok(()));
         assert_eq!(NoteState::Tombstoned.require_live(), Err(NoteUnavailable::NotFound));

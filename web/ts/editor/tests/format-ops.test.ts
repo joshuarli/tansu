@@ -58,4 +58,56 @@ describe("format operations", () => {
       expect(toggleHeading(md, start, level)).toStrictEqual(expected);
     }
   });
+
+  it("keeps surrounding text and unwraps only when both sides carry the marker", () => {
+    const cases: Array<[FormatOp, string, number, number, FormatResult]> = [
+      [toggleBold, "say hello now", 4, 9, { md: "say **hello** now", selStart: 6, selEnd: 11 }],
+      [toggleBold, "say **hello** now", 6, 11, { md: "say hello now", selStart: 4, selEnd: 9 }],
+      [toggleBold, "**hello", 2, 7, { md: "****hello**", selStart: 4, selEnd: 9 }],
+      [toggleBold, "hello**", 0, 5, { md: "**hello****", selStart: 2, selEnd: 7 }],
+      [toggleItalic, "a*hello*b", 2, 7, { md: "ahellob", selStart: 1, selEnd: 6 }],
+      [toggleItalic, "**hello*", 2, 7, { md: "***hello**", selStart: 3, selEnd: 8 }],
+      [toggleItalic, "*hello**", 1, 6, { md: "**hello***", selStart: 2, selEnd: 7 }],
+    ];
+    for (const [op, md, start, end, expected] of cases) {
+      expect(op(md, start, end)).toStrictEqual(expected);
+    }
+  });
+
+  it("toggles markers across blank-line separated blocks", () => {
+    const cases: Array<[FormatOp, string, number, number, FormatResult]> = [
+      [
+        toggleBold,
+        "intro one\n\ntwo outro",
+        6,
+        14,
+        { md: "intro **one**\n\n**two** outro", selStart: 6, selEnd: 22 },
+      ],
+      [
+        toggleBold,
+        "intro **one**\n\n**two** outro",
+        6,
+        22,
+        { md: "intro one\n\ntwo outro", selStart: 6, selEnd: 14 },
+      ],
+      [toggleBold, "a\n\n \n\nb", 0, 7, { md: "**a**\n\n \n\n**b**", selStart: 0, selEnd: 15 }],
+      [toggleBold, "**one**\n\n", 0, 9, { md: "one\n\n", selStart: 0, selEnd: 5 }],
+      [toggleBold, "**one\n\ntwo**", 0, 12, { md: "****one**\n\n**two****", selStart: 0, selEnd: 20 }],
+      [toggleBold, "**\n\n", 0, 4, { md: "******\n\n", selStart: 0, selEnd: 8 }],
+    ];
+    for (const [op, md, start, end, expected] of cases) {
+      expect(op(md, start, end)).toStrictEqual(expected);
+    }
+  });
+
+  it("finds the heading line from an empty line and treats leading whitespace as text", () => {
+    const cases: Array<[string, number, 1 | 2 | 3 | 4 | 5 | 6, FormatResult]> = [
+      ["one\n\ntwo", 4, 1, { md: "one\n# \ntwo", selStart: 6, selEnd: 6 }],
+      ["plain", 0, 1, { md: "# plain", selStart: 2, selEnd: 2 }],
+      [" indented", 0, 1, { md: "#  indented", selStart: 2, selEnd: 2 }],
+    ];
+    for (const [md, start, level, expected] of cases) {
+      expect(toggleHeading(md, start, level)).toStrictEqual(expected);
+    }
+  });
 });

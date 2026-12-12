@@ -79,7 +79,8 @@ Existing-note mutations send `precondition` with the base revision,
 `baseSourceHash`, and `baseDiskHash`. Full and delta saves include the candidate
 `sourceHash`; the server verifies it before accepting. Delta ranges are
 zero-based line and UTF-16 character offsets in the exact LF source named by
-the precondition. Edits must be sorted, non-overlapping, and may not split a
+the precondition. A delta carries at most 10,000 edits; more is a `bad_request`.
+Edits must be sorted, non-overlapping, and may not split a
 surrogate pair. The server reconstructs the full candidate from that revision
 before using the full-save path.
 
@@ -174,8 +175,10 @@ matching and scoring are implemented in `src/search.rs` and
 `crates/tansu-search/`.
 Notes whose file is larger than 8 MiB (`MAX_INDEXED_NOTE_BYTES`) are not
 indexed: they stay listed and open normally, search never returns them, and the
-rest of the vault is indexed as usual. The vault `open` log event reports their
-count as `unindexedOversizeNotes`.
+rest of the vault is indexed as usual. The vault `open` log event and the
+bootstrap `searchStatus.unindexedOversizeNotes` report their count; the search
+overlay shows it as "N notes are too large to search." The count is read when
+the client loads the bootstrap.
 Search results do not include note bodies. Each hit includes identity,
 revision/hash, title, path, score, an excerpt, excerpt-local half-open UTF-16
 highlight ranges, and an optional half-open UTF-16 source range into the

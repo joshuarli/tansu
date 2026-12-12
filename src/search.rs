@@ -14,8 +14,6 @@ use crate::paths::visible_path;
 use crate::tags::parse_markdown;
 use crate::{Error, Result};
 
-pub const DEFAULT_SEARCH_LIMIT: usize = 20;
-
 pub(crate) fn dirty_note_snapshot(
     note_id: String,
     path: String,

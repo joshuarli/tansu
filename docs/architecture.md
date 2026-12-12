@@ -103,6 +103,16 @@ to the remaining notes:
 - A moved-and-edited file becomes a delete plus a new note.
 - Invalid UTF-8, case collisions, corrupt or missing snapshots, and catalog/file
   mismatches become unresolved state.
+- A file larger than 8 MiB (`MAX_INDEXED_NOTE_BYTES`) is hashed in 64 KiB
+  chunks and read whole only when reconciliation must snapshot it: a new,
+  moved, or changed file. If the file changed after it was hashed, the bytes just
+  read are treated as its current version and rehashed. An unchanged large note
+  is not read whole by the walk.
+- A Markdown file or folder below the vault root that cannot be read (for
+  example, permission denied) is skipped for that pass and logged with its
+  vault-relative path and error. The rest of the vault stays available. A note
+  whose file or folder is skipped is left unchanged, never tombstoned, and the
+  next pass reads it again. An unreadable vault root still fails the vault.
 
 Title, mtime, filename similarity, and fuzzy content matching do not preserve
 identity.
