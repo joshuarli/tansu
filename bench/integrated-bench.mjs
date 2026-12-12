@@ -10,6 +10,7 @@ import { chromium, webkit } from "playwright";
 
 import { createTestFixture } from "../scripts/test-fixture.mjs";
 import { canonicalSourceHash } from "../web/ts/source-hash.ts";
+import { compareSessions, formatComparison, pairOrder, selectWorkloads } from "./comparison.mjs";
 import { directorySize } from "./directory-size.mjs";
 import { stopProcessGroup } from "./process-group.mjs";
 
@@ -26,17 +27,71 @@ const LARGE_NOTE_QUERY = "needle";
 const args = parseArgs(process.argv.slice(2));
 const warmups = Number(args.warmups ?? 2);
 const runs = Number(args.runs ?? 5);
+const pairs = Number(args.pairs ?? 5);
 const browsers = String(args.browser ?? "chromium")
   .split(",")
   .filter(Boolean);
-const checkBudgets = args["check-budgets"] !== "false" && args.calibrate !== "true";
+const workloads = selectWorkloads(args.workload);
+const profile = String(args.profile ?? "debug");
+const baselineBinary = args["baseline-binary"] === undefined ? undefined : resolve(args["baseline-binary"]);
+const candidateBinary = args.binary === undefined ? undefined : resolve(args.binary);
+const checkBudgets = args["check-budgets"] !== "false" && args.calibrate !== "true" && baselineBinary === undefined;
+
+if (!["debug", "release"].includes(profile)) throw new Error("--profile must be debug or release");
+if (!Number.isInteger(pairs) || pairs < 1) throw new Error("--pairs must be a positive integer");
 
 const browserTypes = { chromium, webkit };
 
 async function main() {
   execFileSync("pnpm", ["run", "build"], { cwd: REPO_ROOT, stdio: "inherit" });
   await mkdir(RESULTS_DIR, { recursive: true });
+  const candidate = candidateBinary ?? buildServer();
+  const output = join(RESULTS_DIR, `integrated-${Date.now()}.json`);
+  if (baselineBinary === undefined) {
+    const results = await runSession(candidate);
+    const summary = summarizeResults(results);
+    if (checkBudgets) {
+      checkBudget(summary, await readBudgets());
+    }
+    await writeFile(output, `${JSON.stringify({ summary, raw: results }, null, 2)}\n`, "utf8");
+    printSummary(summary, output);
+    return;
+  }
+  const binaries = { baseline: baselineBinary, candidate };
+  const sessions = { baseline: [], candidate: [] };
+  for (let pair = 0; pair < pairs; pair += 1) {
+    for (const side of pairOrder(pair)) {
+      console.log(`pair ${pair + 1}/${pairs}: ${side}`);
+      sessions[side].push(await runSession(binaries[side]));
+    }
+  }
+  const summaries = {
+    baseline: sessions.baseline.map(summarizeResults),
+    candidate: sessions.candidate.map(summarizeResults),
+  };
+  const comparison = compareSessions(summaries.baseline, summaries.candidate);
+  await writeFile(
+    output,
+    `${JSON.stringify({ comparison, summaries, raw: sessions }, null, 2)}\n`,
+    "utf8",
+  );
+  console.log(`benchmark comparison: ${output}`);
+  console.log(formatComparison(comparison));
+  if (args["fail-on-regression"] === "true") {
+    const regressions = Object.entries(comparison).filter(([, item]) => item.verdict === "regression");
+    if (regressions.length > 0) {
+      throw new Error(`benchmark regressions: ${regressions.map(([metric]) => metric).join(", ")}`);
+    }
+  }
+}
 
+function buildServer() {
+  const flags = profile === "release" ? ["--release"] : [];
+  execFileSync("cargo", ["build", "--quiet", "--bin", "tansu", ...flags], { cwd: REPO_ROOT, stdio: "inherit" });
+  return join(REPO_ROOT, "target", profile, "tansu");
+}
+
+async function runSession(serverBinary) {
   const root = await mkdtemp(join(tmpdir(), "tansu-bench-"));
   let server;
   try {
@@ -44,8 +99,6 @@ async function main() {
     const largeNote = await createLargeNote(fixture.vaultOne);
     const port = await freePort();
     const baseUrl = `http://127.0.0.1:${port}`;
-    execFileSync("cargo", ["build", "--quiet", "--bin", "tansu"], { cwd: REPO_ROOT, stdio: "inherit" });
-    const serverBinary = join(REPO_ROOT, "target", "debug", "tansu");
     const serverEnv = { ...process.env, XDG_CONFIG_HOME: fixture.configHome, XDG_DATA_HOME: fixture.dataHome };
     execFileSync(
       serverBinary,
@@ -62,7 +115,7 @@ async function main() {
 
     const results = {
       generatedAt: new Date().toISOString(),
-      config: { warmups, runs, browsers, largeNote: { bytes: largeNote.bytes, matches: largeNote.matches } },
+      config: { warmups, runs, browsers, workloads, serverBinary, largeNote: { bytes: largeNote.bytes, matches: largeNote.matches } },
       metrics: {},
     };
     await waitForReady(`${baseUrl}/api/v2/health`);
@@ -91,14 +144,7 @@ async function main() {
 
     results.metrics.catalogBytes = [await directorySize(join(fixture.dataHome, "tansu"))];
     results.metrics.serverRssBytes = [processTreeRssBytes(server.pid)];
-
-    const summary = summarizeResults(results);
-    if (checkBudgets) {
-      checkBudget(summary, await readBudgets());
-    }
-    const output = join(RESULTS_DIR, `integrated-${Date.now()}.json`);
-    await writeFile(output, `${JSON.stringify({ summary, raw: results }, null, 2)}\n`, "utf8");
-    printSummary(summary, output);
+    return results;
   } finally {
     if (server !== undefined) await stopProcessGroup(server);
     await rm(root, { recursive: true, force: true });
@@ -108,173 +154,204 @@ async function main() {
 async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, second, largeNote) {
   const page = await browser.newPage();
   const out = {};
-  try {
-    out.warmStartup = await measure(async () => {
-      const response = await fetch(`${baseUrl}/api/v2/health`);
-      requireOk(response);
-    });
-    out.bootstrap = await measure(async () => {
-      await vaultJson(baseUrl, identity, "/bootstrap");
-    });
-    let activeNote = first;
-    out.firstEditorInteractive = await measure(async () => {
-      await page.goto(baseUrl);
-      await page.waitForSelector(".main");
-      await openNoteThroughSearch(page, first.title);
-      await page.waitForSelector(".cm-editor");
-      activeNote = first;
-    });
-    out.openNote = await measure(async () => {
-      await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
-    });
-    out.switchNote = await measure(async () => {
-      const target = activeNote.noteId === first.noteId ? second : first;
-      await openNoteThroughSearch(page, target.title);
-      await page.locator(`.tab.active[title="${cssEscape(target.title)}"]`).waitFor();
-      activeNote = target;
-    });
-    out.editSave = await measure(async () => {
-      const document = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
-      await saveNote(baseUrl, identity, first.noteId, document.meta, `${document.content}\nbench ${randomUUID()}\n`);
-    });
-    await page.keyboard.press("Control+/");
-    const searchInput = page.locator(".search-panel input");
-    const searchTiming = await measureSearchPaint(page, searchInput, SEARCH_QUERY, SEARCH_RESULT_PATH);
-    out.searchPainted = searchTiming.paintedMs;
-    out.searchRequest = searchTiming.requestMs;
-    out.searchRequestEnd = searchTiming.requestEndMs;
-    out.searchResultInserted = searchTiming.resultInsertedMs;
-    out.searchLongTask = searchTiming.longTaskMs;
-    out.searchApi = await measure(async () => {
-      const response = await vaultJson(baseUrl, identity, "/search", {
-        method: "POST",
-        body: { query: SEARCH_QUERY, mode: "default", limit: 50, overlays: [] },
+  let pageLoaded = false;
+  const ensurePage = async () => {
+    if (pageLoaded) return;
+    await page.goto(baseUrl);
+    await page.waitForSelector(".main");
+    pageLoaded = true;
+  };
+  const steps = {
+    startup: async () => {
+      out.warmStartup = await measure(async () => {
+        const response = await fetch(`${baseUrl}/api/v2/health`);
+        requireOk(response);
       });
-      if (!response.hits.some((hit) => hit.path === SEARCH_RESULT_PATH)) {
-        throw new Error("search API response did not include the expected fixture note");
-      }
-    });
-    out.conflictRestore = await measure(async () => {
-      const base = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
-      await saveNote(baseUrl, identity, first.noteId, base.meta, `${base.content}\ncurrent ${randomUUID()}\n`);
-      const current = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
-      const conflict = await saveNote(baseUrl, identity, first.noteId, base.meta, `${base.content}\nstale ${randomUUID()}\n`);
-      if (conflict.outcome.state !== "conflict") throw new Error("stale benchmark save did not conflict");
-      const draftId = conflict.outcome.draft.draftId;
-      await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}/conflicts/${draftId}/restore`, {
-        method: "POST",
-        body: { mutationId: randomUUID(), precondition: precondition(current.meta) },
+      out.bootstrap = await measure(async () => {
+        await vaultJson(baseUrl, identity, "/bootstrap");
       });
-    });
-    let eventCursor = 0;
-    out.ssePropagation = await measure(async () => {
-      const document = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
-      const stream = await openEvents(baseUrl, identity, eventCursor);
-      try {
-        const change = waitForNoteChange(stream.reader, eventCursor, first.noteId, document.meta.revision + 1);
-        await saveNote(baseUrl, identity, first.noteId, document.meta, `${document.content}\nsse ${randomUUID()}\n`);
-        const event = await change;
-        eventCursor = event.eventVersion;
-      } finally {
-        await stream.close();
-      }
-    });
-    out.watcherExternalEdit = await measure(async () => {
-      const pathName = `external-bench-${randomUUID()}.md`;
-      const path = join(fixture.vaultOne, pathName);
-      await writeFile(path, `# External\n\n${Date.now()}\n`, "utf8");
-      await poll(async () => {
-        const latest = await vaultJson(baseUrl, identity, "/bootstrap");
-        return latest.notes.some((note) => note.path === pathName);
+    },
+    editor: async () => {
+      let activeNote = first;
+      out.firstEditorInteractive = await measure(async () => {
+        await page.goto(baseUrl);
+        await page.waitForSelector(".main");
+        pageLoaded = true;
+        await openNoteThroughSearch(page, first.title);
+        await page.waitForSelector(".cm-editor");
+        activeNote = first;
       });
-    });
-    out.imagePath = await measure(async () => {
-      const assetUrl = `${baseUrl}/api/v2/vaults/${encodeURIComponent(identity.vaultId)}/assets?name=${encodeURIComponent("z-images/sample.webp")}`;
-      const response = await fetch(assetUrl, { headers: identityHeaders(identity) });
-      requireOk(response);
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      const upload = await vaultRequest(baseUrl, identity, "/images", {
-        method: "POST",
-        headers: { "Content-Type": "image/webp", "X-Tansu-Mutation-Id": randomUUID() },
-        body: bytes,
+      out.openNote = await measure(async () => {
+        await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
       });
-      requireOk(upload);
-      const created = await upload.json();
-      const stored = await fetch(
-        `${baseUrl}/api/v2/vaults/${encodeURIComponent(identity.vaultId)}/assets?name=${encodeURIComponent(created.name)}`,
-        { headers: identityHeaders(identity) },
+      out.switchNote = await measure(async () => {
+        const target = activeNote.noteId === first.noteId ? second : first;
+        await openNoteThroughSearch(page, target.title);
+        await page.locator(`.tab.active[title="${cssEscape(target.title)}"]`).waitFor();
+        activeNote = target;
+      });
+    },
+    save: async () => {
+      out.editSave = await measure(async () => {
+        const document = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
+        await saveNote(baseUrl, identity, first.noteId, document.meta, `${document.content}\nbench ${randomUUID()}\n`);
+      });
+    },
+    search: async () => {
+      await ensurePage();
+      await page.keyboard.press("Control+/");
+      const searchInput = page.locator(".search-panel input");
+      const searchTiming = await measureSearchPaint(page, searchInput, SEARCH_QUERY, SEARCH_RESULT_PATH);
+      out.searchPainted = searchTiming.paintedMs;
+      out.searchRequest = searchTiming.requestMs;
+      out.searchRequestEnd = searchTiming.requestEndMs;
+      out.searchResultInserted = searchTiming.resultInsertedMs;
+      out.searchLongTask = searchTiming.longTaskMs;
+      out.searchApi = await measure(async () => {
+        const response = await vaultJson(baseUrl, identity, "/search", {
+          method: "POST",
+          body: { query: SEARCH_QUERY, mode: "default", limit: 50, overlays: [] },
+        });
+        if (!response.hits.some((hit) => hit.path === SEARCH_RESULT_PATH)) {
+          throw new Error("search API response did not include the expected fixture note");
+        }
+      });
+      await page.keyboard.press("Escape");
+      await page.locator(".search-panel").waitFor({ state: "detached" });
+    },
+    conflict: async () => {
+      out.conflictRestore = await measure(async () => {
+        const base = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
+        await saveNote(baseUrl, identity, first.noteId, base.meta, `${base.content}\ncurrent ${randomUUID()}\n`);
+        const current = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
+        const conflict = await saveNote(baseUrl, identity, first.noteId, base.meta, `${base.content}\nstale ${randomUUID()}\n`);
+        if (conflict.outcome.state !== "conflict") throw new Error("stale benchmark save did not conflict");
+        const draftId = conflict.outcome.draft.draftId;
+        await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}/conflicts/${draftId}/restore`, {
+          method: "POST",
+          body: { mutationId: randomUUID(), precondition: precondition(current.meta) },
+        });
+      });
+    },
+    events: async () => {
+      let eventCursor = 0;
+      out.ssePropagation = await measure(async () => {
+        const document = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
+        const stream = await openEvents(baseUrl, identity, eventCursor);
+        try {
+          const change = waitForNoteChange(stream.reader, eventCursor, first.noteId, document.meta.revision + 1);
+          await saveNote(baseUrl, identity, first.noteId, document.meta, `${document.content}\nsse ${randomUUID()}\n`);
+          const event = await change;
+          eventCursor = event.eventVersion;
+        } finally {
+          await stream.close();
+        }
+      });
+      out.watcherExternalEdit = await measure(async () => {
+        const pathName = `external-bench-${randomUUID()}.md`;
+        const path = join(fixture.vaultOne, pathName);
+        await writeFile(path, `# External\n\n${Date.now()}\n`, "utf8");
+        await poll(async () => {
+          const latest = await vaultJson(baseUrl, identity, "/bootstrap");
+          return latest.notes.some((note) => note.path === pathName);
+        });
+      });
+    },
+    image: async () => {
+      out.imagePath = await measure(async () => {
+        const assetUrl = `${baseUrl}/api/v2/vaults/${encodeURIComponent(identity.vaultId)}/assets?name=${encodeURIComponent("z-images/sample.webp")}`;
+        const response = await fetch(assetUrl, { headers: identityHeaders(identity) });
+        requireOk(response);
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const upload = await vaultRequest(baseUrl, identity, "/images", {
+          method: "POST",
+          headers: { "Content-Type": "image/webp", "X-Tansu-Mutation-Id": randomUUID() },
+          body: bytes,
+        });
+        requireOk(upload);
+        const created = await upload.json();
+        const stored = await fetch(
+          `${baseUrl}/api/v2/vaults/${encodeURIComponent(identity.vaultId)}/assets?name=${encodeURIComponent(created.name)}`,
+          { headers: identityHeaders(identity) },
+        );
+        requireOk(stored);
+        await stored.arrayBuffer();
+      });
+    },
+    revision: async () => {
+      out.revisionRestore = await measure(async () => {
+        const document = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
+        const revision = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}/revisions`)
+          .then((items) => items.find((item) => item.sourceHash === first.sourceHash));
+        if (revision === undefined) throw new Error("benchmark note has no original revision");
+        await saveNote(baseUrl, identity, first.noteId, document.meta, `${document.content}\nrevision ${randomUUID()}\n`);
+        const current = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
+        await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}/revisions/${revision.revision}/restore`, {
+          method: "POST",
+          body: { mutationId: randomUUID(), precondition: precondition(current.meta) },
+        });
+      });
+    },
+    "large-note": async () => {
+      await ensurePage();
+      const largeNoteMeta = (await vaultJson(baseUrl, identity, "/bootstrap")).notes
+        .find((note) => note.path === largeNote.path);
+      if (largeNoteMeta === undefined) throw new Error("large benchmark note was not indexed");
+      const largeNoteUrl = new URL(
+        `/api/v2/vaults/${encodeURIComponent(identity.vaultId)}/notes/${encodeURIComponent(largeNoteMeta.noteId)}`,
+        baseUrl,
+      ).pathname;
+      const largeNoteResponse = page.waitForResponse((response) =>
+        response.request().method() === "GET" && new URL(response.url()).pathname === largeNoteUrl
       );
-      requireOk(stored);
-      await stored.arrayBuffer();
-    });
-    out.revisionRestore = await measure(async () => {
-      const document = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
-      const revision = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}/revisions`)
-        .then((items) => items.find((item) => item.sourceHash === first.sourceHash));
-      if (revision === undefined) throw new Error("benchmark note has no original revision");
-      await saveNote(baseUrl, identity, first.noteId, document.meta, `${document.content}\nrevision ${randomUUID()}\n`);
-      const current = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
-      await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}/revisions/${revision.revision}/restore`, {
-        method: "POST",
-        body: { mutationId: randomUUID(), precondition: precondition(current.meta) },
-      });
-    });
-    const largeNoteMeta = (await vaultJson(baseUrl, identity, "/bootstrap")).notes
-      .find((note) => note.path === largeNote.path);
-    if (largeNoteMeta === undefined) throw new Error("large benchmark note was not indexed");
-    await page.keyboard.press("Escape");
-    await page.locator(".search-panel").waitFor({ state: "detached" });
-    const largeNoteUrl = new URL(
-      `/api/v2/vaults/${encodeURIComponent(identity.vaultId)}/notes/${encodeURIComponent(largeNoteMeta.noteId)}`,
-      baseUrl,
-    ).pathname;
-    const largeNoteResponse = page.waitForResponse((response) =>
-      response.request().method() === "GET" && new URL(response.url()).pathname === largeNoteUrl
-    );
-    await openNoteThroughSearch(page, largeNote.title);
-    const loadedLargeNote = await largeNoteResponse.then((response) => response.json());
-    if (Buffer.byteLength(loadedLargeNote.content) !== largeNote.bytes) {
-      throw new Error("large benchmark note response has an unexpected size");
-    }
-    await page.locator(`.tab.active[title="${cssEscape(largeNote.title)}"]`).waitFor();
-    await page.locator(".cm-editor .cm-content").waitFor({ state: "visible" });
-    if (!(await page.locator(".cm-editor .cm-content").textContent())?.includes(LARGE_NOTE_QUERY)) {
-      throw new Error("large benchmark note content was not loaded in the editor");
-    }
-    const findInput = page.locator('.main .find-bar input[data-key="current-note-find"]');
-    const findCount = page.locator(".main .find-bar .find-count");
-    const findShortcut = process.platform === "darwin" ? "Meta+f" : "Control+f";
-    out.largeNoteFindOpen = await measureUiTransition(
-      page,
-      async () => {
-        await page.keyboard.press(findShortcut);
-        await findInput.waitFor({ state: "visible" });
-      },
-      async () => {
-        if (!await findInput.isVisible()) throw new Error("Find panel did not open");
-      },
-      async () => {
-        await page.keyboard.press("Escape");
-        await findInput.waitFor({ state: "detached" });
-      },
-    );
-    out.largeNoteFindResults100 = await measureUiTransition(
-      page,
-      async () => {
-        await page.keyboard.press(findShortcut);
-        await findInput.waitFor({ state: "visible" });
-        await findInput.fill("");
-        await page.waitForFunction(() => document.querySelector(".main .find-count")?.textContent === "");
-      },
-      async () => {
-        await findInput.fill(LARGE_NOTE_QUERY);
-        await page.waitForFunction((expected) => document.querySelector(".main .find-count")?.textContent === `1 of ${expected}`, LARGE_NOTE_MATCHES);
-      },
-      async () => {
-        await page.keyboard.press("Escape");
-        await findInput.waitFor({ state: "detached" });
-      },
-    );
+      await openNoteThroughSearch(page, largeNote.title);
+      const loadedLargeNote = await largeNoteResponse.then((response) => response.json());
+      if (Buffer.byteLength(loadedLargeNote.content) !== largeNote.bytes) {
+        throw new Error("large benchmark note response has an unexpected size");
+      }
+      await page.locator(`.tab.active[title="${cssEscape(largeNote.title)}"]`).waitFor();
+      await page.locator(".cm-editor .cm-content").waitFor({ state: "visible" });
+      if (!(await page.locator(".cm-editor .cm-content").textContent())?.includes(LARGE_NOTE_QUERY)) {
+        throw new Error("large benchmark note content was not loaded in the editor");
+      }
+      const findInput = page.locator('.main .find-bar input[data-key="current-note-find"]');
+      const findCount = page.locator(".main .find-bar .find-count");
+      const findShortcut = process.platform === "darwin" ? "Meta+f" : "Control+f";
+      out.largeNoteFindOpen = await measureUiTransition(
+        page,
+        async () => {
+          await page.keyboard.press(findShortcut);
+          await findInput.waitFor({ state: "visible" });
+        },
+        async () => {
+          if (!await findInput.isVisible()) throw new Error("Find panel did not open");
+        },
+        async () => {
+          await page.keyboard.press("Escape");
+          await findInput.waitFor({ state: "detached" });
+        },
+      );
+      out.largeNoteFindResults100 = await measureUiTransition(
+        page,
+        async () => {
+          await page.keyboard.press(findShortcut);
+          await findInput.waitFor({ state: "visible" });
+          await findInput.fill("");
+          await page.waitForFunction(() => document.querySelector(".main .find-count")?.textContent === "");
+        },
+        async () => {
+          await findInput.fill(LARGE_NOTE_QUERY);
+          await page.waitForFunction((expected) => document.querySelector(".main .find-count")?.textContent === `1 of ${expected}`, LARGE_NOTE_MATCHES);
+        },
+        async () => {
+          await page.keyboard.press("Escape");
+          await findInput.waitFor({ state: "detached" });
+        },
+      );
+    },
+  };
+  try {
+    for (const name of workloads) await steps[name]();
     return out;
   } finally {
     await page.close();
@@ -442,6 +519,7 @@ function identityHeaders(identity) {
 
 async function vaultRequest(baseUrl, identity, path, options = {}) {
   const headers = identityHeaders(identity);
+  headers.set("Origin", new URL(baseUrl).origin);
   new Headers(options.headers).forEach((value, key) => headers.set(key, value));
   let body = options.body;
   if (body !== undefined && !(body instanceof Uint8Array) && typeof body !== "string") {

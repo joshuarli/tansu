@@ -21,6 +21,35 @@ recipe is `scripts/perf-gate.sh`. Fixed budget passes can miss smaller
 regressions; compare interleaved baseline and candidate runs when evaluating a
 change, and use separate profiling runs for resource attribution.
 
+## Benchmark options
+
+`bench/integrated-bench.mjs` takes `--name=value` options:
+
+- `--workload=<names>` runs a comma-separated subset of `startup`, `editor`,
+  `save`, `search`, `conflict`, `events`, `image`, `revision` and
+  `large-note`; the default is `all`. Selected workloads always run in the
+  canonical order, and an unknown name is an error. Workloads share one vault,
+  so a subset sees less accumulated history than a full run; compare
+  subset results only with subset results. `--check-budgets` applies only to
+  the metrics a run produced.
+- `--binary=<path>` benchmarks an existing server binary instead of building
+  one. `--profile=release` builds and runs `target/release/tansu`; the
+  default is `debug`.
+- `--baseline-binary=<path>` switches to comparison mode. The script starts a
+  fresh fixture and server for each side, runs `--pairs` (default 5) pairs, and
+  alternates which side goes first in each pair so order bias cancels. Each
+  session runs `--warmups` and `--runs` as usual. Budgets are not checked in
+  this mode.
+
+The comparison reports, per metric, the median of the per-session medians for
+each side with its min-max range across sessions, the delta, and the ratio.
+A metric is a `regression` or `improvement` only when the ratio is at least
+1.1 in that direction and the two ranges do not overlap; anything else is
+`within spread`. `--fail-on-regression=true` exits non-zero when any metric is
+a regression. Comparison mode compares session medians only; per-run
+percentiles stay in the result file. Build the baseline binary from the
+baseline revision.
+
 ## Recorded results
 
 On 2026-10-14, the corrected search-to-painted benchmark measured the original
