@@ -145,7 +145,13 @@ pub fn reconcile_vault(
     for (row_index, file_index) in moved_pairs {
         let row = &unmatched_rows[row_index];
         let file = unmatched_files[file_index];
-        let content = file.load(root)?;
+        let file = file.resolved(root)?;
+        let (_, disk_bytes) = file.loaded();
+        if file.source_hash != unmatched_files[file_index].source_hash
+            || file.disk_hash != unmatched_files[file_index].disk_hash
+        {
+            continue;
+        }
         catalog.rename_note(
             &row.meta.note_id,
             &file.path,
@@ -158,7 +164,7 @@ pub fn reconcile_vault(
             state_root,
             &row.meta.note_id,
             &file.source_hash,
-            &content.disk_bytes,
+            disk_bytes,
         )?;
         consumed.insert(file.path_key.clone());
     }
@@ -200,14 +206,19 @@ pub fn reconcile_vault(
         if catalog.note_by_path_key(&file.path_key)?.is_some() || live_paths.contains(&file.path_key) {
             continue;
         }
-        let content = file.load(root)?;
-        let parsed = parse_markdown(&file.path, &content.source);
+        let file = file.resolved(root)?;
+        if let Some(reason) = file.unresolved.clone() {
+            insert_unresolved(root, state_root, catalog, &file, reason)?;
+            continue;
+        }
+        let (source, disk_bytes) = file.loaded();
+        let parsed = parse_markdown(&file.path, source);
         let note_id = generate_note_id();
         history::write_snapshot_bytes(
             state_root,
             &note_id,
             &file.source_hash,
-            &content.disk_bytes,
+            disk_bytes,
         )?;
         catalog.insert_note_with_id(&note_id, InsertNote {
             path: &file.path,
@@ -309,32 +320,49 @@ enum FileContent {
     Deferred,
 }
 
-struct LoadedContent<'a> {
-    source: Cow<'a, str>,
-    disk_bytes: Cow<'a, [u8]>,
-}
-
 impl FileRecord {
-    fn load(&self, root: &Path) -> Result<LoadedContent<'_>> {
+    fn resolved(&self, root: &Path) -> Result<Cow<'_, FileRecord>> {
         match &self.content {
-            FileContent::Loaded { source, disk_bytes } => Ok(LoadedContent {
-                source: Cow::Borrowed(source),
-                disk_bytes: Cow::Borrowed(disk_bytes),
-            }),
+            FileContent::Loaded { .. } => Ok(Cow::Borrowed(self)),
             FileContent::Deferred => {
                 let disk_bytes = read_visible_bytes(root, &self.path)?;
-                if tansu_note_core::disk_hash(&disk_bytes) != self.disk_hash {
-                    return Err(Error::Internal(format!(
-                        "{} changed while it was being reconciled",
-                        self.path
-                    )));
-                }
-                let document = SourceDocument::from_disk(&disk_bytes)?;
-                drop(disk_bytes);
-                Ok(LoadedContent {
-                    source: Cow::Owned(document.source),
-                    disk_bytes: Cow::Owned(document.disk_bytes),
-                })
+                Ok(Cow::Owned(record_from_bytes(
+                    self.path.clone(),
+                    self.path_key.clone(),
+                    disk_bytes,
+                )))
+            }
+        }
+    }
+
+    fn loaded(&self) -> (&str, &[u8]) {
+        match &self.content {
+            FileContent::Loaded { source, disk_bytes } => (source, disk_bytes),
+            FileContent::Deferred => unreachable!("deferred content is resolved before use"),
+        }
+    }
+}
+
+fn record_from_bytes(rel: String, key: String, disk_bytes: Vec<u8>) -> FileRecord {
+    let disk_hash = tansu_note_core::disk_hash(&disk_bytes);
+    match SourceDocument::from_disk(&disk_bytes) {
+        Ok(document) => FileRecord {
+            path: rel,
+            path_key: key,
+            source_hash: tansu_note_core::source_hash(&document.source),
+            disk_hash,
+            content: FileContent::Loaded { source: document.source, disk_bytes },
+            unresolved: None,
+        },
+        Err(_) => {
+            let invalid_utf8_key = path_key(&rel);
+            FileRecord {
+                source_hash: format!("invalid-utf8:{invalid_utf8_key}"),
+                path_key: invalid_utf8_key,
+                path: rel,
+                disk_hash,
+                content: FileContent::Loaded { source: String::new(), disk_bytes },
+                unresolved: Some(UnresolvedReason::InvalidUtf8),
             }
         }
     }
@@ -377,25 +405,7 @@ fn read_record(root: &Path, rel: String, path: &Path) -> Result<FileRecord> {
         });
     }
     let disk_bytes = read_whole_file(file)?;
-    let disk_hash = tansu_note_core::disk_hash(&disk_bytes);
-    Ok(match SourceDocument::from_disk(&disk_bytes) {
-        Ok(document) => FileRecord {
-            path: rel,
-            path_key: key,
-            source_hash: tansu_note_core::source_hash(&document.source),
-            disk_hash,
-            content: FileContent::Loaded { source: document.source, disk_bytes },
-            unresolved: None,
-        },
-        Err(_) => FileRecord {
-            source_hash: format!("invalid-utf8:{invalid_utf8_key}"),
-            path_key: invalid_utf8_key,
-            path: rel,
-            disk_hash,
-            content: FileContent::Loaded { source: String::new(), disk_bytes },
-            unresolved: Some(UnresolvedReason::InvalidUtf8),
-        },
-    })
+    Ok(record_from_bytes(rel, key, disk_bytes))
 }
 
 #[derive(Default)]
@@ -556,14 +566,15 @@ fn insert_unresolved(
     {
         return Ok(());
     }
+    let record = match record.unresolved {
+        Some(UnresolvedReason::InvalidUtf8) => Cow::Borrowed(record),
+        _ => record.resolved(root)?,
+    };
     let content = match record.unresolved {
         Some(UnresolvedReason::InvalidUtf8) => None,
-        _ => Some(record.load(root)?),
+        _ => Some(record.loaded()),
     };
-    let parsed = parse_markdown(
-        &record.path,
-        content.as_ref().map_or("", |content| content.source.as_ref()),
-    );
+    let parsed = parse_markdown(&record.path, content.map_or("", |(source, _)| source));
     let note_id = catalog.insert_note(InsertNote {
         path: &record.path,
         path_key: &record.path_key,
@@ -575,12 +586,12 @@ fn insert_unresolved(
         source: NoteEventSource::External,
         unresolved: Some(reason),
     })?;
-    if let Some(content) = content.filter(|content| !content.source.is_empty()) {
+    if let Some((source, disk_bytes)) = content.filter(|(source, _)| !source.is_empty()) {
         history::write_snapshot_bytes(
             state_root,
             &note_id,
-            &tansu_note_core::source_hash(&content.source),
-            &content.disk_bytes,
+            &tansu_note_core::source_hash(source),
+            disk_bytes,
         )?;
     }
     Ok(())
@@ -604,6 +615,10 @@ fn apply_visible_version(
         catalog.mark_unresolved(&row.meta.note_id, reason)?;
         return Ok(());
     }
+    if row.visible_hash != file.disk_hash && matches!(file.content, FileContent::Deferred) {
+        let fresh = file.resolved(root)?;
+        return apply_visible_version(root, state_root, catalog, row, &fresh);
+    }
     if row.meta.content_hash == file.source_hash {
         if let Err(error) = history::read_snapshot_bytes_for_reconciliation(
             state_root,
@@ -620,7 +635,7 @@ fn apply_visible_version(
                 state_root,
                 &row.meta.note_id,
                 &file.source_hash,
-                &file.load(root)?.disk_bytes,
+                file.loaded().1,
             )?;
             catalog.record_visible_hash(&row.meta.note_id, &file.disk_hash)?;
         }
@@ -642,13 +657,13 @@ fn apply_visible_version(
         catalog.record_visible_hash(&row.meta.note_id, &tansu_note_core::disk_hash(&bytes))?;
         return Ok(());
     }
-    let content = file.load(root)?;
-    let parsed = parse_markdown(&file.path, &content.source);
+    let (source, disk_bytes) = file.loaded();
+    let parsed = parse_markdown(&file.path, source);
     history::write_snapshot_bytes(
         state_root,
         &row.meta.note_id,
         &file.source_hash,
-        &content.disk_bytes,
+        disk_bytes,
     )?;
     catalog.update_note_content(
         &row.meta.note_id,
@@ -1116,6 +1131,62 @@ mod tests {
         assert_eq!(
             history::read_snapshot_bytes(&state_root, &live[0].note_id, &live[0].content_hash).unwrap(),
             edited.as_bytes()
+        );
+    }
+
+    #[test]
+    fn oversized_note_changing_before_its_snapshot_read_is_imported_as_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("Big.md");
+        fs::write(&big, oversized_note("first\n")).unwrap();
+        let replacement = oversized_note("second\r\n");
+        let state_root = dir.path().join("state");
+        let mut catalog = Catalog::open(&state_root.join("vault.db")).unwrap();
+        let racing = big.clone();
+        let bytes = replacement.clone();
+        crate::paths::whole_reads::set_before_read(move || fs::write(&racing, &bytes).unwrap());
+
+        reconcile_vault(dir.path(), &state_root, &mut catalog, &[]).unwrap();
+
+        let live = catalog.live_notes().unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(
+            live[0].content_hash,
+            tansu_note_core::source_hash(&replacement.replace("\r\n", "\n"))
+        );
+        assert_eq!(
+            history::read_snapshot_bytes(&state_root, &live[0].note_id, &live[0].content_hash).unwrap(),
+            replacement.as_bytes()
+        );
+    }
+
+    #[test]
+    fn oversized_note_changing_again_before_its_edit_read_is_recorded_as_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("Big.md");
+        fs::write(&big, oversized_note("")).unwrap();
+        let state_root = dir.path().join("state");
+        let mut catalog = Catalog::open(&state_root.join("vault.db")).unwrap();
+        reconcile_vault(dir.path(), &state_root, &mut catalog, &[]).unwrap();
+        let original = catalog.live_notes().unwrap().remove(0);
+        fs::write(&big, oversized_note("second\n")).unwrap();
+        let replacement = oversized_note("third\r\n");
+        let racing = big.clone();
+        let bytes = replacement.clone();
+        crate::paths::whole_reads::set_before_read(move || fs::write(&racing, &bytes).unwrap());
+
+        reconcile_vault(dir.path(), &state_root, &mut catalog, &[]).unwrap();
+
+        let live = catalog.live_notes().unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].note_id, original.note_id);
+        assert_eq!(
+            live[0].content_hash,
+            tansu_note_core::source_hash(&replacement.replace("\r\n", "\n"))
+        );
+        assert_eq!(
+            history::read_snapshot_bytes(&state_root, &live[0].note_id, &live[0].content_hash).unwrap(),
+            replacement.as_bytes()
         );
     }
 

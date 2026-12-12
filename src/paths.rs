@@ -117,6 +117,8 @@ pub fn read_visible_bytes(root: &Path, note_path: &str) -> Result<Vec<u8>> {
 }
 
 pub fn read_whole_file(mut file: File) -> Result<Vec<u8>> {
+    #[cfg(test)]
+    whole_reads::run_before_read();
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     #[cfg(test)]
@@ -126,10 +128,21 @@ pub fn read_whole_file(mut file: File) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 pub(crate) mod whole_reads {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     thread_local! {
         static LARGEST: Cell<usize> = const { Cell::new(0) };
+        static BEFORE_READ: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn set_before_read(hook: impl FnOnce() + 'static) {
+        BEFORE_READ.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(crate) fn run_before_read() {
+        if let Some(hook) = BEFORE_READ.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
     }
 
     pub(crate) fn record(len: usize) {
