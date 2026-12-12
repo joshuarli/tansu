@@ -36,7 +36,7 @@ use crate::paths::{
     read_vault_asset, remove_visible_note_file, write_vault_asset_new,
     sync_visible_note_parent, write_visible_note_bytes_atomic, write_visible_note_bytes_new,
 };
-use crate::reconcile::{reconcile_note_before_write, reconcile_vault};
+use crate::reconcile::{ReconcileReport, reconcile_note_before_write, reconcile_vault};
 use crate::search::{SearchIndex, dirty_note_snapshot};
 use crate::tags::parse_markdown;
 use crate::{Error, Result};
@@ -988,6 +988,31 @@ fn drain_watcher_triggers(
     }
 }
 
+fn log_skipped_entries(logs: &LogHub, index: usize, report: &ReconcileReport) {
+    if !logs.enabled() {
+        return;
+    }
+    for entry in &report.skipped {
+        logs.server_event(
+            LogLevel::Warn,
+            "system.event",
+            None,
+            fields([
+                (
+                    "system",
+                    deser_value::value!({
+                        "component": "vault",
+                        "action": "reconcile_skipped",
+                        "path": entry.path.as_str(),
+                        "detail": entry.error.as_str(),
+                    }),
+                ),
+                ("vault", deser_value::value!(index)),
+            ]),
+        );
+    }
+}
+
 impl VaultRuntime {
     pub fn open(index: usize, config: &ResolvedVault, logs: LogHub) -> Result<Self> {
         fs::create_dir_all(&config.path)?;
@@ -998,7 +1023,8 @@ impl VaultRuntime {
         let excluded = settings.excluded_folders;
         catalog.clear_unrecoverable_prepared_mutations()?;
         repair_pending_mutations(&config.path, &config.state_path, &mut catalog)?;
-        reconcile_vault(&config.path, &config.state_path, &mut catalog, &excluded)?;
+        let report = reconcile_vault(&config.path, &config.state_path, &mut catalog, &excluded)?;
+        log_skipped_entries(&logs, index, &report);
         if catalog.watcher_reconcile_pending()? {
             let payload_json = deser_json::to_string(&V2ServerEventUpdate::ResyncRequired)?;
             catalog.append_watcher_resync_event(&payload_json, EVENT_REPLAY_LIMIT)?;
@@ -2722,12 +2748,13 @@ impl VaultRuntime {
             .map(|row| (row.meta.note_id.clone(), (row.meta, row.visible_hash)))
             .collect::<HashMap<_, _>>();
         let settings = catalog.settings()?;
-        reconcile_vault(
+        let report = reconcile_vault(
             &self.root,
             &self.state_root,
             &mut catalog,
             &settings.excluded_folders,
         )?;
+        log_skipped_entries(&self.logs, self.index, &report);
         let notes = catalog.live_notes()?;
         let after = catalog
             .all_rows()?
@@ -5120,6 +5147,36 @@ mod tests {
                 text: text.to_string(),
             }],
         }
+    }
+
+    #[test]
+    fn vault_opens_with_an_unreadable_markdown_file_and_serves_the_rest() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Good.md"), "# Good\n").unwrap();
+        let locked = dir.path().join("Locked.md");
+        fs::write(&locked, "# Locked\n").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&locked).is_ok() {
+            return;
+        }
+
+        let opened = VaultRuntime::open(
+            0,
+            &ResolvedVault {
+                name: "Test".to_string(),
+                path: dir.path().to_path_buf(),
+                vault_id: "test-vault".to_string(),
+                state_path: dir.path().join(".state"),
+            },
+            LogHub::new(crate::logging::LogMode::Off),
+        );
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let vault = opened.unwrap();
+        let notes = vault.v2_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].path, "Good.md");
     }
 
     fn test_vault() -> VaultRuntime {

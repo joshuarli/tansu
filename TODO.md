@@ -3,15 +3,6 @@ Next: 134
 
 # Tansu TODO
 
-### TNS-120 · P3 · One unreadable Markdown file or folder makes the whole vault unavailable
-
-- **Area:** file and path handling · reconcile
-- **Where:** src/reconcile.rs walk_dir (read_visible_bytes and read_dir use ?)
-- **Problem:** walk_dir aborts the vault scan on the first I/O error. A vault with a readable note and a mode-000 Markdown file or folder reported Permission denied and all vault routes returned 503 vault_unavailable; the message named no path. Invalid UTF-8 files are isolated as unresolved.
-- **Recommendation:** Treat per-entry read errors as an unresolved file (or skipped folder) carrying the path and error, keep the rest of the vault usable, and name the path in the message.
-- **Fix with:** error-model
-- **Effort:** S
-
 ### TNS-123 · P3 · Reconcile reads oversized notes whole to hash them
 
 - **Area:** vault reconcile
