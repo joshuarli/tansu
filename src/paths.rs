@@ -106,13 +106,39 @@ pub fn checked_visible_path(root: &Path, note_path: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn read_visible_bytes(root: &Path, note_path: &str) -> Result<Vec<u8>> {
+pub fn open_visible_file(root: &Path, note_path: &str) -> Result<File> {
     let normalized = normalize_note_path(note_path)
         .map_err(|_| Error::BadRequest("invalid visible path".to_string()))?;
-    let mut file = open_vault_file(root, Path::new(&normalized))?;
+    open_vault_file(root, Path::new(&normalized))
+}
+
+pub fn read_visible_bytes(root: &Path, note_path: &str) -> Result<Vec<u8>> {
+    read_whole_file(open_visible_file(root, note_path)?)
+}
+
+pub fn read_whole_file(mut file: File) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
+    #[cfg(test)]
+    whole_reads::record(bytes.len());
     Ok(bytes)
+}
+
+#[cfg(test)]
+pub(crate) mod whole_reads {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LARGEST: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn record(len: usize) {
+        LARGEST.with(|largest| largest.set(largest.get().max(len)));
+    }
+
+    pub(crate) fn take_largest() -> usize {
+        LARGEST.with(Cell::take)
+    }
 }
 
 pub fn write_visible_note_bytes_new(root: &Path, note_path: &str, bytes: &[u8]) -> Result<()> {
