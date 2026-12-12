@@ -21,15 +21,6 @@ Next: 140
 - **Fix with:** none
 - **Effort:** S
 
-### TNS-137 · P4 · auth backup and restore errors omit the file path
-
-- **Area:** CLI · auth
-- **Where:** src/main.rs auth backup/restore; tests/cli_help.rs
-- **Problem:** tansu auth backup PATH before any auth database exists fails with "unable to open database file: <state>/auth.db", and auth restore of a missing file prints only "No such file or directory (os error 2)" with no path. tests/cli_help.rs pins both messages.
-- **Recommendation:** Report that no auth database exists yet for backup, name the missing input path for restore, and update the CLI tests.
-- **Fix with:** error-model
-- **Effort:** S
-
 ### TNS-138 · P4 · An auth unit test failed once intermittently
 
 - **Area:** testing · auth
