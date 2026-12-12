@@ -2596,6 +2596,49 @@ mod tests {
     }
 
     #[test]
+    fn login_options_without_credentials_are_unauthorized() {
+        let root = tempfile::tempdir().unwrap();
+        let auth = AuthStore::open(
+            root.path().join("auth"),
+            AuthPolicy::authenticated("https://notes.example.com", "example.com", "Tansu").unwrap(),
+            3600,
+            300,
+        )
+        .unwrap();
+        assert!(auth.credentials().unwrap().is_empty());
+        let response = handle_auth_route_sync(
+            "POST",
+            "/api/v2/auth/login/options",
+            b"{}",
+            &auth,
+            None,
+            None,
+            "request-test",
+        );
+        assert_eq!(response.status, 401);
+    }
+
+    #[test]
+    fn session_route_matches_only_get_session() {
+        let root = tempfile::tempdir().unwrap();
+        let auth = AuthStore::open(
+            root.path().join("auth"),
+            AuthPolicy::authenticated("https://notes.example.com", "example.com", "Tansu").unwrap(),
+            3600,
+            300,
+        )
+        .unwrap();
+        for (method, path) in [
+            ("GET", "/api/v2/auth/login/options"),
+            ("POST", "/api/v2/auth/session"),
+        ] {
+            let response =
+                handle_auth_route_sync(method, path, b"{}", &auth, None, None, "request-test");
+            assert_eq!(response.status, 501, "{method} {path}");
+        }
+    }
+
+    #[test]
     fn local_and_setup_modes_reject_foreign_origins_and_accept_loopback() {
         let uri = "/api/v2/app/settings".parse().unwrap();
         let services = [

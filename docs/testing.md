@@ -155,14 +155,28 @@ Accepted survivors, with the reason each is not tested:
 
 Open and unmeasured:
 
-- Not triaged: `paths.rs` open-flag `&` mutants in `write_vault_asset_new` and
-  `open_vault_file` (a dropped `O_NOFOLLOW` may survive in the asset paths), the
-  `openat_path` error comparison, and `create_visible_parent`; `http.rs` header byte
-  limit (`>` to `>=`, enforced by hyper before the handler), the
-  `POST /api/v2/auth/enrollment/options` arm and one `&&` in `handle_auth_route_sync`
-  (reached only by `tests/` and the browser suites).
-- `extension-loupe/src/tansu-send.ts` (28 mutants, all missed) has no unit tests;
-  the service worker and `make test-e2e-loupe` own it, and that suite was not run.
+- Triaged 2026-12-12 (`--file src/paths.rs --re
+  'write_vault_asset_new|open_vault_file|openat_path|create_visible_parent'`
+  gave 84 mutants with 40 missed after the new tests; `--file src/http.rs --re
+  handle_auth_route_sync` gave 14 mutants with 6 missed; both `-- --lib`):
+  `paths.rs` `|` to `^` on disjoint `O_*` bits is the identity, `&` mutants that
+  keep `O_NOFOLLOW` are equivalent, temp-file `&` mutants are masked by unique
+  names plus `O_EXCL`, the `openat_path` comparison and the
+  `create_visible_parent` `NotFound` guard only alter error identity on
+  transient-only paths, and `create_visible_parent` boolean mutants are
+  redundant with `checked_visible_path`. Killed by new tests: symlinked-root
+  asset reads and writes, non-`z-images` asset paths, existing-parent creation,
+  empty-credential login options (401), and session-route matching. The
+  enrollment `options`/`finish` and login `finish` arm deletions are covered by
+  the browser suites; the handler header byte limit is unreachable because
+  hyper's `max_buf_size` counts wire bytes, which strictly exceed the handler's
+  name-plus-value sum.
+- `extension-loupe/src/tansu-send.ts` now has 22 unit tests in
+  `extension-loupe/test/tansu-send.test.ts` covering every branch (spot
+  mutations of the tab predicate and the readiness mapping fail); the
+  image-preparation failure branch is defensive by design and the no-id
+  activation guard is unreachable through the exports. `make test-e2e-loupe`
+  was not run.
 - `tests/`, the browser end-to-end and acceptance suites, wiki-link and URL-card
   DOM glue, and scroll and reveal code in `codemirror-adapter.ts` (37 of 81 mutants in
   the session API survive) were not measured.

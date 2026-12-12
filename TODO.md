@@ -3,15 +3,6 @@ Next: 140
 
 # Tansu TODO
 
-### TNS-135 · P3 · Mutation survivors in vault asset open flags and Loupe send remain untriaged
-
-- **Area:** testing
-- **Where:** src/paths.rs write_vault_asset_new, open_vault_file, openat_path, create_visible_parent; src/http.rs header-byte limit and enrollment/options arm; extension-loupe/src/tansu-send.ts
-- **Problem:** The TNS-130 cargo-mutants run on paths.rs and auth.rs/http.rs hit its time limit. Untriaged survivors include open-flag & mutants that may drop O_NOFOLLOW in the asset paths, and all 28 mutants of tansu-send.ts survive unit tests (it is covered only by make test-e2e-loupe). See docs/testing.md "Coverage and mutation analysis".
-- **Recommendation:** Finish the cargo-mutants runs for those functions, add behavior tests for real gaps (a symlinked asset leaf must be refused), and unit-test tansu-send.ts.
-- **Fix with:** test-audit
-- **Effort:** M
-
 ### TNS-136 · P4 · Unreadable vault entries are reported only in the log
 
 - **Area:** file and path handling · reconcile
