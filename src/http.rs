@@ -44,6 +44,7 @@ const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 64;
 const MAX_BLOCKING_REQUESTS: usize = 8;
 const MAX_REQUEST_BODY_DURATION: Duration = Duration::from_secs(10);
+const MAX_REQUEST_HEAD_DURATION: Duration = Duration::from_secs(10);
 const MAX_CONNECTION_DURATION: Duration = Duration::from_secs(600);
 const MAX_SSE_REPLAY_EVENTS: usize = 512;
 const MAX_SSE_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -216,6 +217,7 @@ struct TransportLimits {
     max_body_bytes: usize,
     max_connections: usize,
     max_blocking_requests: usize,
+    request_head_duration: Duration,
     request_body_duration: Duration,
     connection_duration: Duration,
 }
@@ -226,6 +228,7 @@ impl Default for TransportLimits {
             max_body_bytes: MAX_BODY_BYTES,
             max_connections: MAX_CONNECTIONS,
             max_blocking_requests: MAX_BLOCKING_REQUESTS,
+            request_head_duration: MAX_REQUEST_HEAD_DURATION,
             request_body_duration: MAX_REQUEST_BODY_DURATION,
             connection_duration: MAX_CONNECTION_DURATION,
         }
@@ -467,7 +470,15 @@ async fn handle_connection(stream: TcpStream, state: ServerState) -> Option<Conn
 }
 
 async fn drive_connection(mut stream: TcpStream, state: ServerState) -> std::result::Result<(), ConnectionError> {
-    let Some((prefix, protocol)) = connection_prefix(&mut stream).await? else {
+    let head_duration = state.limits.request_head_duration;
+    let prefix = future::or(
+        connection_prefix(&mut stream),
+        async {
+            Timer::after(head_duration).await;
+            Ok(None)
+        },
+    ).await?;
+    let Some((prefix, protocol)) = prefix else {
         return Ok(());
     };
     let io = PrefixedIo::new(stream, prefix);
@@ -482,6 +493,8 @@ async fn drive_connection(mut stream: TcpStream, state: ServerState) -> std::res
             builder.max_buf_size(MAX_HEADER_BYTES);
             builder.max_headers(MAX_HEADER_COUNT);
             builder.keep_alive(false);
+            builder.timer(HeadTimer);
+            builder.header_read_timeout(head_duration);
             builder.serve_connection(io, service).await.map_err(|error| Box::new(error) as ConnectionError)
         }
         Protocol::Http2 => {
@@ -490,6 +503,31 @@ async fn drive_connection(mut stream: TcpStream, state: ServerState) -> std::res
             builder.max_concurrent_streams(32);
             builder.serve_connection(io, service).await.map_err(|error| Box::new(error) as ConnectionError)
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HeadTimer;
+
+struct HeadSleep(Timer);
+
+impl Future for HeadSleep {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        Pin::new(&mut self.0).poll(context).map(|_| ())
+    }
+}
+
+impl hyper::rt::Sleep for HeadSleep {}
+
+impl hyper::rt::Timer for HeadTimer {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn hyper::rt::Sleep>> {
+        Box::pin(HeadSleep(Timer::after(duration)))
+    }
+
+    fn sleep_until(&self, deadline: Instant) -> Pin<Box<dyn hyper::rt::Sleep>> {
+        Box::pin(HeadSleep(Timer::at(deadline)))
     }
 }
 
@@ -2577,6 +2615,7 @@ mod tests {
                 max_body_bytes: 8,
                 max_connections: 4,
                 max_blocking_requests: 1,
+                request_head_duration: Duration::from_secs(1),
                 request_body_duration: Duration::from_millis(60),
                 connection_duration: Duration::from_secs(2),
             },
@@ -2610,6 +2649,59 @@ mod tests {
         h2c.read_to_string(&mut h2c_response).unwrap();
         assert!(h2c_response.starts_with("HTTP/1.1 400"), "{h2c_response}");
         assert!(h2c_response.contains("bad_request"), "{h2c_response}");
+
+        shutdown.cancel();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stalled_request_heads_release_their_connection_slots() {
+        let root = tempfile::tempdir().unwrap();
+        let vault_path = root.path().join("vault");
+        std::fs::create_dir_all(&vault_path).unwrap();
+        let app = App::new(Config {
+            data_root: root.path().join("data"),
+            vaults: vec![VaultConfig { name: "Test".into(), path: vault_path }],
+            auth: None,
+        }).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (address, shutdown, server) = spawn_server(
+            app,
+            listener,
+            ServerServices::default(),
+            TransportLimits {
+                max_connections: 3,
+                request_head_duration: Duration::from_millis(300),
+                connection_duration: Duration::from_secs(30),
+                ..TransportLimits::default()
+            },
+        );
+        let health = |address| {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream.write_all(b"GET /api/v2/health HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+            response
+        };
+
+        let mut silent = TcpStream::connect(address).unwrap();
+        let mut one_byte = TcpStream::connect(address).unwrap();
+        one_byte.write_all(b"G").unwrap();
+        let mut partial_head = TcpStream::connect(address).unwrap();
+        partial_head.write_all(b"GET /api/v2/health HTTP/1.1\r\nHost: localhost\r\n").unwrap();
+        thread::sleep(Duration::from_millis(100));
+        assert!(health(address).starts_with("HTTP/1.1 503"));
+
+        let started = Instant::now();
+        for stalled in [&mut silent, &mut one_byte, &mut partial_head] {
+            stalled.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut received = Vec::new();
+            let _ = stalled.read_to_end(&mut received);
+            assert!(started.elapsed() < Duration::from_secs(3), "stalled connection stayed open for {:?}", started.elapsed());
+        }
+        let response = health(address);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 
         shutdown.cancel();
         server.join().unwrap();
