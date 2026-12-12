@@ -14,13 +14,34 @@ use crate::paths::{
 use crate::tags::parse_markdown;
 use crate::{Error, Result};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedEntry {
+    pub path: String,
+    pub error: String,
+}
+
+impl SkippedEntry {
+    fn shields(&self, key: &str) -> bool {
+        if self.path == "." {
+            return true;
+        }
+        let skipped = path_key(&self.path);
+        key == skipped || key.strip_prefix(&skipped).is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ReconcileReport {
+    pub skipped: Vec<SkippedEntry>,
+}
+
 pub fn reconcile_vault(
     root: &Path,
     state_root: &Path,
     catalog: &mut Catalog,
     excluded_folders: &[String],
-) -> Result<()> {
-    let files = walk_markdown(root, state_root, excluded_folders)?;
+) -> Result<ReconcileReport> {
+    let (files, skipped) = walk_markdown(root, state_root, excluded_folders)?;
     let mut seen_keys: HashMap<String, Vec<FileRecord>> = HashMap::new();
     for file in files {
         seen_keys
@@ -97,7 +118,11 @@ pub fn reconcile_vault(
 
     let unmatched_rows = reconcile_rows
         .iter()
-        .filter(|row| !primary_files.iter().any(|file| file.path_key == path_key(&row.meta.path)))
+        .filter(|row| {
+            let key = path_key(&row.meta.path);
+            !primary_files.iter().any(|file| file.path_key == key)
+                && !skipped.iter().any(|entry| entry.shields(&key))
+        })
         .cloned()
         .collect::<Vec<_>>();
     let unmatched_files = primary_files
@@ -190,7 +215,7 @@ pub fn reconcile_vault(
             unresolved: None,
         })?;
     }
-    Ok(())
+    Ok(ReconcileReport { skipped })
 }
 
 pub fn reconcile_note_before_write(
@@ -273,14 +298,31 @@ struct FileRecord {
     unresolved: Option<UnresolvedReason>,
 }
 
+#[derive(Default)]
+struct Walk {
+    files: Vec<FileRecord>,
+    skipped: Vec<SkippedEntry>,
+}
+
+impl Walk {
+    fn skip(&mut self, root: &Path, path: &Path, error: impl std::fmt::Display) {
+        let relative = match path.strip_prefix(root) {
+            Ok(relative) if relative.as_os_str().is_empty() => ".".to_string(),
+            Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
+            Err(_) => path.to_string_lossy().into_owned(),
+        };
+        self.skipped.push(SkippedEntry { path: relative, error: error.to_string() });
+    }
+}
+
 fn walk_markdown(
     root: &Path,
     state_root: &Path,
     excluded_folders: &[String],
-) -> Result<Vec<FileRecord>> {
-    let mut out = Vec::new();
-    walk_dir(root, state_root, root, excluded_folders, &mut out)?;
-    Ok(out)
+) -> Result<(Vec<FileRecord>, Vec<SkippedEntry>)> {
+    let mut walk = Walk::default();
+    walk_dir(root, state_root, root, excluded_folders, &mut walk)?;
+    Ok((walk.files, walk.skipped))
 }
 
 fn walk_dir(
@@ -288,13 +330,27 @@ fn walk_dir(
     state_root: &Path,
     dir: &Path,
     excluded_folders: &[String],
-    out: &mut Vec<FileRecord>,
+    walk: &mut Walk,
 ) -> Result<()> {
     if !dir.exists() {
         fs::create_dir_all(dir)?;
     }
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if dir != root => {
+            walk.skip(root, dir, error);
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                walk.skip(root, dir, error);
+                break;
+            }
+        };
         let path = entry.path();
         if path.starts_with(state_root) {
             continue;
@@ -306,12 +362,18 @@ fn walk_dir(
         if excluded_folders.iter().any(|folder| folder == &file_name) {
             continue;
         }
-        let file_type = entry.file_type()?;
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) => {
+                walk.skip(root, &path, error);
+                continue;
+            }
+        };
         if file_type.is_symlink() {
             continue;
         }
         if file_type.is_dir() {
-            walk_dir(root, state_root, &path, excluded_folders, out)?;
+            walk_dir(root, state_root, &path, excluded_folders, walk)?;
             continue;
         }
         if !file_type.is_file() || !has_markdown_extension(&file_name) {
@@ -327,10 +389,16 @@ fn walk_dir(
             Ok(rel) => rel,
             Err(_) => continue,
         };
-        let disk_bytes = read_visible_bytes(root, &rel)?;
+        let disk_bytes = match read_visible_bytes(root, &rel) {
+            Ok(disk_bytes) => disk_bytes,
+            Err(error) => {
+                walk.skip(root, &path, error);
+                continue;
+            }
+        };
         let disk_hash = tansu_note_core::disk_hash(&disk_bytes);
         match SourceDocument::from_disk(&disk_bytes) {
-            Ok(document) => out.push(FileRecord {
+            Ok(document) => walk.files.push(FileRecord {
                 path: rel,
                 path_key: path_key(&entry_path_to_string(&path, root)?),
                 source_hash: tansu_note_core::source_hash(&document.source),
@@ -339,7 +407,7 @@ fn walk_dir(
                 disk_bytes,
                 unresolved: None,
             }),
-            Err(_) => out.push(FileRecord {
+            Err(_) => walk.files.push(FileRecord {
                 path_key: path_key(&rel),
                 path: rel.clone(),
                 source_hash: format!("invalid-utf8:{}", path_key(&rel)),
@@ -575,7 +643,7 @@ mod tests {
             disk_bytes: collision_bytes.to_vec(),
             unresolved: Some(UnresolvedReason::CaseFoldCollision),
         };
-        let canonical = walk_markdown(dir.path(), &state_root, &[]).unwrap().remove(0);
+        let canonical = walk_markdown(dir.path(), &state_root, &[]).unwrap().0.remove(0);
         let candidates = [collision.clone(), canonical];
         assert_eq!(
             primary_record_index(&candidates, &HashSet::from([original.path.clone()])),
@@ -814,6 +882,103 @@ mod tests {
         let rows = catalog.all_rows().unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].state, NoteState::Unresolved(UnresolvedReason::InvalidUtf8));
+    }
+
+    fn deny_access(path: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = if path.is_dir() {
+            fs::read_dir(path).is_err()
+        } else {
+            fs::File::open(path).is_err()
+        };
+        if !denied {
+            restore_access(path);
+        }
+        denied
+    }
+
+    fn restore_access(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if path.is_dir() { 0o755 } else { 0o644 };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn unreadable_file_does_not_make_the_vault_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Good.md"), "# Good\n").unwrap();
+        let locked = dir.path().join("Locked.md");
+        fs::write(&locked, "# Locked\n").unwrap();
+        if !deny_access(&locked) {
+            return;
+        }
+        let state_root = dir.path().join("state");
+        let mut catalog = Catalog::open(&state_root.join("vault.db")).unwrap();
+
+        let result = reconcile_vault(dir.path(), &state_root, &mut catalog, &[]);
+        restore_access(&locked);
+
+        let report = result.unwrap();
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].path, "Locked.md");
+        assert!(report.skipped[0].error.contains("Permission denied"), "{:?}", report.skipped[0]);
+        let live = catalog.live_notes().unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].path, "Good.md");
+    }
+
+    #[test]
+    fn unreadable_folder_does_not_make_the_vault_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Good.md"), "# Good\n").unwrap();
+        let folder = dir.path().join("Private");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("Inside.md"), "# Inside\n").unwrap();
+        if !deny_access(&folder) {
+            return;
+        }
+        let state_root = dir.path().join("state");
+        let mut catalog = Catalog::open(&state_root.join("vault.db")).unwrap();
+
+        let result = reconcile_vault(dir.path(), &state_root, &mut catalog, &[]);
+        restore_access(&folder);
+
+        let report = result.unwrap();
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].path, "Private");
+        assert!(report.skipped[0].error.contains("Permission denied"), "{:?}", report.skipped[0]);
+        let live = catalog.live_notes().unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].path, "Good.md");
+    }
+
+    #[test]
+    fn notes_that_become_unreadable_are_kept_not_tombstoned() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Kept.md");
+        fs::write(&file, "# Kept\n").unwrap();
+        let folder = dir.path().join("Folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("Nested.md"), "# Nested\n").unwrap();
+        let state_root = dir.path().join("state");
+        let mut catalog = Catalog::open(&state_root.join("vault.db")).unwrap();
+        reconcile_vault(dir.path(), &state_root, &mut catalog, &[]).unwrap();
+        let before = catalog.live_notes().unwrap();
+        assert_eq!(before.len(), 2);
+        if !deny_access(&file) {
+            return;
+        }
+        assert!(deny_access(&folder));
+
+        let result = reconcile_vault(dir.path(), &state_root, &mut catalog, &[]);
+        restore_access(&file);
+        restore_access(&folder);
+
+        result.unwrap();
+        assert_eq!(catalog.live_notes().unwrap(), before);
+        reconcile_vault(dir.path(), &state_root, &mut catalog, &[]).unwrap();
+        assert_eq!(catalog.live_notes().unwrap(), before);
     }
 
     #[test]
