@@ -3,7 +3,7 @@ ADD --checksum=sha256:720a05ea4b6dbac75d19bb8fd9540e5083a429f0023aeb2bb08f19f97a
 ARG NODE_VERSION
 ARG PNPM_VERSION
 RUN NODE_VERSION="${NODE_VERSION:-}" \
-  && apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community ca-certificates-bundle curl libgcc=15.2.0-r5 tar xz \
+  && apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community ca-certificates-bundle=20261020-r0 curl=8.23.0-r0 libgcc=15.2.0-r5 tar=1.35-r5 xz=5.8.5-r0 \
   && curl --proto '=https' --tlsv1.2 -fsSL \
     "https://github.com/laputa-systems/node-build/releases/download/release-0d7ecf8ade21af425f7a2c76b8edf74433f75d33/node-${NODE_VERSION}-x86_64-unknown-linux-musl.tar.xz" \
     -o /tmp/node.tar.xz \
