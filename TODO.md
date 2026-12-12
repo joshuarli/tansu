@@ -29,15 +29,6 @@ Next: 134
 - **Fix with:** lifecycle-concurrency
 - **Effort:** S
 
-### TNS-122 · P3 · Loupe image scanner is quadratic on hostile page Markdown
-
-- **Area:** Loupe extension · extension messaging
-- **Where:** extension-loupe/src/loupe-image-scanner.ts findLoupeImageOccurrences (called from prepareTansuImport in the service worker)
-- **Problem:** Repeated link-opening text rescans to the end for each occurrence. In node, a line of '![a](' repeated 20,000 times took 2.7 s and 40,000 times took 10.9 s. The input is page Markdown sent to Tansu and runs in the extension service worker; the packaged extension was not exercised.
-- **Recommendation:** Make the scan linear (record failed openers, cap per-line work) and add a worst-case timing test next to loupe-image-scanner.test.ts.
-- **Fix with:** make-it-fast
-- **Effort:** S
-
 ### TNS-123 · P3 · Reconcile reads oversized notes whole to hash them
 
 - **Area:** vault reconcile

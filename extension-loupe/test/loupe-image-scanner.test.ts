@@ -113,3 +113,28 @@ test("leaves non-web destinations alone", () => {
     assert.equal(resolveLoupeImageUrl(destination, SOURCE), null, destination);
   }
 });
+
+const HOSTILE_OPENER_COUNT = 100_000;
+const HOSTILE_TIME_LIMIT_MS = 2_000;
+const VALID_IMAGE = "![ok](https://example.com/ok.jpg)";
+
+function scanTimed(markdown: string) {
+  const startedAt = performance.now();
+  const occurrences = findLoupeImageOccurrences(markdown);
+  return { occurrences, elapsedMs: performance.now() - startedAt };
+}
+
+const hostileInputs: Array<[string, string]> = [
+  ["unterminated destinations on one line", "![a](".repeat(HOSTILE_OPENER_COUNT)],
+  ["unterminated alt text", "![".repeat(HOSTILE_OPENER_COUNT)],
+  ["nested alt brackets", "![[".repeat(HOSTILE_OPENER_COUNT)],
+  ["unterminated parenthesized titles", "![a](x (".repeat(HOSTILE_OPENER_COUNT)],
+  ["unterminated image links", "[![a](x)](".repeat(HOSTILE_OPENER_COUNT)],
+];
+
+test.each(hostileInputs)("scans %s in bounded time", { timeout: 120_000 }, (name, hostile) => {
+  const { occurrences, elapsedMs } = scanTimed(`${hostile}\n${VALID_IMAGE}`);
+
+  assert.equal(occurrences.at(-1)?.destination, "https://example.com/ok.jpg");
+  assert.ok(elapsedMs < HOSTILE_TIME_LIMIT_MS, `scan took ${Math.round(elapsedMs)} ms for ${name}`);
+});
