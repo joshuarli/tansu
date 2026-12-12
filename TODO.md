@@ -3,15 +3,6 @@ Next: 140
 
 # Tansu TODO
 
-### TNS-136 · P4 · Unreadable vault entries are reported only in the log
-
-- **Area:** file and path handling · reconcile
-- **Where:** src/reconcile.rs ReconcileReport, src/vault.rs
-- **Problem:** Since TNS-120 an unreadable Markdown file or folder is skipped and logged at warn with its path, but logging is off by default, so a user sees the note missing with no explanation.
-- **Recommendation:** Surface skipped paths through the vault bootstrap or status API and show them in the web UI, with a test.
-- **Fix with:** none
-- **Effort:** S
-
 ### TNS-138 · P4 · An auth unit test failed once intermittently
 
 - **Area:** testing · auth

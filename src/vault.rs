@@ -24,7 +24,7 @@ use crate::api_types::{
     V2ConflictDraftDocument, V2SettingsRequest, V2SettingsResponse, V2ImageUploadResponse,
     V2SaveNoteDeltaRequest,
     V2SaveNoteRequest, V2ServerEvent, V2ServerEventUpdate, V2VaultBootstrapResponse,
-    V2VaultMeta, UnresolvedReason, V2NotePreview,
+    V2VaultMeta, UnresolvedReason, V2NotePreview, V2SkippedEntry,
 };
 use crate::catalog::{Catalog, InsertNote, MutationIntent, MutationRecord, NoteRow, now_ms};
 use crate::config::ResolvedVault;
@@ -988,6 +988,19 @@ fn drain_watcher_triggers(
     }
 }
 
+fn record_skipped_entries(catalog: &mut Catalog, report: &ReconcileReport) -> Result<()> {
+    catalog.set_skipped_entries(
+        &report
+            .skipped
+            .iter()
+            .map(|entry| V2SkippedEntry {
+                path: entry.path.clone(),
+                error: entry.error.clone(),
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
 fn log_skipped_entries(logs: &LogHub, index: usize, report: &ReconcileReport) {
     if !logs.enabled() {
         return;
@@ -1024,6 +1037,7 @@ impl VaultRuntime {
         catalog.clear_unrecoverable_prepared_mutations()?;
         repair_pending_mutations(&config.path, &config.state_path, &mut catalog)?;
         let report = reconcile_vault(&config.path, &config.state_path, &mut catalog, &excluded)?;
+        record_skipped_entries(&mut catalog, &report)?;
         log_skipped_entries(&logs, index, &report);
         if catalog.watcher_reconcile_pending()? {
             let payload_json = deser_json::to_string(&V2ServerEventUpdate::ResyncRequired)?;
@@ -1286,6 +1300,7 @@ impl VaultRuntime {
                 unindexed_oversize_notes,
                 ..catalog.search_status()?
             },
+            skipped_entries: catalog.skipped_entries()?,
         })
     }
 
@@ -2754,6 +2769,7 @@ impl VaultRuntime {
             &mut catalog,
             &settings.excluded_folders,
         )?;
+        record_skipped_entries(&mut catalog, &report)?;
         log_skipped_entries(&self.logs, self.index, &report);
         let notes = catalog.live_notes()?;
         let after = catalog
@@ -4763,6 +4779,29 @@ mod tests {
             restarted.lock_catalog().mutation(mutation_id).unwrap().unwrap().state,
             "accepted"
         );
+    }
+
+    #[test]
+    fn bootstrap_reports_skipped_unreadable_entries() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap().keep();
+        fs::write(dir.join("Good.md"), "# Good\n").unwrap();
+        fs::write(dir.join("Bad.md"), "# Bad\n").unwrap();
+        fs::set_permissions(dir.join("Bad.md"), fs::Permissions::from_mode(0o000)).unwrap();
+        let config = config_for(&dir, dir.join("state"));
+        {
+            let vault = VaultRuntime::open(0, &config, LogHub::new(crate::logging::LogMode::Off)).unwrap();
+            let bootstrap = vault.v2_vault_bootstrap().unwrap();
+            assert_eq!(bootstrap.notes.len(), 1);
+            assert_eq!(bootstrap.skipped_entries.len(), 1);
+            assert_eq!(bootstrap.skipped_entries[0].path, "Bad.md");
+            assert!(!bootstrap.skipped_entries[0].error.is_empty());
+        }
+
+        let restarted = reopen(&config);
+        assert_eq!(restarted.v2_vault_bootstrap().unwrap().skipped_entries.len(), 1);
+        fs::set_permissions(dir.join("Bad.md"), fs::Permissions::from_mode(0o644)).unwrap();
     }
 
     #[test]

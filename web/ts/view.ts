@@ -227,11 +227,13 @@ export function renderStatusBar(state: State): HTMLElement {
     : tabIsDirty(active)
     ? "Unsaved"
     : "Saved";
+  const skipped = state.boot?.skippedEntries.length ?? 0;
   return el(
     "footer",
     "statusbar",
     span(text),
     span(state.boot?.searchStatus.degraded ? "Search degraded" : ""),
+    span(skipped > 0 ? `${skipped} unreadable file${skipped === 1 ? "" : "s"} skipped` : ""),
   );
 }
 

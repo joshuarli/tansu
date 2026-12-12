@@ -22,6 +22,7 @@ import type {
   V2ServerEvent,
   V2SettingsRequest,
   V2SettingsResponse,
+  V2SkippedEntry,
   V2VaultBootstrapResponse,
   V2VaultMeta,
 } from "../types.generated.ts";
@@ -400,6 +401,15 @@ export function decodeV2VaultBootstrap(value: unknown): V2VaultBootstrap {
     notes: decodeV2NoteMetaArray(field(body, "notes")),
     settings: decodeSettings(field(body, "settings")),
     searchStatus: decodeSearchStatus(field(body, "searchStatus")),
+    skippedEntries: array(field(body, "skippedEntries"), "skippedEntries").map(decodeV2SkippedEntry),
+  };
+}
+
+function decodeV2SkippedEntry(value: unknown): V2SkippedEntry {
+  const body = record(value, "skipped entry");
+  return {
+    path: string(field(body, "path"), "path"),
+    error: string(field(body, "error"), "error"),
   };
 }
 

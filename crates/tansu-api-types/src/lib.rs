@@ -341,11 +341,20 @@ pub struct V2BootstrapResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[deser(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
+pub struct V2SkippedEntry {
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[deser(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
 pub struct V2VaultBootstrapResponse {
     pub vault: V2VaultMeta,
     pub notes: Vec<V2NoteMeta>,
     pub settings: Settings,
     pub search_status: SearchStatus,
+    pub skipped_entries: Vec<V2SkippedEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

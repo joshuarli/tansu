@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::api_types::{
     ConflictDraftMeta, NoteEventKind, NoteEventSource, NoteMeta, RevisionMeta,
-    SearchStatus, Settings, UnresolvedReason, ValidatedSettings,
+    SearchStatus, Settings, UnresolvedReason, V2SkippedEntry, ValidatedSettings,
 };
 use crate::{Error, Result};
 use tansu_note_core::{NoteState, RecordedNote};
@@ -1000,6 +1000,30 @@ impl Catalog {
             params![degraded.to_string()],
         )?;
         Ok(())
+    }
+
+    pub fn set_skipped_entries(&mut self, entries: &[V2SkippedEntry]) -> Result<()> {
+        let json = deser_json::to_string(&entries.to_vec())?;
+        self.conn.execute(
+            "INSERT INTO vault_meta(key, value) VALUES('reconcile_skipped', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    pub fn skipped_entries(&self) -> Result<Vec<V2SkippedEntry>> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM vault_meta WHERE key='reconcile_skipped'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        json.map(|json| deser_json::from_str(&json))
+            .transpose()
+            .map(|entries| entries.unwrap_or_default())
+            .map_err(Into::into)
     }
 
     pub fn sync_version(&self) -> Result<i64> {
