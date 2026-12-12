@@ -50,6 +50,53 @@ a regression. Comparison mode compares session medians only; per-run
 percentiles stay in the result file. Build the baseline binary from the
 baseline revision.
 
+## Resource attribution and run context
+
+Each session samples the server process tree and the browser process tree
+(descendants of the benchmark process, minus the server) with `ps` at workload
+boundaries, outside the timed regions:
+
+- `serverCpuMs.total` is the server's CPU time (user plus system) for the whole
+  session, including startup and index build. `<browser>.serverCpuMs.<workload>`
+  and `<browser>.browserCpuMs.<workload>` are the CPU time spent while a
+  workload ran, warmups included. `ps` reports CPU time in 10 ms steps on macOS
+  and whole seconds on Linux; Linux runs read `/proc/<pid>/stat` instead for
+  tick resolution. CPU of a process that exits during a workload is not
+  counted, so a workload value is a lower bound.
+- `serverRssBytes` is the server tree RSS at the end of the session.
+  `<browser>.serverPeakRssBytes` and `<browser>.browserPeakRssBytes` are the
+  maxima over the workload boundaries, not true peaks. Browser RSS sums every
+  process in the tree and counts shared pages once per process. On macOS,
+  WebKit helper processes are launched outside the benchmark's process tree,
+  so the WebKit browser figures are partial.
+- `chromium.jsHeapUsedBytes` is the page's used JavaScript heap at the end of
+  the run, from the Chromium DevTools protocol.
+- `serverIoReadBytes` and `serverIoWriteBytes` are the server tree's storage
+  I/O from `/proc/<pid>/io`. They exist only on Linux; the context block says
+  when they are unavailable.
+
+The result file's `context` block and the printed context report the
+prerequisites and inputs needed to compare two runs: git revision and whether
+the working tree was dirty, rustc version when the script built the server,
+host platform, CPU, memory and Node version, the options, and per session the
+server binary path, size, SHA-256 and profile, a SHA-256 over the fixture vault
+files (including the generated large note), the SHA-256 of the web build
+manifest, browser versions and the 1-minute load average before and after.
+Comparison mode refuses to report when sessions saw different fixtures. The
+profile is `unspecified` for a binary passed with `--binary` or
+`--baseline-binary` unless `--profile` names it. Treat a comparison across
+different profiles, or with a load average near the CPU count, as a rough check.
+
+The benchmark does not attribute allocations. The server has no allocation
+counter in the benchmark build, and a counting allocator would change the
+measured binary. Attribute allocations in a separate profiling run against the
+same fixture: start the server as `bench/integrated-bench.mjs` does with a
+fixture from `scripts/test-fixture.mjs`, drive the workload of interest, and
+record it with an allocation profiler such as `heaptrack` on Linux or the
+Instruments Allocations template (`xctrace`) on macOS. These tools are not
+run by the repository's checks. Profile a release build, and record the profiler
+output with the run context above.
+
 ## Recorded results
 
 On 2026-10-14, the corrected search-to-painted benchmark measured the original
