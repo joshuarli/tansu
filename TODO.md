@@ -92,15 +92,6 @@ Next: 134
 - **Fix with:** test-audit
 - **Effort:** L
 
-### TNS-132 · P4 · Improve benchmark resource attribution and run context
-
-- **Area:** performance measurement
-- **Where:** bench/integrated-bench.mjs; docs/performance.md
-- **Problem:** The benchmark reports server process-tree RSS but does not attribute CPU, allocations or I/O, measure browser process memory, or fully report prerequisites and input identity.
-- **Recommendation:** Identify the resource attribution and run context needed for comparisons, then report them or document a separate profiling procedure.
-- **Fix with:** refactor-benchmarks
-- **Effort:** M
-
 ### TNS-133 · P4 · Review unused exports and dependencies across the workspace
 
 - **Area:** maintenance

@@ -13,6 +13,16 @@ import { canonicalSourceHash } from "../web/ts/source-hash.ts";
 import { compareSessions, formatComparison, pairOrder, selectWorkloads } from "./comparison.mjs";
 import { directorySize } from "./directory-size.mjs";
 import { stopProcessGroup } from "./process-group.mjs";
+import { browserPids, createResourceSampler, descendantPids, readProcessTable } from "./resources.mjs";
+import {
+  collectHostContext,
+  collectSourceContext,
+  fileIdentity,
+  formatContext,
+  loadAverage,
+  rustcVersion,
+  treeIdentity,
+} from "./run-context.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const BENCH_DIR = join(REPO_ROOT, "bench");
@@ -45,25 +55,42 @@ const browserTypes = { chromium, webkit };
 async function main() {
   execFileSync("pnpm", ["run", "build"], { cwd: REPO_ROOT, stdio: "inherit" });
   await mkdir(RESULTS_DIR, { recursive: true });
+  const built = candidateBinary === undefined;
   const candidate = candidateBinary ?? buildServer();
+  const candidateProfile = built || args.profile !== undefined ? profile : "unspecified";
   const output = join(RESULTS_DIR, `integrated-${Date.now()}.json`);
+  const context = {
+    source: collectSourceContext(REPO_ROOT),
+    host: collectHostContext(),
+    toolchain: { rustc: built ? rustcVersion() : null },
+    options: { warmups, runs, pairs: baselineBinary === undefined ? 1 : pairs, browsers, workloads, profile: candidateProfile },
+    sessions: [],
+  };
   if (baselineBinary === undefined) {
-    const results = await runSession(candidate);
+    const results = await runSession(candidate, candidateProfile);
+    context.sessions.push(results.context);
     const summary = summarizeResults(results);
     if (checkBudgets) {
       checkBudget(summary, await readBudgets());
     }
-    await writeFile(output, `${JSON.stringify({ summary, raw: results }, null, 2)}\n`, "utf8");
+    await writeFile(output, `${JSON.stringify({ context, summary, raw: results }, null, 2)}\n`, "utf8");
     printSummary(summary, output);
+    console.log(formatContext(context));
     return;
   }
-  const binaries = { baseline: baselineBinary, candidate };
+  const binaries = { baseline: [baselineBinary, "unspecified"], candidate: [candidate, candidateProfile] };
   const sessions = { baseline: [], candidate: [] };
   for (let pair = 0; pair < pairs; pair += 1) {
     for (const side of pairOrder(pair)) {
       console.log(`pair ${pair + 1}/${pairs}: ${side}`);
-      sessions[side].push(await runSession(binaries[side]));
+      const results = await runSession(...binaries[side]);
+      results.context.side = side;
+      context.sessions.push(results.context);
+      sessions[side].push(results);
     }
+  }
+  if (new Set(context.sessions.map((session) => session.fixture.sha256)).size !== 1) {
+    throw new Error("benchmark fixtures differ between sessions; the comparison is invalid");
   }
   const summaries = {
     baseline: sessions.baseline.map(summarizeResults),
@@ -72,11 +99,12 @@ async function main() {
   const comparison = compareSessions(summaries.baseline, summaries.candidate);
   await writeFile(
     output,
-    `${JSON.stringify({ comparison, summaries, raw: sessions }, null, 2)}\n`,
+    `${JSON.stringify({ context, comparison, summaries, raw: sessions }, null, 2)}\n`,
     "utf8",
   );
   console.log(`benchmark comparison: ${output}`);
   console.log(formatComparison(comparison));
+  console.log(formatContext(context));
   if (args["fail-on-regression"] === "true") {
     const regressions = Object.entries(comparison).filter(([, item]) => item.verdict === "regression");
     if (regressions.length > 0) {
@@ -91,12 +119,28 @@ function buildServer() {
   return join(REPO_ROOT, "target", profile, "tansu");
 }
 
-async function runSession(serverBinary) {
+const identityCache = new Map();
+
+async function cachedFileIdentity(path) {
+  if (!identityCache.has(path)) identityCache.set(path, await fileIdentity(path));
+  return identityCache.get(path);
+}
+
+async function runSession(serverBinary, serverProfile) {
   const root = await mkdtemp(join(tmpdir(), "tansu-bench-"));
   let server;
   try {
+    const loadStart = loadAverage();
     const fixture = await createBenchmarkFixture(root);
     const largeNote = await createLargeNote(fixture.vaultOne);
+    const sampler = createResourceSampler();
+    const sessionContext = {
+      server: { ...(await cachedFileIdentity(serverBinary)), profile: serverProfile },
+      fixture: await treeIdentity([fixture.vaultOne, fixture.vaultTwo]),
+      webManifestSha256: (await cachedFileIdentity(join(REPO_ROOT, "web", "dist", "manifest.json"))).sha256,
+      browserVersions: {},
+      ioAvailable: sampler.ioAvailable,
+    };
     const port = await freePort();
     const baseUrl = `http://127.0.0.1:${port}`;
     const serverEnv = { ...process.env, XDG_CONFIG_HOME: fixture.configHome, XDG_DATA_HOME: fixture.dataHome };
@@ -117,6 +161,7 @@ async function runSession(serverBinary) {
       generatedAt: new Date().toISOString(),
       config: { warmups, runs, browsers, workloads, serverBinary, largeNote: { bytes: largeNote.bytes, matches: largeNote.matches } },
       metrics: {},
+      context: sessionContext,
     };
     await waitForReady(`${baseUrl}/api/v2/health`);
     results.metrics.coldStartup = [performance.now() - serverStart];
@@ -135,15 +180,26 @@ async function runSession(serverBinary) {
         throw new Error(`unknown browser: ${name}`);
       }
       const browser = await type.launch();
+      sessionContext.browserVersions[name] = browser.version();
       try {
-        results.metrics[name] = await runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, second, largeNote);
+        const resources = { name, serverPid: server.pid, sampler };
+        results.metrics[name] = await runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, second, largeNote, resources);
       } finally {
         await browser.close();
       }
     }
 
     results.metrics.catalogBytes = [await directorySize(join(fixture.dataHome, "tansu"))];
-    results.metrics.serverRssBytes = [processTreeRssBytes(server.pid)];
+    const finalRows = readProcessTable();
+    const finalServer = await sampler.sample(finalRows, descendantPids(finalRows, server.pid));
+    if (finalServer.processes === 0) throw new Error(`fixture server process ${server.pid} was not found`);
+    results.metrics.serverRssBytes = [finalServer.rssBytes];
+    results.metrics.serverCpuMs = { total: [finalServer.cpuMs] };
+    if (finalServer.io !== null) {
+      results.metrics.serverIoReadBytes = [finalServer.io.readBytes];
+      results.metrics.serverIoWriteBytes = [finalServer.io.writeBytes];
+    }
+    sessionContext.loadAverage = { start: loadStart, end: loadAverage() };
     return results;
   } finally {
     if (server !== undefined) await stopProcessGroup(server);
@@ -151,9 +207,16 @@ async function runSession(serverBinary) {
   }
 }
 
-async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, second, largeNote) {
+async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, second, largeNote, resources) {
   const page = await browser.newPage();
-  const out = {};
+  const out = { serverCpuMs: {}, browserCpuMs: {} };
+  const snapshot = async () => {
+    const rows = readProcessTable();
+    return {
+      server: await resources.sampler.sample(rows, descendantPids(rows, resources.serverPid)),
+      browser: await resources.sampler.sample(rows, browserPids(rows, process.pid, resources.serverPid)),
+    };
+  };
   let pageLoaded = false;
   const ensurePage = async () => {
     if (pageLoaded) return;
@@ -351,7 +414,28 @@ async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, 
     },
   };
   try {
-    for (const name of workloads) await steps[name]();
+    let before = await snapshot();
+    let serverPeakRss = before.server.rssBytes;
+    let browserPeakRss = before.browser.rssBytes;
+    for (const name of workloads) {
+      await steps[name]();
+      const after = await snapshot();
+      out.serverCpuMs[name] = [Math.max(0, after.server.cpuMs - before.server.cpuMs)];
+      out.browserCpuMs[name] = [Math.max(0, after.browser.cpuMs - before.browser.cpuMs)];
+      serverPeakRss = Math.max(serverPeakRss, after.server.rssBytes);
+      browserPeakRss = Math.max(browserPeakRss, after.browser.rssBytes);
+      before = after;
+    }
+    out.serverPeakRssBytes = [serverPeakRss];
+    out.browserPeakRssBytes = [browserPeakRss];
+    if (resources.name === "chromium") {
+      const session = await page.context().newCDPSession(page);
+      await session.send("Performance.enable");
+      const { metrics } = await session.send("Performance.getMetrics");
+      const heap = metrics.find((metric) => metric.name === "JSHeapUsedSize");
+      if (heap === undefined) throw new Error("chromium did not report JSHeapUsedSize");
+      out.jsHeapUsedBytes = [heap.value];
+    }
     return out;
   } finally {
     await page.close();
@@ -698,33 +782,6 @@ function printSummary(summary, output) {
     const unit = metric.endsWith("Bytes") ? "bytes" : "ms";
     console.log(`${metric}: median=${value.medianMs} ${unit} p95=${value.p95Ms} ${unit}`);
   }
-}
-
-function processTreeRssBytes(rootPid) {
-  const output = execFileSync("ps", ["-Ao", "pid=,ppid=,rss="], { encoding: "utf8" });
-  const parentByPid = new Map();
-  const rssByPid = new Map();
-  for (const line of output.split("\n")) {
-    const [pid, parent, rss] = line.trim().split(/\s+/).map(Number);
-    if (Number.isFinite(pid) && Number.isFinite(parent) && Number.isFinite(rss)) {
-      parentByPid.set(pid, parent);
-      rssByPid.set(pid, rss);
-    }
-  }
-  let total = 0;
-  const pending = [rootPid];
-  const seen = new Set();
-  while (pending.length > 0) {
-    const pid = pending.pop();
-    if (pid === undefined || seen.has(pid)) continue;
-    seen.add(pid);
-    total += rssByPid.get(pid) ?? 0;
-    for (const [child, parent] of parentByPid) {
-      if (parent === pid) pending.push(child);
-    }
-  }
-  if (total === 0) throw new Error(`fixture server process ${rootPid} was not found`);
-  return total * 1024;
 }
 
 function cssEscape(value) {
