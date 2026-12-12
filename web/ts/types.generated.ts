@@ -15,7 +15,7 @@ export type AppSettings = { vaults: Array<AppVaultSettings>, auth: AppAuthSettin
 
 export type V2AppSettingsResponse = { settings: AppSettings | null, restartRequired: boolean, };
 
-export type SearchStatus = { dirty: boolean, degraded: boolean, };
+export type SearchStatus = { dirty: boolean, degraded: boolean, unindexedOversizeNotes: number, };
 
 export type PathValidationReason = "empty" | "absolute" | "traversal" | "dot_tansu" | "not_markdown" | "nested_vault";
 

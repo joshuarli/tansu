@@ -47,15 +47,6 @@ Next: 134
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### TNS-124 · P3 · Show unindexed oversize notes in the web UI
-
-- **Area:** search status
-- **Where:** src/search.rs skipped_oversize(), web/ts/app
-- **Problem:** Notes over MAX_INDEXED_NOTE_BYTES are skipped silently in the UI; only the vault-open log reports unindexedOversizeNotes, so a user cannot tell why a note is missing from search.
-- **Recommendation:** Expose the skipped count or ids through the search status API and show it in the search UI, with a test.
-- **Fix with:** none
-- **Effort:** S
-
 ### TNS-125 · P3 · vitest.e2e.config.ts sets minWorkers, which Vitest InlineConfig does not declare
 
 - **Area:** tooling · browser tests

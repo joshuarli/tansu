@@ -763,6 +763,7 @@ function decodeSearchStatus(value: unknown) {
   return {
     dirty: boolean(field(body, "dirty"), "dirty"),
     degraded: boolean(field(body, "degraded"), "degraded"),
+    unindexedOversizeNotes: integer(field(body, "unindexedOversizeNotes"), "unindexedOversizeNotes"),
   };
 }
 

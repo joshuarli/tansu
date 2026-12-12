@@ -91,10 +91,21 @@ describe("v2 API client", () => {
       vault: { vaultId: "vault-1", name: "Notes", error: null },
       notes: [],
       settings: settings(),
-      searchStatus: { dirty: false, degraded: false },
+      searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
     });
 
     expect(bootstrap.vault.vaultId).toBe("vault-1");
+  });
+
+  it("decodes the count of notes left out of the search index", () => {
+    const bootstrap = decodeV2VaultBootstrap({
+      vault: { vaultId: "vault-1", name: "Notes", error: null },
+      notes: [],
+      settings: settings(),
+      searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 2 },
+    });
+
+    expect(bootstrap.searchStatus.unindexedOversizeNotes).toBe(2);
   });
 
   it("uses stable identity headers and routes all note operations through v2", async () => {
@@ -192,7 +203,7 @@ describe("v2 API client", () => {
       vault: { vaultId: "vault-1", name: "Notes", error: null },
       notes: [],
       settings: settings(),
-      searchStatus: { dirty: false, degraded: false },
+      searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
     };
 
     expect(decodeV2VaultBootstrap(bootstrap).vault.name).toBe("Notes");
@@ -381,7 +392,7 @@ describe("v2 API client", () => {
       vault: { vaultId: "vault-2", name: "Other", error: null },
       notes: [],
       settings: settings(),
-      searchStatus: { dirty: false, degraded: false },
+      searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
     }).bootstrap()).rejects.toBeInstanceOf(V2ProtocolError);
 
     await expect(vaultWithResponse({ meta: noteMeta("other-note"), content: "# Other\n" })
@@ -477,7 +488,7 @@ describe("v2 API client", () => {
           vault: { vaultId: "vault-1", name: "Notes", error: null },
           notes: [],
           settings: settings(),
-          searchStatus: { dirty: false, degraded: false },
+          searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
         });
       }
       if (path.endsWith("/notes")) {
