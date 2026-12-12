@@ -1991,7 +1991,6 @@ dependencies = [
  "tansu-search",
  "tansu-webauthn",
  "tempfile",
- "ts-rs",
 ]
 
 [[package]]

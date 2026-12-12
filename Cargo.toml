@@ -37,7 +37,6 @@ deser-value = "0.10.2"
 tansu-search = { path = "crates/tansu-search" }
 tansu-api-types = { path = "crates/tansu-api-types" }
 tansu-note-core = { path = "crates/tansu-note-core" }
-ts-rs = "12.0"
 tansu-webauthn = { path = "crates/tansu-webauthn" }
 
 [dev-dependencies]
