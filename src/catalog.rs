@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::api_types::{
     ConflictDraftMeta, NoteEventKind, NoteEventSource, NoteMeta, RevisionMeta,
-    SearchStatus, Settings, UnresolvedReason, ValidatedSettings,
+    SearchStatus, Settings, UnresolvedReason, V2SkippedEntry, ValidatedSettings,
 };
 use crate::{Error, Result};
 use tansu_note_core::{NoteState, RecordedNote};
@@ -838,6 +838,20 @@ impl Catalog {
         Ok(row.map(|row| row.meta))
     }
 
+    pub fn unresolved_note_by_path_key(
+        &self,
+        path_key: &str,
+        reason: UnresolvedReason,
+    ) -> Result<Option<NoteMeta>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT note_id, path, title, tags_json, seq, content_hash, visible_hash, updated_at_ms, tombstoned, unresolved_reason FROM notes WHERE path_key=?1 AND tombstoned=0 AND unresolved_reason=?2",
+        )?;
+        let row: Option<NoteRow> = stmt
+            .query_row(params![path_key, unresolved_reason(reason)], row_from_sql)
+            .optional()?;
+        Ok(row.map(|row| row.meta))
+    }
+
     pub(crate) fn live_path_exists(&self, path: &str) -> Result<bool> {
         self.conn
             .query_row(
@@ -986,6 +1000,30 @@ impl Catalog {
             params![degraded.to_string()],
         )?;
         Ok(())
+    }
+
+    pub fn set_skipped_entries(&mut self, entries: &[V2SkippedEntry]) -> Result<()> {
+        let json = deser_json::to_string(&entries.to_vec())?;
+        self.conn.execute(
+            "INSERT INTO vault_meta(key, value) VALUES('reconcile_skipped', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    pub fn skipped_entries(&self) -> Result<Vec<V2SkippedEntry>> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM vault_meta WHERE key='reconcile_skipped'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        json.map(|json| deser_json::from_str(&json))
+            .transpose()
+            .map(|entries| entries.unwrap_or_default())
+            .map_err(Into::into)
     }
 
     pub fn sync_version(&self) -> Result<i64> {

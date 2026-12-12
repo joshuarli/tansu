@@ -87,7 +87,7 @@ current link, or if the new release never became ready, and then checks the
 restored release. The original installer or readiness status is preserved. A
 rollback failure is reported on its own and does not replace that status. An
 installer error that leaves the prior release selected does not roll back.
-`bash deploy/recovery-check.sh` covers these cases with mocked SSH.
+`sh deploy/recovery-check.sh` covers these cases with mocked SSH.
 
 `make deploy-check` runs `deploy/lifecycle-check.sh` in a disposable
 `alpine:3.22` container. It proves a fresh install, a no-op repeat, an upgrade

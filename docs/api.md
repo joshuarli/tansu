@@ -178,7 +178,10 @@ indexed: they stay listed and open normally, search never returns them, and the
 rest of the vault is indexed as usual. The vault `open` log event and the
 bootstrap `searchStatus.unindexedOversizeNotes` report their count; the search
 overlay shows it as "N notes are too large to search." The count is read when
-the client loads the bootstrap.
+the client loads the bootstrap. Files the reconcile walk cannot open are
+likewise reported: the bootstrap `skippedEntries` list carries each path with
+its error, refreshed on every reconcile pass, and the status bar shows
+"N unreadable file(s) skipped".
 Search results do not include note bodies. Each hit includes identity,
 revision/hash, title, path, score, an excerpt, excerpt-local half-open UTF-16
 highlight ranges, and an optional half-open UTF-16 source range into the

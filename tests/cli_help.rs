@@ -128,9 +128,7 @@ fn auth_backup_and_restore_failures_report_the_cause_and_write_nothing() {
 
     let backup = home.path("backup.db");
     let missing = home.tansu(&[std::ffi::OsStr::new("auth"), "backup".as_ref(), backup.as_os_str()]);
-    assert_eq!(missing.status.code(), Some(1));
-    assert!(missing.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("unable to open database file"));
+    assert_fails_with(&missing, "no auth database exists yet; enroll before backing up");
     assert!(!backup.exists());
 
     let enrolled = home.run(&["auth", "enroll"]);
@@ -139,7 +137,10 @@ fn auth_backup_and_restore_failures_report_the_cause_and_write_nothing() {
 
     let absent = home.path("absent.db");
     let restore_absent = home.tansu(&[std::ffi::OsStr::new("auth"), "restore".as_ref(), absent.as_os_str()]);
-    assert_fails_with(&restore_absent, "No such file or directory (os error 2)");
+    assert_fails_with(
+        &restore_absent,
+        &format!("cannot open auth backup {}: No such file or directory (os error 2)", absent.display()),
+    );
     let junk = home.path("junk.db");
     std::fs::write(&junk, b"not a sqlite database").unwrap();
     let restore_junk = home.tansu(&[std::ffi::OsStr::new("auth"), "restore".as_ref(), junk.as_os_str()]);

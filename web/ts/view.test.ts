@@ -36,8 +36,10 @@ describe("view rendering", () => {
     tab.draft = "# Changed\n";
     tab.dirty = true;
     state.boot!.searchStatus.degraded = true;
+    state.boot!.skippedEntries = [{ path: "Bad.md", error: "permission denied" }];
     expect(renderStatusBar(state).textContent).toContain("Unsaved");
     expect(renderStatusBar(state).textContent).toContain("Search degraded");
+    expect(renderStatusBar(state).textContent).toContain("1 unreadable file skipped");
 
     tab.saving = true;
     expect(renderStatusBar(state).textContent).toContain("Saving");
@@ -586,6 +588,7 @@ function baseState(): State {
     notes,
     settings: settings(),
     searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
+    skippedEntries: [],
   };
   return state;
 }

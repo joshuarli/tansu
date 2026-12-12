@@ -675,7 +675,12 @@ impl AuthStore {
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(storage)?;
+        .map_err(|error| {
+            storage(format!(
+                "cannot open auth backup {}: {error}",
+                backup_path.display()
+            ))
+        })?;
         let mut backup_file = File::from(source_fd);
         if !backup_file.metadata().map_err(storage)?.is_file() {
             return Err(AuthError::InvalidRequest("auth backup must be a regular file".into()));
@@ -735,6 +740,15 @@ fn existing_auth_database(state_directory: &Path) -> Result<PathBuf, AuthError> 
     let directory = secure_auth_directory(state_directory)?;
     let database_path = directory.join("auth.db");
     ensure_regular_file_if_present(&database_path, "auth database")?;
+    match fs::symlink_metadata(&database_path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(AuthError::InvalidRequest(
+                "no auth database exists yet; enroll before backing up".to_string(),
+            ));
+        }
+        Err(_) => {}
+    }
     Ok(database_path)
 }
 

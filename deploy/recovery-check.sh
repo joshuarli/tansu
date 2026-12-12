@@ -1,5 +1,5 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
 src=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 work="$src/.work/tmp/tansu-recovery-check"
@@ -120,7 +120,7 @@ pass() {
 }
 
 count_events() {
-  local pattern=$1
+  pattern=$1
   if [ ! -f "$work/state/events" ]; then
     printf '0'
     return
@@ -129,7 +129,7 @@ count_events() {
 }
 
 run_deploy() {
-  local status=0
+  status=0
   : > "$work/state/ssh-args"
   : > "$work/state/events"
   printf 'releases/%s\n' "$PREVIOUS" > "$work/state/current"
@@ -145,15 +145,14 @@ run_deploy() {
     STATE_EXISTS="$STATE_EXISTS" \
     CANDIDATE_READY="$CANDIDATE_READY" \
     PREVIOUS_READY="$PREVIOUS_READY" \
-    "$BASH" "$src/deploy/deploy.sh" </dev/null 2>&1
+    sh "$src/deploy/deploy.sh" </dev/null 2>&1
   ) || status=$?
   printf '%s\n' "$output" > "$work/state/output"
   printf '%s' "$status" > "$work/state/exit"
 }
 
 expect_exit() {
-  local want=$1
-  local got
+  want=$1
   got=$(cat "$work/state/exit")
   [ "$got" = "$want" ] || fail "$2: exit $got, want $want; output: $(cat "$work/state/output")"
 }

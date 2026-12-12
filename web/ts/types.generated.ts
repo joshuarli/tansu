@@ -29,7 +29,9 @@ export type V2VaultMeta = { vaultId: string, name: string, error: string | null,
 
 export type V2BootstrapResponse = { apiVersion: number, serverInstanceId: string, vaults: Array<V2VaultMeta>, };
 
-export type V2VaultBootstrapResponse = { vault: V2VaultMeta, notes: Array<V2NoteMeta>, settings: Settings, searchStatus: SearchStatus, };
+export type V2VaultBootstrapResponse = { vault: V2VaultMeta, notes: Array<V2NoteMeta>, settings: Settings, searchStatus: SearchStatus, skippedEntries: Array<V2SkippedEntry>, };
+
+export type V2SkippedEntry = { path: string, error: string, };
 
 export type V2NoteMeta = { noteId: string, path: string, title: string, tags: Array<string>, revision: number, sourceHash: string, diskHash: string, sourceHashFormatVersion: number, diskHashFormatVersion: number, updatedAtMs: number, };
 

@@ -92,6 +92,7 @@ describe("v2 API client", () => {
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
+      skippedEntries: [],
     });
 
     expect(bootstrap.vault.vaultId).toBe("vault-1");
@@ -103,9 +104,22 @@ describe("v2 API client", () => {
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 2 },
+      skippedEntries: [],
     });
 
     expect(bootstrap.searchStatus.unindexedOversizeNotes).toBe(2);
+  });
+
+  it("decodes skipped unreadable entries", () => {
+    const bootstrap = decodeV2VaultBootstrap({
+      vault: { vaultId: "vault-1", name: "Notes", error: null },
+      notes: [],
+      settings: settings(),
+      searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
+      skippedEntries: [{ path: "Bad.md", error: "permission denied" }],
+    });
+
+    expect(bootstrap.skippedEntries).toStrictEqual([{ path: "Bad.md", error: "permission denied" }]);
   });
 
   it("uses stable identity headers and routes all note operations through v2", async () => {
@@ -204,6 +218,7 @@ describe("v2 API client", () => {
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
+      skippedEntries: [],
     };
 
     expect(decodeV2VaultBootstrap(bootstrap).vault.name).toBe("Notes");
@@ -393,6 +408,7 @@ describe("v2 API client", () => {
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
+      skippedEntries: [],
     }).bootstrap()).rejects.toBeInstanceOf(V2ProtocolError);
 
     await expect(vaultWithResponse({ meta: noteMeta("other-note"), content: "# Other\n" })
@@ -489,6 +505,7 @@ describe("v2 API client", () => {
           notes: [],
           settings: settings(),
           searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
+          skippedEntries: [],
         });
       }
       if (path.endsWith("/notes")) {

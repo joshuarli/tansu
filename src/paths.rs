@@ -764,6 +764,65 @@ mod tests {
     }
 
     #[test]
+    fn asset_operations_refuse_a_symlinked_vault_root() {
+        use std::os::unix::fs::symlink;
+
+        let real = tempfile::tempdir().unwrap();
+        fs::create_dir(real.path().join("z-images")).unwrap();
+        fs::write(real.path().join("z-images/safe.webp"), b"safe").unwrap();
+        let holder = tempfile::tempdir().unwrap();
+        let link = holder.path().join("root-link");
+        symlink(real.path(), &link).unwrap();
+
+        assert!(write_vault_asset_new(&link, "z-images/new.webp", b"x").is_err());
+        assert!(read_vault_asset(&link, "z-images/safe.webp").is_err());
+        assert!(!real.path().join("z-images/new.webp").exists());
+        assert_eq!(fs::read(real.path().join("z-images/safe.webp")).unwrap(), b"safe");
+    }
+
+    #[test]
+    fn asset_paths_outside_z_images_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+
+        assert!(read_vault_asset(root.path(), "other/image.webp").is_err());
+        assert!(write_vault_asset_new(root.path(), "other/image.webp", b"x").is_err());
+        assert!(read_vault_asset(root.path(), "/abs/image.webp").is_err());
+        assert!(write_vault_asset_new(root.path(), "/abs/image.webp", b"x").is_err());
+        assert!(!root.path().join("other").exists());
+        assert!(!root.path().join("abs").exists());
+    }
+
+    #[test]
+    fn visible_parent_creation_rejects_symlinks_and_keeps_existing_parents() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("nested")).unwrap();
+        fs::write(root.path().join("file-root.md"), b"root").unwrap();
+        fs::write(root.path().join("file-parent.md"), b"parent").unwrap();
+
+        let kept = create_visible_parent(root.path(), "nested/note.md").unwrap();
+        assert_eq!(
+            kept,
+            root.path().canonicalize().unwrap().join("nested/note.md")
+        );
+
+        let holder = tempfile::tempdir().unwrap();
+        let root_link = holder.path().join("root-link");
+        symlink(root.path(), &root_link).unwrap();
+        assert!(create_visible_parent(&root_link, "nested/note.md").is_err());
+
+        assert!(create_visible_parent(&root.path().join("file-root.md"), "note.md").is_err());
+
+        symlink(outside.path(), root.path().join("linked")).unwrap();
+        assert!(create_visible_parent(root.path(), "linked/note.md").is_err());
+        assert!(!outside.path().join("note.md").exists());
+
+        assert!(create_visible_parent(root.path(), "file-parent.md/note.md").is_err());
+    }
+
+    #[test]
     fn asset_reads_and_writes_reject_symlinked_directories_and_files() {
         use std::os::unix::fs::symlink;
 
@@ -787,6 +846,31 @@ mod tests {
         symlink(outside.path(), root.path().join("z-images")).unwrap();
         assert!(read_vault_asset(root.path(), "z-images/secret.webp").is_err());
         assert!(write_vault_asset_new(root.path(), "z-images/new.webp", b"new").is_err());
+    }
+
+    #[test]
+    fn asset_writes_refuse_a_symlinked_leaf_without_touching_its_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("z-images")).unwrap();
+        fs::write(outside.path().join("secret.webp"), b"secret").unwrap();
+        symlink(
+            outside.path().join("secret.webp"),
+            root.path().join("z-images/linked.webp"),
+        )
+        .unwrap();
+
+        assert!(write_vault_asset_new(root.path(), "z-images/linked.webp", b"new").is_err());
+        assert!(
+            fs::symlink_metadata(root.path().join("z-images/linked.webp"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(outside.path().join("secret.webp")).unwrap(), b"secret");
+        assert!(read_vault_asset(root.path(), "z-images/linked.webp").is_err());
     }
 
     #[test]

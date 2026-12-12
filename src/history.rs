@@ -122,12 +122,37 @@ pub(crate) fn read_snapshot_bytes_for_reconciliation(
     })?;
     let bytes = decompress_size_prepended(&compressed)
         .map_err(|_| SnapshotReadError::Corrupt(hash.to_string()))?;
+    #[cfg(test)]
+    crate::paths::whole_reads::record(bytes.len());
     let document = SourceDocument::from_disk(&bytes)
         .map_err(|_| SnapshotReadError::Corrupt(hash.to_string()))?;
     if source_hash(&document.source) != hash {
         return Err(SnapshotReadError::Corrupt(hash.to_string()));
     }
     Ok(bytes)
+}
+
+pub(crate) fn snapshot_exists(
+    root: &Path,
+    note_id: &str,
+    hash: &str,
+) -> std::result::Result<bool, SnapshotReadError> {
+    validate_note_id(note_id).map_err(SnapshotReadError::Other)?;
+    if !valid_snapshot_hash(hash) {
+        return Err(SnapshotReadError::Other(Error::BadRequest(
+            "invalid snapshot hash".to_string(),
+        )));
+    }
+    let path = root
+        .join("history")
+        .join("snapshots")
+        .join(note_id)
+        .join(hash_filename(hash));
+    match fs::metadata(&path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(SnapshotReadError::Other(Error::Io(error))),
+    }
 }
 
 pub fn write_conflict_draft(
