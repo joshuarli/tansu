@@ -117,7 +117,93 @@ function isMarkdownSpace(char: string | undefined): boolean {
   return char === " " || char === "\t" || char === "\n";
 }
 
-function parseLinkTitle(markdown: string, pos: number): number | null {
+interface LinkTables {
+  bracketClose: Int32Array;
+  titleParenClose: Int32Array;
+  destinationStop: Int32Array;
+}
+
+type LinkTablesLoader = () => LinkTables;
+
+function isDestinationBreak(char: string): boolean {
+  return isMarkdownSpace(char) || char.charCodeAt(0) < 0x20;
+}
+
+function buildLinkTables(markdown: string): LinkTables {
+  const length = markdown.length;
+  const bracketClose = new Int32Array(length + 1).fill(-1);
+  const titleParenClose = new Int32Array(length + 1).fill(-1);
+  const destinationParenClose = new Int32Array(length + 1).fill(-1);
+  const starts: number[] = [];
+  const brackets: number[] = [];
+  const titleParens: number[] = [];
+  const destinationParens: number[] = [];
+  let i = 0;
+  while (i < length) {
+    starts.push(i);
+    const char = markdown.charAt(i);
+    if (char === "\\") {
+      i += 2;
+      continue;
+    }
+    if (char === "[") {
+      brackets.push(i);
+    } else if (char === "]") {
+      const open = brackets.pop();
+      if (open !== undefined) {
+        bracketClose[open] = i;
+      }
+    } else if (char === "(") {
+      titleParens.push(i);
+      destinationParens.push(i);
+    } else if (char === ")") {
+      const titleOpen = titleParens.pop();
+      if (titleOpen !== undefined) {
+        titleParenClose[titleOpen] = i;
+      }
+      const destinationOpen = destinationParens.pop();
+      if (destinationOpen !== undefined) {
+        destinationParenClose[destinationOpen] = i;
+      }
+    } else if (isDestinationBreak(char)) {
+      destinationParens.length = 0;
+    }
+    i++;
+  }
+
+  const destinationStop = new Int32Array(length + 1);
+  const stopAt = (position: number): number =>
+    position >= length ? position : (destinationStop[position] ?? position);
+  let segmentEnd = i;
+  for (let index = starts.length - 1; index >= 0; index--) {
+    const position = starts[index];
+    if (position === undefined) {
+      continue;
+    }
+    const char = markdown.charAt(position);
+    if (char === "\\") {
+      destinationStop[position] = stopAt(position + 2);
+    } else if (char === ")") {
+      destinationStop[position] = position;
+    } else if (char === "(") {
+      const close = destinationParenClose[position] ?? -1;
+      destinationStop[position] = close < 0 ? segmentEnd : stopAt(close + 1);
+    } else if (isDestinationBreak(char)) {
+      destinationStop[position] = position;
+      segmentEnd = position;
+    } else {
+      destinationStop[position] = stopAt(position + 1);
+    }
+  }
+  return { bracketClose, titleParenClose, destinationStop };
+}
+
+function lazyLinkTables(markdown: string): LinkTablesLoader {
+  let tables: LinkTables | undefined;
+  return () => (tables ??= buildLinkTables(markdown));
+}
+
+function parseLinkTitle(markdown: string, pos: number, tables: LinkTablesLoader): number | null {
   const opener = markdown[pos];
   if (opener === '"' || opener === "'") {
     let i = pos + 1;
@@ -135,25 +221,8 @@ function parseLinkTitle(markdown: string, pos: number): number | null {
     return null;
   }
   if (opener === "(") {
-    let i = pos + 1;
-    let depth = 1;
-    while (i < markdown.length) {
-      const char = markdown[i];
-      if (char === "\\") {
-        i += 2;
-        continue;
-      }
-      if (char === "(") {
-        depth++;
-      } else if (char === ")") {
-        depth--;
-        if (depth === 0) {
-          return i + 1;
-        }
-      }
-      i++;
-    }
-    return null;
+    const close = tables().titleParenClose[pos] ?? -1;
+    return close < 0 ? null : close + 1;
   }
   return null;
 }
@@ -161,6 +230,7 @@ function parseLinkTitle(markdown: string, pos: number): number | null {
 function parseLinkDestination(
   markdown: string,
   pos: number,
+  tables: LinkTablesLoader,
 ): { destination: string; end: number } | null {
   let i = pos;
   while (isMarkdownSpace(markdown[i])) {
@@ -187,28 +257,7 @@ function parseLinkDestination(
     i++;
   } else {
     const start = i;
-    let depth = 0;
-    while (i < markdown.length) {
-      const char = markdown[i];
-      if (char === undefined) {
-        break;
-      }
-      if (char === "\\") {
-        i += 2;
-        continue;
-      }
-      if (char === "(") {
-        depth++;
-      } else if (char === ")") {
-        if (depth === 0) {
-          break;
-        }
-        depth--;
-      } else if (isMarkdownSpace(char) || char.charCodeAt(0) < 0x20) {
-        break;
-      }
-      i++;
-    }
+    i = start >= markdown.length ? start : (tables().destinationStop[start] ?? start);
     destination = markdown.slice(start, i);
   }
   let k = i;
@@ -221,7 +270,7 @@ function parseLinkDestination(
   if (k === i) {
     return null;
   }
-  const titleEnd = parseLinkTitle(markdown, k);
+  const titleEnd = parseLinkTitle(markdown, k, tables);
   if (titleEnd === null) {
     return null;
   }
@@ -235,33 +284,20 @@ function parseLinkDestination(
   return { destination, end: k + 1 };
 }
 
-function parseImageAt(markdown: string, bangIndex: number): LoupeImageOccurrence | null {
-  let depth = 1;
-  let j = bangIndex + 2;
-  while (j < markdown.length) {
-    const char = markdown[j];
-    if (char === "\\") {
-      j += 2;
-      continue;
-    }
-    if (char === "[") {
-      depth++;
-    } else if (char === "]") {
-      depth--;
-      if (depth === 0) {
-        break;
-      }
-    }
-    j++;
-  }
-  if (depth !== 0 || markdown[j + 1] !== "(") {
+function parseImageAt(
+  markdown: string,
+  bangIndex: number,
+  tables: LinkTablesLoader,
+): LoupeImageOccurrence | null {
+  const j = tables().bracketClose[bangIndex + 1] ?? -1;
+  if (j < 0 || markdown[j + 1] !== "(") {
     return null;
   }
-  const parsed = parseLinkDestination(markdown, j + 2);
+  const parsed = parseLinkDestination(markdown, j + 2, tables);
   if (parsed === null) {
     return null;
   }
-  const linkedImage = parseEnclosingImageLink(markdown, bangIndex, parsed.end);
+  const linkedImage = parseEnclosingImageLink(markdown, bangIndex, parsed.end, tables);
   return {
     alt: markdown.slice(bangIndex + 2, j),
     destination: parsed.destination,
@@ -275,6 +311,7 @@ function parseEnclosingImageLink(
   markdown: string,
   imageStart: number,
   imageEnd: number,
+  tables: LinkTablesLoader,
 ): NonNullable<LoupeImageOccurrence["linkedImage"]> | null {
   const linkStart = imageStart - 1;
   if (
@@ -286,7 +323,7 @@ function parseEnclosingImageLink(
   ) {
     return null;
   }
-  const parsed = parseLinkDestination(markdown, imageEnd + 2);
+  const parsed = parseLinkDestination(markdown, imageEnd + 2, tables);
   return parsed === null
     ? null
     : { destination: parsed.destination, start: linkStart, end: parsed.end };
@@ -303,6 +340,7 @@ function isMarkdownEscaped(markdown: string, index: number): boolean {
 export function findLoupeImageOccurrences(markdown: string): LoupeImageOccurrence[] {
   const codeRanges = computeCodeRanges(markdown);
   const occurrences: LoupeImageOccurrence[] = [];
+  const tables = lazyLinkTables(markdown);
   let i = 0;
   let codeIndex = 0;
   let code: CodeRange | null = codeRanges[0] ?? null;
@@ -316,7 +354,7 @@ export function findLoupeImageOccurrences(markdown: string): LoupeImageOccurrenc
       continue;
     }
     if (markdown[i] === "!" && markdown[i + 1] === "[" && !isMarkdownEscaped(markdown, i)) {
-      const occurrence = parseImageAt(markdown, i);
+      const occurrence = parseImageAt(markdown, i, tables);
       if (occurrence !== null) {
         if (code !== null && occurrence.end > code.start) {
           i = code.end;
