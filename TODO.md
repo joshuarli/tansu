@@ -92,15 +92,6 @@ Next: 134
 - **Fix with:** test-audit
 - **Effort:** L
 
-### TNS-131 · P3 · Compare benchmark changes against a baseline
-
-- **Area:** performance measurement
-- **Where:** bench/integrated-bench.mjs; docs/performance.md
-- **Problem:** The benchmark checks fixed budgets but does not interleave baseline and candidate runs or select a focused change workload, so regressions below the thresholds can go unnoticed.
-- **Recommendation:** Support representative interleaved baseline comparisons and a focused workload selection.
-- **Fix with:** refactor-benchmarks
-- **Effort:** M
-
 ### TNS-132 · P4 · Improve benchmark resource attribution and run context
 
 - **Area:** performance measurement
