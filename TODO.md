@@ -29,15 +29,6 @@ Next: 134
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### TNS-128 · P3 · Cover CLI runtime error exit paths
-
-- **Area:** CLI testing
-- **Where:** tests/cli_help.rs; src/main.rs
-- **Problem:** The subprocess tests cover help and an unknown command, but do not check exit status and diagnostics for runtime failures such as configuration and auth errors.
-- **Recommendation:** Add focused subprocess tests for representative runtime failure paths and their exit status and diagnostics.
-- **Fix with:** none
-- **Effort:** S
-
 ### TNS-130 · P3 · Assess critical test coverage and mutation sensitivity
 
 - **Area:** testing
