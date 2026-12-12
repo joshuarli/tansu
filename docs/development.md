@@ -16,7 +16,8 @@ lockfile. Install it yourself before direct pnpm tasks.
 
 `pnpm run check` checks generated API types, lint, TypeScript, unit tests, and
 Rust compilation. `make check` runs the same check after installing dependencies.
-`pnpm run typecheck` builds Loupe's WASM bindings, then runs `tsrs --noEmit --fast`.
+`pnpm run typecheck` builds Loupe's WASM bindings, then runs `tsrs --noEmit --fast`
+over the web, Loupe, script, and root `vitest*.config.ts` sources.
 Oxlint uses its `tsrs-lint` backend for type-aware rules.
 
 The supported Rust targets are `aarch64-apple-darwin`,

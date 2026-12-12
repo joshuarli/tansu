@@ -38,15 +38,6 @@ Next: 134
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### TNS-125 · P3 · vitest.e2e.config.ts sets minWorkers, which Vitest InlineConfig does not declare
-
-- **Area:** tooling · browser tests
-- **Where:** vitest.e2e.config.ts:13
-- **Problem:** Typechecking the root Vitest configs under the repo tsconfig fails because vitest.e2e.config.ts:13 sets minWorkers, which the installed Vitest InlineConfig does not have. If Vitest ignores the key, the browser suite runs with a worker floor other than the one this config intends.
-- **Recommendation:** Check the installed Vitest release for the replacement setting, apply the intended worker limit through it, and include the root configs in a typecheck so a removed option fails CI.
-- **Fix with:** none
-- **Effort:** S
-
 ### TNS-127 · P3 · A continuing login flood evicts an owner’s pending ceremony
 
 - **Area:** HTTP and auth · login availability
