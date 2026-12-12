@@ -56,15 +56,6 @@ Next: 134
 - **Fix with:** none
 - **Effort:** S
 
-### TNS-129 · P3 · Test Loupe options page persistence
-
-- **Area:** Loupe settings
-- **Where:** extension-loupe/src/options.ts; extension-loupe/test/tansu-extension-calls.test.ts
-- **Problem:** Settings storage and validation have tests, but the actual options page save, reload and error handling are not isolated by a test.
-- **Recommendation:** Exercise the options page with storage, including persistence and a failed save.
-- **Fix with:** none
-- **Effort:** S
-
 ### TNS-130 · P3 · Assess critical test coverage and mutation sensitivity
 
 - **Area:** testing
