@@ -81,9 +81,10 @@ passkeys; back up the auth database first.
 
 Validation runs entirely before the first write. A second deploy of the same
 release with the same bytes and config writes nothing and restarts neither
-service. A different binary for an existing release is refused; cut a new
-release instead. The five newest releases are retained and older ones are
-pruned after an upgrade.
+service. A retained release whose installed bytes do not match the selected
+descriptor is reinstalled and restarted, and the result is reported as
+`deployed` rather than `no-op`. The five newest releases are retained and
+older ones are pruned after an upgrade.
 
 `bin/iac status` shows the ledger and receipts. Deployment waits for the new
 release's health response after installation. A failed health check rolls
