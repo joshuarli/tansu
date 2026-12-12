@@ -211,26 +211,7 @@ pub fn reconcile_vault(
             insert_unresolved(root, state_root, catalog, &file, reason)?;
             continue;
         }
-        let (source, disk_bytes) = file.loaded();
-        let parsed = parse_markdown(&file.path, source);
-        let note_id = generate_note_id();
-        history::write_snapshot_bytes(
-            state_root,
-            &note_id,
-            &file.source_hash,
-            disk_bytes,
-        )?;
-        catalog.insert_note_with_id(&note_id, InsertNote {
-            path: &file.path,
-            path_key: &file.path_key,
-            title: &parsed.title,
-            tags: &parsed.tags,
-            content_hash: &file.source_hash,
-            visible_hash: &file.disk_hash,
-            kind: NoteEventKind::Baseline,
-            source: NoteEventSource::External,
-            unresolved: None,
-        })?;
+        insert_live_discovered_file(state_root, catalog, &file)?;
     }
     Ok(ReconcileReport { skipped })
 }
@@ -566,12 +547,24 @@ fn insert_unresolved(
     {
         return Ok(());
     }
-    let record = match record.unresolved {
-        Some(UnresolvedReason::InvalidUtf8) => Cow::Borrowed(record),
-        _ => record.resolved(root)?,
+    let (record, reread) = match (&record.content, &reason) {
+        (FileContent::Deferred, UnresolvedReason::InvalidUtf8) => match record.resolved(root) {
+            Ok(fresh) => (fresh, true),
+            Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        },
+        _ => (Cow::Borrowed(record), false),
     };
-    let content = match record.unresolved {
-        Some(UnresolvedReason::InvalidUtf8) => None,
+    let effective = match reason {
+        UnresolvedReason::InvalidUtf8 if reread => record.unresolved.clone(),
+        _ => Some(reason),
+    };
+    let Some(effective) = effective else {
+        insert_live_discovered_file(state_root, catalog, &record)?;
+        return Ok(());
+    };
+    let content = match effective {
+        UnresolvedReason::InvalidUtf8 => None,
         _ => Some(record.loaded()),
     };
     let parsed = parse_markdown(&record.path, content.map_or("", |(source, _)| source));
@@ -584,7 +577,7 @@ fn insert_unresolved(
         visible_hash: &record.disk_hash,
         kind: NoteEventKind::Baseline,
         source: NoteEventSource::External,
-        unresolved: Some(reason),
+        unresolved: Some(effective),
     })?;
     if let Some((source, disk_bytes)) = content.filter(|(source, _)| !source.is_empty()) {
         history::write_snapshot_bytes(
@@ -594,6 +587,52 @@ fn insert_unresolved(
             disk_bytes,
         )?;
     }
+    Ok(())
+}
+
+fn insert_live_discovered_file(
+    state_root: &Path,
+    catalog: &mut Catalog,
+    file: &FileRecord,
+) -> Result<()> {
+    let (source, disk_bytes) = file.loaded();
+    let parsed = parse_markdown(&file.path, source);
+    if let Some(stale) =
+        catalog.unresolved_note_by_path_key(&file.path_key, UnresolvedReason::InvalidUtf8)?
+    {
+        history::write_snapshot_bytes(
+            state_root,
+            &stale.note_id,
+            &file.source_hash,
+            disk_bytes,
+        )?;
+        catalog.update_note_content(
+            &stale.note_id,
+            &parsed.title,
+            &parsed.tags,
+            &file.source_hash,
+            &file.disk_hash,
+            NoteEventKind::ExternalEdit,
+            NoteEventSource::External,
+        )?;
+        return Ok(());
+    }
+    let note_id = generate_note_id();
+    history::write_snapshot_bytes(state_root, &note_id, &file.source_hash, disk_bytes)?;
+    catalog.insert_note_with_id(
+        &note_id,
+        InsertNote {
+            path: &file.path,
+            path_key: &file.path_key,
+            title: &parsed.title,
+            tags: &parsed.tags,
+            content_hash: &file.source_hash,
+            visible_hash: &file.disk_hash,
+            kind: NoteEventKind::Baseline,
+            source: NoteEventSource::External,
+            unresolved: None,
+        },
+    )?;
     Ok(())
 }
 
@@ -620,7 +659,28 @@ fn apply_visible_version(
         return apply_visible_version(root, state_root, catalog, row, &fresh);
     }
     if row.meta.content_hash == file.source_hash {
-        if let Err(error) = history::read_snapshot_bytes_for_reconciliation(
+        if matches!(file.content, FileContent::Deferred) {
+            match history::snapshot_exists(
+                state_root,
+                &row.meta.note_id,
+                &row.meta.content_hash,
+            ) {
+                Ok(true) => {}
+                Ok(false) => {
+                    catalog.mark_unresolved(
+                        &row.meta.note_id,
+                        UnresolvedReason::MissingSnapshot,
+                    )?;
+                    return Ok(());
+                }
+                Err(error) => {
+                    if mark_snapshot_unresolved(catalog, &row.meta.note_id, &error)? {
+                        return Ok(());
+                    }
+                    return Err(error.into_error());
+                }
+            }
+        } else if let Err(error) = history::read_snapshot_bytes_for_reconciliation(
             state_root,
             &row.meta.note_id,
             &row.meta.content_hash,
@@ -1187,6 +1247,63 @@ mod tests {
         assert_eq!(
             history::read_snapshot_bytes(&state_root, &live[0].note_id, &live[0].content_hash).unwrap(),
             replacement.as_bytes()
+        );
+    }
+
+    #[test]
+    fn invalid_file_fixed_between_passes_revives_the_same_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("A.md");
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        let state_root = dir.path().join("state");
+        let mut catalog = Catalog::open(&state_root.join("vault.db")).unwrap();
+        reconcile_vault(dir.path(), &state_root, &mut catalog, &[]).unwrap();
+        let stale = catalog.all_rows().unwrap().remove(0);
+        assert_eq!(stale.state, NoteState::Unresolved(UnresolvedReason::InvalidUtf8));
+
+        std::fs::write(&path, b"# A\n\nfixed\n").unwrap();
+        reconcile_vault(dir.path(), &state_root, &mut catalog, &[]).unwrap();
+
+        let rows = catalog.all_rows().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].meta.note_id, stale.meta.note_id);
+        assert_eq!(rows[0].state, NoteState::Live);
+        assert_eq!(
+            rows[0].meta.content_hash,
+            tansu_note_core::source_hash("# A\n\nfixed\n")
+        );
+        assert_eq!(
+            history::read_snapshot_bytes(&state_root, &rows[0].meta.note_id, &rows[0].meta.content_hash).unwrap(),
+            b"# A\n\nfixed\n"
+        );
+    }
+
+    #[test]
+    fn oversized_invalid_file_fixed_during_a_pass_heals_in_the_same_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("Bad.md");
+        let mut bytes = oversized_note("").into_bytes();
+        bytes.push(0xff);
+        std::fs::write(&bad, bytes).unwrap();
+        let state_root = dir.path().join("state");
+        let mut catalog = Catalog::open(&state_root.join("vault.db")).unwrap();
+
+        let fixed = oversized_note("healed\n");
+        let racing = bad.clone();
+        let replacement = fixed.clone();
+        crate::paths::whole_reads::set_before_read(move || std::fs::write(&racing, &replacement).unwrap());
+        reconcile_vault(dir.path(), &state_root, &mut catalog, &[]).unwrap();
+
+        let rows = catalog.all_rows().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, NoteState::Live);
+        assert_eq!(
+            rows[0].meta.content_hash,
+            tansu_note_core::source_hash(&fixed.replace("\r\n", "\n"))
+        );
+        assert_eq!(
+            history::read_snapshot_bytes(&state_root, &rows[0].meta.note_id, &rows[0].meta.content_hash).unwrap(),
+            fixed.as_bytes()
         );
     }
 

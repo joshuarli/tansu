@@ -838,6 +838,20 @@ impl Catalog {
         Ok(row.map(|row| row.meta))
     }
 
+    pub fn unresolved_note_by_path_key(
+        &self,
+        path_key: &str,
+        reason: UnresolvedReason,
+    ) -> Result<Option<NoteMeta>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT note_id, path, title, tags_json, seq, content_hash, visible_hash, updated_at_ms, tombstoned, unresolved_reason FROM notes WHERE path_key=?1 AND tombstoned=0 AND unresolved_reason=?2",
+        )?;
+        let row: Option<NoteRow> = stmt
+            .query_row(params![path_key, unresolved_reason(reason)], row_from_sql)
+            .optional()?;
+        Ok(row.map(|row| row.meta))
+    }
+
     pub(crate) fn live_path_exists(&self, path: &str) -> Result<bool> {
         self.conn
             .query_row(
