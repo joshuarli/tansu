@@ -1,7 +1,7 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
-repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 : "${DEPLOY_HOST:?DEPLOY_HOST must name the SSH target, for example user@host}"
 deploy_host=$DEPLOY_HOST
 public_origin=${TANSU_PUBLIC_ORIGIN:-${DEPLOY_PUBLIC_ORIGIN:-}}
@@ -19,10 +19,17 @@ else
   public_host=
 fi
 ssh_opts=${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10}
-read -r -a ssh_opt_args <<<"$ssh_opts"
+
+ssh_host() {
+  set -f
+  # shellcheck disable=SC2086 # SSH_OPTS is a whitespace-separated option list; globbing is off while it splits
+  set -- $ssh_opts -- "$deploy_host" "$@"
+  set +f
+  ssh "$@"
+}
 
 services_file="$repo_root/deploy/tansu-services"
-if [[ -f "$services_file" ]]; then
+if [ -f "$services_file" ]; then
   # shellcheck disable=SC1090
   . "$services_file"
 fi
@@ -31,7 +38,7 @@ stats_origin=${STATS_ORIGIN:-}
 stats_token_file=${STATS_DEPLOY_TOKEN_FILE:-}
 statsctl=${STATSCTL:-statsctl}
 stats_enabled=0
-if [[ -n "$stats_origin" && -n "$stats_token_file" ]]; then
+if [ -n "$stats_origin" ] && [ -n "$stats_token_file" ]; then
   stats_enabled=1
 fi
 
@@ -45,7 +52,7 @@ deploy_state() {
 }
 
 deploy_state_exists() {
-  ssh "${ssh_opt_args[@]}" -- "$deploy_host" 'doas -n test -f /var/lib/tansu/deploy/deploy-state.json' >/dev/null 2>&1
+  ssh_host 'doas -n test -f /var/lib/tansu/deploy/deploy-state.json' >/dev/null 2>&1
 }
 
 mode=deploy
@@ -57,7 +64,7 @@ case "${1:-}" in
   --rollback)
     mode=rollback
     rollback_revision=${2:-}
-    [[ -n "$rollback_revision" ]] || { printf 'rollback needs a revision\n' >&2; exit 2; }
+    [ -n "$rollback_revision" ] || { printf 'rollback needs a revision\n' >&2; exit 2; }
     ;;
   "") ;;
   *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
@@ -82,14 +89,15 @@ PREFLIGHT
 }
 
 remote_metadata=$(remote_preflight)
-read -r remote_arch tailnet_dns_name <<< "$remote_metadata"
+remote_arch=${remote_metadata%% *}
+tailnet_dns_name=${remote_metadata#* }
 
 readiness() {
   expected=$1
   readiness_host=${public_host:-$tailnet_dns_name}
   attempt=0
   while [ "$attempt" -lt 30 ]; do
-    if ssh "${ssh_opt_args[@]}" -- "$deploy_host" "doas -n sh -s -- '$expected' '$readiness_host'" <<'HEALTH'
+    if ssh_host "doas -n sh -s -- '$expected' '$readiness_host'" <<'HEALTH'
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -116,9 +124,8 @@ HEALTH
 }
 
 active_release() {
-  local target
   if ! target=$(
-    ssh "${ssh_opt_args[@]}" -- "$deploy_host" 'doas -n readlink /opt/tansu/current 2>/dev/null || printf missing'
+    ssh_host 'doas -n readlink /opt/tansu/current 2>/dev/null || printf missing'
   ); then
     printf 'unknown'
     return 0
@@ -127,7 +134,7 @@ active_release() {
 }
 
 rollback_to() {
-  local status=0
+  status=0
   if [ -n "$public_origin" ]; then
     ssh -o BatchMode=yes "$deploy_host" "doas -n sh -s -- --tailnet '$tailnet_dns_name' --origin '$public_origin' --rp-id '$public_host' --rollback '$1'" < "$repo_root/deploy/install.sh" || status=$?
   else
@@ -137,9 +144,9 @@ rollback_to() {
 }
 
 restore_prior_release() {
-  local cause=$1
-  local reason=$2
-  local active rollback_status=0
+  cause=$1
+  reason=$2
+  rollback_status=0
   if [ -z "$previous_revision" ]; then
     printf '%s: no prior release to restore\n' "$deploy_host" >&2
     exit "$cause"
@@ -162,7 +169,7 @@ restore_prior_release() {
 
 previous_revision=
 if deploy_state_exists; then
-  previous_revision=$(ssh "${ssh_opt_args[@]}" -- "$deploy_host" 'doas -n sh -s' <<'PREVIOUS'
+  previous_revision=$(ssh_host 'doas -n sh -s' <<'PREVIOUS'
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -176,8 +183,8 @@ case "$tailnet_dns_name" in
   *) printf 'unexpected Tailscale DNS name: %s\n' "$tailnet_dns_name" >&2; exit 1 ;;
 esac
 
-if [[ "$mode" == "marker-sync" ]]; then
-  [[ "$stats_enabled" -eq 1 ]] || { printf 'STATS_ORIGIN and STATS_DEPLOY_TOKEN_FILE are required\n' >&2; exit 2; }
+if [ "$mode" = "marker-sync" ]; then
+  [ "$stats_enabled" -eq 1 ] || { printf 'STATS_ORIGIN and STATS_DEPLOY_TOKEN_FILE are required\n' >&2; exit 2; }
   if deploy_state_exists; then
     deploy_state sync
   else
@@ -186,7 +193,7 @@ if [[ "$mode" == "marker-sync" ]]; then
   exit 0
 fi
 
-if [[ "$mode" == "status" ]]; then
+if [ "$mode" = "status" ]; then
   ssh -o BatchMode=yes "$deploy_host" 'doas -n sh -s' <<'STATUS'
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -206,7 +213,7 @@ STATUS
   exit 0
 fi
 
-if [[ "$mode" == "smoke" ]]; then
+if [ "$mode" = "smoke" ]; then
   ssh -o BatchMode=yes "$deploy_host" 'doas -n sh -s' <<'SMOKE'
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -234,11 +241,11 @@ SMOKE
   exit 0
 fi
 
-if [[ "$mode" == "rollback" ]]; then
+if [ "$mode" = "rollback" ]; then
   case "$rollback_revision" in
     *[!A-Za-z0-9._-]*|"") printf 'invalid revision: %s\n' "$rollback_revision" >&2; exit 2 ;;
   esac
-  if [[ "$stats_enabled" -eq 1 ]] && deploy_state_exists; then
+  if [ "$stats_enabled" -eq 1 ] && deploy_state_exists; then
     deploy_state sync
   fi
   if [ -n "$public_origin" ]; then
@@ -250,7 +257,7 @@ if [[ "$mode" == "rollback" ]]; then
     printf '%s: rolled-back release %s is not ready\n' "$deploy_host" "$rollback_revision" >&2
     exit 1
   fi
-  if [[ "$stats_enabled" -eq 1 ]] && ! deploy_state mark; then
+  if [ "$stats_enabled" -eq 1 ] && ! deploy_state mark; then
     printf '%s: deployment marker pending; retry with make deploy-sync\n' "$deploy_host" >&2
   fi
   exit 0
@@ -294,24 +301,24 @@ scp -q "$artifact" "$deploy_host:$remote_stage/tansu"
 scp -q "$repo_root/deploy/http-redirect.py" "$deploy_host:$remote_stage/http-redirect.py"
 scp -q "$repo_root/deploy/openrc/tansu" "$deploy_host:$remote_stage/openrc/tansu"
 scp -q "$repo_root/deploy/openrc/tansu-http-redirect" "$deploy_host:$remote_stage/openrc/tansu-http-redirect"
-if [[ "$stats_enabled" -eq 1 ]] && deploy_state_exists; then
+if [ "$stats_enabled" -eq 1 ] && deploy_state_exists; then
   deploy_state sync
 fi
-stats_install_args=()
-if [[ "$stats_enabled" -eq 1 ]]; then
+stats_install_args=
+if [ "$stats_enabled" -eq 1 ]; then
   ingest_token=$(jaq -er '.ingestToken' "$stats_token_file")
   stats_env="$repo_root/.work/tmp/tansu-stats.env"
   umask 077
   printf 'TANSU_STATS_TOKEN=%s\n' "$ingest_token" > "$stats_env"
   scp -q "$stats_env" "$deploy_host:$remote_stage/stats.env"
   rm -f "$stats_env"
-  stats_install_args=(--stats-origin "$stats_origin" --stats-service "$stats_service")
+  stats_install_args="--stats-origin $stats_origin --stats-service $stats_service"
 fi
 install_status=0
 if [ -n "$public_origin" ]; then
-  ssh -o BatchMode=yes "$deploy_host" "doas -n sh -s -- --tailnet '$tailnet_dns_name' --origin '$public_origin' --rp-id '$public_host' --revision '$revision' --stage '$remote_stage' ${stats_install_args[*]:-}" < "$repo_root/deploy/install.sh" || install_status=$?
+  ssh -o BatchMode=yes "$deploy_host" "doas -n sh -s -- --tailnet '$tailnet_dns_name' --origin '$public_origin' --rp-id '$public_host' --revision '$revision' --stage '$remote_stage' ${stats_install_args}" < "$repo_root/deploy/install.sh" || install_status=$?
 else
-  ssh -o BatchMode=yes "$deploy_host" "doas -n sh -s -- --tailnet '$tailnet_dns_name' --revision '$revision' --stage '$remote_stage' ${stats_install_args[*]:-}" < "$repo_root/deploy/install.sh" || install_status=$?
+  ssh -o BatchMode=yes "$deploy_host" "doas -n sh -s -- --tailnet '$tailnet_dns_name' --revision '$revision' --stage '$remote_stage' ${stats_install_args}" < "$repo_root/deploy/install.sh" || install_status=$?
 fi
 if [ "$install_status" -ne 0 ]; then
   printf '%s: installer failed for release %s (status %s)\n' "$deploy_host" "$revision" "$install_status" >&2
@@ -321,6 +328,6 @@ if ! readiness "$revision"; then
   printf '%s: release %s did not become ready\n' "$deploy_host" "$revision" >&2
   restore_prior_release 1 readiness
 fi
-if [[ "$stats_enabled" -eq 1 ]] && ! deploy_state mark; then
+if [ "$stats_enabled" -eq 1 ] && ! deploy_state mark; then
   printf '%s: deployment marker pending; retry with make deploy-sync\n' "$deploy_host" >&2
 fi

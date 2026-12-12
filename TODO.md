@@ -30,12 +30,3 @@ Next: 140
 - **Fix with:** root-cause
 - **Effort:** S
 
-### TNS-139 · P4 · Deploy scripts use bash features
-
-- **Area:** tooling · deployment
-- **Where:** deploy/recovery-check.sh; deploy/deploy.sh
-- **Problem:** shellcheck --shell=sh reports SC3040 (set -o pipefail) and SC3043 (local) in recovery-check.sh under a /bin/sh shebang, so it depends on the alpine /bin/sh it runs under and would fail or lose pipefail under dash. deploy.sh is a bash script (BASH_SOURCE, [[ ]], arrays, pipefail); TNS-126 added a read -a array there to split SSH_OPTS without globbing.
-- **Recommendation:** Port both scripts to POSIX sh, reviewing each pipe instead of relying on pipefail, splitting SSH_OPTS with globbing off as deploy-state.sh does, and verify under dash.
-- **Fix with:** none
-- **Effort:** S
-
