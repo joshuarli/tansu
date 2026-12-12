@@ -29,15 +29,6 @@ Next: 134
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### TNS-127 · P3 · A continuing login flood evicts an owner’s pending ceremony
-
-- **Area:** HTTP and auth · login availability
-- **Where:** src/auth.rs begin_authentication and src/http.rs POST /api/v2/auth/login/options
-- **Problem:** At 005101c08935c6243b8909863ef04617f4d87ffc, begin_authentication evicts the oldest authentication ceremony when 256 are pending. An unauthenticated caller can issue 256 login/options requests after the owner starts login and before the owner finishes, evicting the owner’s ceremony; login/finish then rejects it as CeremonyUsed. Reproduce with cargo test -p tansu anonymous_login_flood_cannot_lock_the_owner_out: the test creates an oldest ticket, creates 511 more, and asserts finishing the oldest returns CeremonyUsed. It checks the owner ticket only after the flood stops. Eviction is the deliberate trade-off documented at src/auth.rs:503–505: refusing new ceremonies lets a caller fill the table and lock the owner out. Under either policy a continuous anonymous flood can deny owner login; per-client rate limiting of login/options addresses the flood, not a different eviction order.
-- **Recommendation:** Add per-client rate limiting to login/options and test an owner login amid a continuing anonymous flood.
-- **Fix with:** security
-- **Effort:** M
-
 ### TNS-128 · P3 · Cover CLI runtime error exit paths
 
 - **Area:** CLI testing

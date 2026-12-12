@@ -15,9 +15,18 @@ Reads may omit `Origin`.
 Pending ceremonies are capped at 256 per kind. Registration needs a session or
 enrollment capability, so a full table refuses the caller. `login/options` needs
 nothing, so a full table evicts the oldest pending login ceremony instead of
-refusing: anonymous callers cannot keep the owner from starting a login. Flooding
-can still evict a login that is in progress, so rate-limit that route at the
-proxy on an exposed deployment.
+refusing: anonymous callers cannot keep the owner from starting a login.
+
+`login/options` is also rate limited per client: a burst of 8 requests, then
+one more every 10 seconds, with a `429 rate_limited` response carrying
+`retryAfterMs`. One client can therefore hold at most 38 pending login
+ceremonies within the 5-minute ceremony lifetime, far below the 256-ceremony
+table, so it cannot evict an owner's pending login. The client is the TCP peer
+address (IPv6 clients are grouped by /64). Tansu does not read
+`X-Forwarded-For` or similar headers, so behind a reverse proxy every request
+shares the proxy's address and one budget. The limit then keeps the table from
+overflowing but cannot separate the owner from a flooder, so keep rate-limiting
+that route at the proxy on an exposed deployment.
 
 The server holds at most 64 connections and answers further connections with
 503. A connection must deliver its first byte and a complete request head within
