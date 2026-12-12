@@ -103,6 +103,11 @@ to the remaining notes:
 - A moved-and-edited file becomes a delete plus a new note.
 - Invalid UTF-8, case collisions, corrupt or missing snapshots, and catalog/file
   mismatches become unresolved state.
+- A Markdown file or folder below the vault root that cannot be read (for
+  example, permission denied) is skipped for that pass and logged with its
+  vault-relative path and error. The rest of the vault stays available. A note
+  whose file or folder is skipped is left unchanged, never tombstoned, and the
+  next pass reads it again. An unreadable vault root still fails the vault.
 
 Title, mtime, filename similarity, and fuzzy content matching do not preserve
 identity.
