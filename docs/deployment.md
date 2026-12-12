@@ -36,34 +36,41 @@ do not replace Tansu passkey authentication.
 
 ## Deploy to a remote host
 
-Run `make deploy` from the repository root. `DEPLOY_HOST` defaults to
-`josh@lisa`; override it with `make deploy DEPLOY_HOST=user@host`. The script
-connects over SSH, builds the static Linux binary for the remote architecture
-in Docker, uploads the binary, redirect script, and OpenRC templates, and runs
-`deploy/install.sh` through passwordless `doas`.
+Deploy through IaC from the `iac` checkout. This repository builds the static
+release binary (`make build-linux-musl-x86_64`) and owns the portable app
+contract shipped inside the artifact: `tansu`, `deploy/http-redirect.py`, and
+the OpenRC templates in `deploy/openrc/`. IaC owns the desired state, the
+release selection, and every lifecycle operation:
 
-The remote host must run Alpine with OpenRC (`/sbin/openrc`, `rc-service`,
-`rc-update`), Tailscale, Python 3, and passwordless `doas` for the SSH user.
-The deployment uses OpenRC only; it does not write systemd units.
+```sh
+make build-linux-musl-x86_64
+bin/iac deploy --workload tansu --environment production \
+  --artifact <descriptor.json> --archive <release.tar.gz> --allow-production
+```
+
+The deployment record and the production authorization are pending; see the
+IaC roadmap. There are no
+`make deploy` targets and no host or Stats knobs in this repository's
+Makefile. The old `deploy/deploy.sh`, `deploy/deploy-state.sh`,
+`deploy/install.sh`, and their check harnesses are deleted.
+
+The target host must run Alpine with OpenRC (`/sbin/openrc`, `rc-service`,
+`rc-update`), Tailscale, and Python 3. The deployment uses OpenRC only; it
+does not write systemd units.
 
 The layout is:
 
-- `/opt/tansu/releases/<commit>/tansu` and `http-redirect.py` are immutable.
+- `/opt/tansu/releases/<release>/tansu` and `http-redirect.py` are immutable.
 - `/opt/tansu/current` is a symlink to the active release.
 - `/etc/init.d/tansu`, `/etc/init.d/tansu-http-redirect`, `/etc/conf.d/tansu`,
   and `/etc/conf.d/tansu-http-redirect` are the OpenRC service files from
   `deploy/openrc/`. Both run under `supervise-daemon` as `tansu:tansu`.
 - `/var/lib/tansu` keeps the config, data, and vault.
-- `/var/lib/tansu/deploy/deploy-state.json` is the owner-only receipt with the
-  active and previous revisions.
 
 The app listens on 3001 and the redirect on 3002. By default Tailscale Serve
 maps HTTPS 443 to 3001 and HTTP 3000 to 3002, and `http://<host>:3000`
 redirects to the tailnet HTTPS origin. To serve a custom hostname instead,
-set `TANSU_PUBLIC_ORIGIN=https://<host>` (for example
-`https://tansu.17166969.xyz`) for `make deploy`: the installer then validates
-the existing auth origin against that origin and RP ID, writes it as
-`TANSU_REDIRECT_ORIGIN`, and skips re-creating the Tailscale Serve mappings.
+the redirect origin is committed IaC config (`TANSU_REDIRECT_ORIGIN`).
 On `lisa`, the shared tailnet ingress in `stuff/deploy/openorange` serves
 `tansu.17166969.xyz` from a DNS-only record to the Tailscale address, with
 ACME certificates, and proxies to `127.0.0.1:3001` with the Host unchanged;
@@ -72,53 +79,24 @@ was retired on 2026-11-14.
 The RP ID must be exactly the public hostname, so changing it clears existing
 passkeys; back up the auth database first.
 
-Preflight runs entirely before the first write. A second deploy of the same
-commit with the same binary and service files writes nothing and restarts
-neither service. A different binary for an existing revision is refused;
-commit the change instead. The five newest releases are retained and older ones
-are pruned after an upgrade.
+Validation runs entirely before the first write. A second deploy of the same
+release with the same bytes and config writes nothing and restarts neither
+service. A different binary for an existing release is refused; cut a new
+release instead. The five newest releases are retained and older ones are
+pruned after an upgrade.
 
-`make deploy-status` prints the current link, receipt, OpenRC status, and
-Tailscale Serve status. `make deploy-smoke` checks both services and ports.
-Deployment waits for the new release's health response after installation.
-An installer failure and a failed health check share one recovery path. When
-a prior release is known, recovery restores it if activation changed the
-current link, or if the new release never became ready, and then checks the
-restored release. The original installer or readiness status is preserved. A
-rollback failure is reported on its own and does not replace that status. An
-installer error that leaves the prior release selected does not roll back.
-`sh deploy/recovery-check.sh` covers these cases with mocked SSH.
-
-`make deploy-check` runs `deploy/lifecycle-check.sh` in a disposable
-`alpine:3.22` container. It proves a fresh install, a no-op repeat, an upgrade
-that retains the previous release, a rollback, and a preflight rejection that
-writes nothing.
-
-A deploy replaces only the release directory and the generated OpenRC/conf
-files. It never replaces `/var/lib/tansu` (settings, data, vault, auth state),
-the host's Tailscale identity, or the Stats agent installation. A rollback
+`bin/iac status` shows the ledger and receipts. Deployment waits for the new
+release's health response after installation. A failed health check rolls
+back to the previous retained release and restores the prior config, then
+re-probes; a rollback failure is reported on its own as `rollback-failed`.
+A deploy replaces only the release directory and the OpenRC/conf files. It
+never replaces `/var/lib/tansu` (settings, data, vault, auth state), the
+host's Tailscale identity, or the Stats agent installation. A rollback
 reuses the retained release and the existing data; it does not downgrade the
 data schema, so restore a backup if an older binary cannot open newer state.
 
-### First and subsequent deploys
-
-The first deploy needs `DEPLOY_HOST` (or the default `josh@lisa`), a public key
-the host accepts, and an empty or initialized `/var/lib/tansu`.
-
-```sh
-make deploy-check
-make deploy DEPLOY_HOST=user@host
-# Custom hostname served by the shared tailnet ingress:
-TANSU_PUBLIC_ORIGIN=https://tansu.17166969.xyz make deploy
-make deploy-status DEPLOY_HOST=user@host
-make deploy-smoke DEPLOY_HOST=user@host
-make rollback REV=<commit> DEPLOY_HOST=user@host
-```
-
 The server's readiness URL is `GET /api/v2/health`; it reports the active
-release. `make deploy-smoke` checks both the Tansu and redirect services. Use
-`make deploy-status` after a failed readiness wait; a failed preflight leaves
-the previous release and data untouched.
+release. A failed validation leaves the previous release and data untouched.
 
 ### Report deployments to Stats
 
@@ -140,25 +118,15 @@ pnpm --dir cloudflare -s statsctl service create \
   --credential-file .work/credentials/tansu.json
 ```
 
-Then pass the marker settings to `make deploy` or `make rollback`:
-
-```sh
-export STATS_ORIGIN=https://stats.17166969.xyz
-export STATS_DEPLOY_TOKEN_FILE=../stats/.work/credentials/tansu.json
-export STATSCTL=../stats/dist/statsctl-0.1.0.mjs
-make deploy
-```
-
-`make deploy` syncs a pending marker before installing and records a marker
-after a genuine activation. Repeating an already recorded release publishes
-nothing. If the marker POST fails, the receipt keeps the marker pending and
-`make deploy-sync` (or the next deploy) retries it with the same id; a marker is
-reported recorded only after Stats accepts it. `make rollback REV=...` records
-the rollback as a new activation. The receipt is
-`/var/lib/tansu/deploy/deploy-state.json`; `make deploy-status` prints it.
+IaC syncs a pending marker before installing and records a marker after a
+genuine activation. Repeating an already recorded release publishes nothing.
+If the marker POST fails, the receipt keeps the marker pending and the next
+deploy retries it with the same id; a marker is reported recorded only after
+Stats accepts it. A rollback records the rollback as a new activation.
+Receipts live in the IaC state directory; `bin/iac status` prints them.
 
 The credential file from `statsctl service create` is JSON with `deployToken`,
-`ingestToken`, and `hostIds`. Keep it mode 0600. `make deploy` uses
+`ingestToken`, and `hostIds`. Keep it mode 0600. IaC uses
 `deployToken` only for the marker; the OpenRC unit receives `ingestToken` from
 `/etc/tansu/stats.env` and never reads the credential file. Rotating the deploy
 token does not change telemetry, and rotating the ingest token requires
@@ -180,7 +148,7 @@ A note save, search, or health check still succeeds when Stats is down. The
 producer drops events once its bounded queue is full; the drop count is exposed
 through the Tansu telemetry state and is not an application failure. A deploy
 whose marker POST fails exits nonzero with the marker still pending:
-`make deploy-status` shows it, and `make deploy-sync` retries the same marker id
+`bin/iac status` shows it, and the next deploy retries the same marker id
 after Stats returns. Do not invent a new marker id for a retry. If telemetry is
 not configured, the producer is a no-op and no network request is made.
 
@@ -189,9 +157,9 @@ the first passkey before editing notes. Stop the service, issue a one-time
 capability, then start the service again:
 
 ```sh
-ssh user@host 'doas -n rc-service tansu stop'
-ssh user@host 'doas -n -u tansu env HOME=/var/lib/tansu XDG_CONFIG_HOME=/var/lib/tansu/config XDG_DATA_HOME=/var/lib/tansu/data /opt/tansu/current/tansu auth enroll'
-ssh user@host 'doas -n rc-service tansu start'
+ssh user@host 'rc-service tansu stop'
+ssh user@host 'su -s /bin/sh tansu -c "env HOME=/var/lib/tansu XDG_CONFIG_HOME=/var/lib/tansu/config XDG_DATA_HOME=/var/lib/tansu/data /opt/tansu/current/tansu auth enroll"'
+ssh user@host 'rc-service tansu start'
 ```
 
 Enter the printed capability at the authenticated HTTPS URL and complete
@@ -286,14 +254,15 @@ identity and recovery state.
 List the retained releases on the host, then activate one:
 
 ```sh
-ssh user@host 'doas -n sh -c "ls -1 /opt/tansu/releases"'
-make rollback REV=<commit> DEPLOY_HOST=user@host
+ssh user@host 'ls -1 /opt/tansu/releases'
+bin/iac rollback --workload tansu --environment production \
+  --release <release> --allow-production
 ```
 
-`make rollback` does not build or upload. It verifies
-`/opt/tansu/releases/<commit>/tansu` exists, points `/opt/tansu/current` at it,
-restarts both OpenRC services, and updates the receipt. The release that was
-active is retained, so a second rollback can return to it.
+The rollback does not build or upload. It verifies
+`/opt/tansu/releases/<release>/tansu` exists, points `/opt/tansu/current` at it,
+restores the prior config, restarts both OpenRC services, and updates the receipt.
+The release that was active is retained, so a second rollback can return to it.
 
 A rollback runs the older binary against the current data. Tansu may update its
 SQLite schema when a newer release opens app data, and it does not guarantee
