@@ -1024,6 +1024,7 @@ impl Catalog {
         Ok(SearchStatus {
             dirty: self.meta_bool("search_dirty")?,
             degraded: self.meta_bool("search_degraded")?,
+            unindexed_oversize_notes: 0,
         })
     }
 

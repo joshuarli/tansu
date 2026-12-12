@@ -757,7 +757,7 @@ export class TansuApp {
       await this.deleteCachedBodies({ ...this.identity!, noteId: noteId(deletedNoteId) });
       await this.closeTab({ kind: "saved", noteId: toNoteId(deletedNoteId) }, "deleted");
     } else if (event.update.kind === "searchChanged" && this.state.boot !== null) {
-      this.state.boot.searchStatus = { dirty: event.update.dirty, degraded: event.update.degraded };
+      this.state.boot.searchStatus = { ...this.state.boot.searchStatus, dirty: event.update.dirty, degraded: event.update.degraded };
     }
     if (event.update.kind !== "searchChanged") this.notePreviews.clear();
     this.render();

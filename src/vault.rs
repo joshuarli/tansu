@@ -13,7 +13,7 @@ use rusqlite::ErrorCode;
 use deser::de::DeserializeOwned;
 
 use crate::api_types::{
-    ApiErrorKind, NoteEventKind, NoteEventSource, NoteMeta, Settings,
+    ApiErrorKind, NoteEventKind, NoteEventSource, NoteMeta, SearchStatus, Settings,
     V2ApiErrorKind, ValidatedSettings,
     V2CreateNoteRequest, V2DeleteNoteRequest, V2MutationOutcome,
     V2MutationResponse, V2NoteDocument, V2NoteMeta, V2NotePrecondition, V2RenameNoteRequest,
@@ -1233,6 +1233,14 @@ impl VaultRuntime {
 
     pub fn v2_vault_bootstrap(&self) -> Result<V2VaultBootstrapResponse> {
         let _op = self.lock_op();
+        let unindexed_oversize_notes = self
+            .search
+            .lock()
+            .expect("search mutex poisoned")
+            .skipped_oversize()
+            .len()
+            .try_into()
+            .unwrap_or(u32::MAX);
         let catalog = self.lock_catalog();
         let notes = catalog
             .live_notes()?
@@ -1248,7 +1256,10 @@ impl VaultRuntime {
             vault: self.vault_meta(),
             notes,
             settings: catalog.settings()?,
-            search_status: catalog.search_status()?,
+            search_status: SearchStatus {
+                unindexed_oversize_notes,
+                ..catalog.search_status()?
+            },
         })
     }
 
@@ -4749,6 +4760,27 @@ mod tests {
         .unwrap();
 
         assert_eq!(reopened.v2_vault_bootstrap().unwrap().notes[0].note_id, first_note_id);
+    }
+
+    #[test]
+    fn bootstrap_reports_oversize_notes_left_out_of_the_search_index() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        fs::write(dir.join("small.md"), "# Small\n").unwrap();
+        let big = File::create(dir.join("big.md")).unwrap();
+        big.set_len(tansu_search::MAX_INDEXED_NOTE_BYTES as u64 + 1).unwrap();
+        drop(big);
+        let vault = VaultRuntime::open(
+            0,
+            &config_for(&dir, dir.join("state")),
+            LogHub::new(crate::logging::LogMode::Off),
+        )
+        .unwrap();
+
+        let bootstrap = vault.v2_vault_bootstrap().unwrap();
+
+        assert_eq!(bootstrap.notes.len(), 2);
+        let json = deser_json::to_string(&bootstrap.search_status).unwrap();
+        assert!(json.contains("\"unindexedOversizeNotes\":1"), "{json}");
     }
 
     fn config_for(root: &Path, state_path: PathBuf) -> ResolvedVault {
