@@ -3,15 +3,6 @@ Next: 140
 
 # Tansu TODO
 
-### TNS-134 · P3 · HTTP/2 connections have no request-head deadline after the preface
-
-- **Area:** HTTP endpoints · resource bounds
-- **Where:** src/http.rs drive_connection (http2 builder)
-- **Problem:** TNS-121 bounds the protocol-detection read and sets hyper header_read_timeout for HTTP/1 only. After the HTTP/2 preface a connection that sends no complete HEADERS frame keeps its slot until the 600 s connection cap (reported by the TNS-121 worker; not reproduced).
-- **Recommendation:** Bound HTTP/2 idle time (keep-alive interval/timeout or a first-stream deadline) and extend stalled_request_heads_release_their_connection_slots with an h2 client.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** S
-
 ### TNS-135 · P3 · Mutation survivors in vault asset open flags and Loupe send remain untriaged
 
 - **Area:** testing

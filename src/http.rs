@@ -580,6 +580,9 @@ async fn drive_connection(mut stream: TcpStream, state: ServerState) -> std::res
             let mut builder = http2::Builder::new(executor);
             builder.max_header_list_size(MAX_HEADER_BYTES as u32);
             builder.max_concurrent_streams(32);
+            builder.timer(HeadTimer);
+            builder.keep_alive_interval(head_duration);
+            builder.keep_alive_timeout(head_duration);
             builder.serve_connection(io, service).await.map_err(|error| Box::new(error) as ConnectionError)
         }
     }
@@ -2895,6 +2898,58 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(3), "stalled connection stayed open for {:?}", started.elapsed());
         }
         let response = health(address);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+        shutdown.cancel();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stalled_http2_preface_releases_its_connection_slot() {
+        let root = tempfile::tempdir().unwrap();
+        let vault_path = root.path().join("vault");
+        std::fs::create_dir_all(&vault_path).unwrap();
+        let app = App::new(Config {
+            data_root: root.path().join("data"),
+            vaults: vec![VaultConfig { name: "Test".into(), path: vault_path }],
+            auth: None,
+        }).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (address, shutdown, server) = spawn_server(
+            app,
+            listener,
+            ServerServices::default(),
+            TransportLimits {
+                max_connections: 1,
+                request_head_duration: Duration::from_millis(300),
+                connection_duration: Duration::from_secs(30),
+                ..TransportLimits::default()
+            },
+        );
+
+        let mut stalled = TcpStream::connect(address).unwrap();
+        stalled.write_all(HTTP2_PREFACE).unwrap();
+        stalled.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).unwrap();
+        thread::sleep(Duration::from_millis(100));
+
+        let mut health_stream = TcpStream::connect(address).unwrap();
+        health_stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        health_stream.write_all(b"GET /api/v2/health HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut busy = String::new();
+        let _ = health_stream.read_to_string(&mut busy);
+        assert!(busy.starts_with("HTTP/1.1 503"), "{busy}");
+
+        let started = Instant::now();
+        stalled.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut received = Vec::new();
+        let _ = stalled.read_to_end(&mut received);
+        assert!(started.elapsed() < Duration::from_secs(3), "stalled HTTP/2 preface held its slot for {:?}", started.elapsed());
+
+        let mut health_stream = TcpStream::connect(address).unwrap();
+        health_stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        health_stream.write_all(b"GET /api/v2/health HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut response = String::new();
+        health_stream.read_to_string(&mut response).unwrap();
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 
         shutdown.cancel();
