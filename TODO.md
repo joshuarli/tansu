@@ -12,12 +12,3 @@ Next: 134
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### TNS-130 · P3 · Assess critical test coverage and mutation sensitivity
-
-- **Area:** testing
-- **Where:** docs/testing.md; src/; crates/; web/ts/; extension-loupe/
-- **Problem:** Branch coverage and automated mutation sensitivity for critical Rust and TypeScript behavior remain unmeasured; single manual fault injections do not establish coverage or identify surviving mutations.
-- **Recommendation:** Run bounded coverage and mutation analysis for critical invariants, investigate survivors, and add behavior tests where a concrete gap is found.
-- **Fix with:** test-audit
-- **Effort:** L
-

@@ -626,6 +626,101 @@ mod tests {
     }
 
     #[test]
+    fn current_directory_components_are_dropped_from_note_paths() {
+        assert_eq!(normalize_note_path("./a/./b.md").unwrap(), "a/b.md");
+        assert_eq!(normalize_note_path("./Note.md").unwrap(), "Note.md");
+    }
+
+    #[test]
+    fn checked_visible_path_requires_a_directory_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_root = dir.path().join("root-file");
+        fs::write(&file_root, b"x").unwrap();
+
+        assert!(matches!(
+            checked_visible_path(&file_root, "a.md"),
+            Err(Error::BadRequest(message)) if message == "vault root must be a real directory"
+        ));
+    }
+
+    #[test]
+    fn checked_visible_path_reports_lookup_failures_other_than_a_missing_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let too_long = format!("{}.md", "a".repeat(300));
+
+        assert!(matches!(checked_visible_path(root.path(), &too_long), Err(Error::Io(_))));
+        assert_eq!(
+            checked_visible_path(root.path(), "missing/a.md").unwrap(),
+            root.path().canonicalize().unwrap().join("missing/a.md")
+        );
+    }
+
+    #[test]
+    fn a_symlinked_vault_root_is_refused_by_every_write_and_remove() {
+        use std::os::unix::fs::symlink;
+
+        let real = tempfile::tempdir().unwrap();
+        fs::write(real.path().join("note.md"), b"inside").unwrap();
+        let holder = tempfile::tempdir().unwrap();
+        let link = holder.path().join("root-link");
+        symlink(real.path(), &link).unwrap();
+
+        assert!(write_visible_note_bytes_new(&link, "new.md", b"x").is_err());
+        assert!(write_visible_note_bytes_atomic(&link, "note.md", b"x").is_err());
+        assert!(remove_visible_note_file(&link, "note.md").is_err());
+        assert!(!real.path().join("new.md").exists());
+        assert_eq!(fs::read(real.path().join("note.md")).unwrap(), b"inside");
+    }
+
+    #[test]
+    fn atomic_writes_create_a_missing_note_but_refuse_to_replace_a_directory() {
+        let root = tempfile::tempdir().unwrap();
+
+        write_visible_note_bytes_atomic(root.path(), "nested/fresh.md", b"first").unwrap();
+        assert_eq!(fs::read(root.path().join("nested/fresh.md")).unwrap(), b"first");
+        write_visible_note_bytes_atomic(root.path(), "nested/fresh.md", b"second").unwrap();
+        assert_eq!(fs::read(root.path().join("nested/fresh.md")).unwrap(), b"second");
+
+        fs::create_dir(root.path().join("dir.md")).unwrap();
+        fs::write(root.path().join("dir.md/inner"), b"keep").unwrap();
+        assert!(matches!(
+            write_visible_note_bytes_atomic(root.path(), "dir.md", b"x"),
+            Err(Error::BadRequest(message)) if message == "visible path is not a regular file"
+        ));
+        assert!(matches!(
+            remove_visible_note_file(root.path(), "dir.md"),
+            Err(Error::BadRequest(message)) if message == "visible path is not a regular file"
+        ));
+        assert_eq!(fs::read(root.path().join("dir.md/inner")).unwrap(), b"keep");
+
+        let fifo = root.path().join("pipe.md");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        assert!(matches!(
+            write_visible_note_bytes_atomic(root.path(), "pipe.md", b"x"),
+            Err(Error::BadRequest(message)) if message == "visible path is not a regular file"
+        ));
+
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("target.md"), b"outside").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("target.md"), root.path().join("link.md")).unwrap();
+        assert!(write_visible_note_bytes_atomic(root.path(), "link.md", b"x").is_err());
+        assert!(fs::symlink_metadata(root.path().join("link.md")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(outside.path().join("target.md")).unwrap(), b"outside");
+    }
+
+    #[test]
+    fn removing_or_syncing_a_note_in_a_missing_directory_creates_nothing() {
+        let root = tempfile::tempdir().unwrap();
+
+        assert!(matches!(
+            remove_visible_note_file(root.path(), "nested/deeper/a.md"),
+            Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound
+        ));
+        assert!(sync_visible_note_parent(root.path(), "nested/a.md").is_err());
+        assert!(!root.path().join("nested").exists());
+    }
+
+    #[test]
     fn markdown_extension_acceptance_preserves_case() {
         for path in ["Note.md", "Note.Md", "Note.MD", "Dir/Note.MD"] {
             assert!(has_markdown_extension(path), "{path}");
