@@ -43,15 +43,21 @@ the OpenRC templates in `deploy/openrc/`. IaC owns the desired state, the
 release selection, and every lifecycle operation:
 
 ```sh
-make build-linux-musl-x86_64
-bin/iac deploy --workload tansu --environment production \
-  --artifact <descriptor.json> --archive <release.tar.gz> --allow-production
+make release
+../iac/bin/iac deploy tansu --artifact "$PWD/.work/release/artifact" --yes
+../iac/bin/iac rollback tansu --yes
 ```
 
-The deployment record and the production authorization are pending; see the
-IaC roadmap. There are no
-`make deploy` targets and no host or Stats knobs in this repository's
-Makefile. The old `deploy/deploy.sh`, `deploy/deploy-state.sh`,
+`make release` builds the binary from a committed tree and runs
+`iac package`, which writes `.work/release/artifact/` (the archive and
+`artifact.json`); set `IAC_ROOT` when the iac checkout is not `../iac`.
+The workload record in iac (`inventory/workloads/tansu.toml`) holds the
+host, the OpenRC files, the readiness probe and the state backup. On Apple
+Silicon, build against an x86_64 Docker host (`DOCKER_HOST=ssh://lisa make
+release`); the fleet Alpine image's `wget` stops under amd64 emulation.
+
+There are no `make deploy` targets and no host or Stats knobs in this
+repository's Makefile. The old `deploy/deploy.sh`, `deploy/deploy-state.sh`,
 `deploy/install.sh`, and their check harnesses are deleted.
 
 The target host must run Alpine with OpenRC (`/sbin/openrc`, `rc-service`,
@@ -252,17 +258,19 @@ identity and recovery state.
 
 ### Roll back a release
 
-List the retained releases on the host, then activate one:
+`iac status tansu` lists the verified retained releases; roll back to the
+previous one or name another:
 
 ```sh
-ssh user@host 'ls -1 /opt/tansu/releases'
-bin/iac rollback --workload tansu --environment production \
-  --release <release> --allow-production
+../iac/bin/iac status tansu
+../iac/bin/iac rollback tansu --yes
+../iac/bin/iac rollback tansu <release> --yes
 ```
 
-The rollback does not build or upload. It verifies
-`/opt/tansu/releases/<release>/tansu` exists, points `/opt/tansu/current` at it,
-restores the prior config, restarts both OpenRC services, and updates the receipt.
+The rollback does not build or upload. It re-verifies the retained release
+against the digests recorded when it was installed, switches
+`/opt/tansu/current` to it atomically, restores that release's config,
+restarts both OpenRC services and probes for the release.
 The release that was active is retained, so a second rollback can return to it.
 
 A rollback runs the older binary against the current data. Tansu may update its
