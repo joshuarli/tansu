@@ -5,8 +5,9 @@ editor. Markdown files remain ordinary files in each vault. The server stores
 catalog and revision state in the XDG data path, keyed by stable vault ID. See
 [Configuration](configuration.md).
 
-The [product scope](product-backlog.md) rejects in-app AI and automatic
-related-note recommendations. Tag suggestions reuse vault-local search and
+The [product scope](product-backlog.md) limits models to enriching items and
+interpreting queries, rejects sharing and automatic related-note
+recommendations, and allows one person per tenant. Tag suggestions reuse vault-local search and
 require explicit selection before changing note content.
 Suggestion code loads on request so the feature stays out of the initial bundle.
 

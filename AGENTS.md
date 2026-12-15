@@ -7,6 +7,7 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 
 ## Invariants
 
+- Each tenant belongs to one person. Tansu has no sharing, teams, or multi-member tenants.
 - `noteId` is durable identity. `path` is mutable metadata.
 - Every accepted content-changing write has a full recoverable snapshot. Stale saves preserve canonical content and create conflict drafts.
 - Search is derived state. Indexing failures cannot reject accepted writes.

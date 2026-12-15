@@ -2,14 +2,18 @@
 
 ## Rejected features
 
-Tansu excludes in-app AI, including local models and remote model-provider
-integrations. Generated summaries and vault chat are outside the product's
-scope.
+Each tenant belongs to one person. Sharing, teams, and multi-member tenants are
+rejected permanently. Tansu is for personal notes.
 
-Automatic related-note recommendations are also rejected, even if implemented
+Generated summaries, vault chat, and synthesized answers are rejected. Models
+may only enrich saved items and interpret queries, and every clue or result
+they produce shows its source material. Tansu ships no model yet. The
+[roadmap](roadmap.md) plans enrichment in phase 5.
+
+Automatic related-note recommendations are rejected, even if implemented
 without AI. These features make the app infer what matters to the user through
-behavior that feels magical and is difficult to predict. Tansu favors explicit
-search, links, and editing actions whose results the user can understand.
+behavior that is difficult to predict. Phase 7 of the roadmap revisits whether
+the recall screen may show candidates before you type a query.
 
 ## Local tag suggestions
 
