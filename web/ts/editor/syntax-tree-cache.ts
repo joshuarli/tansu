@@ -5,7 +5,11 @@ import type { Tree } from "@lezer/common";
 const parseBudgetMs = 200;
 
 export function fullSyntaxTree(state: EditorState): Tree {
-  return ensureSyntaxTree(state, state.doc.length, parseBudgetMs) ?? syntaxTree(state);
+  let tree = ensureSyntaxTree(state, state.doc.length, parseBudgetMs);
+  for (let attempt = 0; tree === null && attempt < 4; attempt++) {
+    tree = ensureSyntaxTree(state, state.doc.length, parseBudgetMs);
+  }
+  return tree ?? syntaxTree(state);
 }
 
 export function deriveFromSyntaxTree<T>(derive: (state: EditorState, tree: Tree) => T): (state: EditorState) => T {
