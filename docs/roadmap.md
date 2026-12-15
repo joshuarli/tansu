@@ -12,32 +12,44 @@ here when a phase starts.
 Native mobile clients and packaged desktop apps are out of scope. Tansu is a
 web app.
 
-## Decisions before phase 1
+## Decisions
 
-Each decision changes an invariant in `AGENTS.md` or a topic doc, so the owner
-makes it. Each has a recommendation.
+The owner settled these on 2026-12-14. Topic docs and `AGENTS.md` change when
+the phase that implements each decision lands, except the single-person rule,
+which holds now.
 
-1. **Canonical store.** Today the visible Markdown file and the catalog
-   snapshot are canonical together, and watcher reconciliation absorbs external
-   edits. A hosted tenant has no filesystem the user edits. Recommendation: the
-   per-tenant catalog database is canonical in every deployment, and Markdown
-   becomes import, export, and later an optional local mirror. Self-hosting runs
-   the same engine with one tenant, so there is one storage path to test. This
-   retires watcher reconciliation and the "ordinary files in each vault" model.
-2. **Sync model.** Recommendation: a server-sequenced operation log per tenant.
-   Clients keep an offline queue and rebase pending operations onto the server
-   sequence. Concurrent edits to one note get a three-way text merge and fall back
-   to the existing conflict draft. Adopt a text CRDT only if live concurrent
-   editing of one note becomes a requirement. Single-owner tenants rarely edit one
-   note from two devices at once, and a linear log keeps the rule that every
-   accepted write has a full recoverable snapshot.
-3. **Tenancy unit.** Recommendation: one user per tenant at launch, addressed by
-   subdomain. Shared tenants and sharing come later.
-4. **AI scope.** The [product backlog](product-backlog.md) rejects in-app AI
-   and automatic recommendations. Phases 5 and 7 need models. Recommendation:
-   replace that rule with this one: models enrich saved items and interpret
-   queries, every clue and result shows its source material, and no generated text
-   stands alone as an answer. Decide before phase 5.
+1. **One person per tenant, permanently.** Tansu is for personal notes. It has
+   no sharing, teams, or multi-member tenants, and no phase adds them. The hosted
+   service is open to other individuals, each with a private tenant on its own
+   subdomain.
+2. **Canonical store.** The per-tenant catalog database is canonical in every
+   deployment. Markdown becomes import, export, and later an optional local
+   mirror. This retires watcher reconciliation and the "ordinary files in each
+   vault" model.
+3. **Self-hosting.** Self-hosting stays supported and runs the hosted engine
+   with one tenant, so there is one storage path to test.
+4. **Sync and conflicts.** A server-sequenced operation log per tenant, with no
+   CRDT. Offline resilience comes from a durable client queue, idempotent
+   mutation IDs, and base revisions. When two devices edit one note, a three-way
+   merge at word and character granularity combines edits to different parts,
+   and overlapping edits become a visible conflict draft. A CRDT would merge
+   overlapping edits silently and often interleave the text. Its strengths,
+   serverless merging and live multiplayer, do not apply to one person.
+5. **Item model in phase 1.** The new storage engine is designed with item kinds
+   and provenance from the start, because migrating to them later costs more.
+   Phase 1 adds the schema and identity only, with no connectors.
+6. **Privacy.** The server can read tenant data. Each tenant's data is encrypted
+   at rest with keys the service holds, so search and enrichment run on the
+   server. Operator access to tenant content is restricted and audited.
+7. **AI scope.** Models enrich saved items and interpret queries. Every clue and
+   result shows its source material, and no generated text stands alone as an
+   answer, so Tansu writes no synthesized answers. Self-hosted small models
+   produce embeddings, tags, and extraction. A remote model API interprets
+   queries only for tenants that opt in, under zero-retention terms.
+8. **Billing.** Real billing is out of scope. Plans and limits run against a
+   mock billing provider.
+9. **Hosting.** Hosted Tansu runs on the owner's hosts, deployed through `iac`
+   as today, adding hosts as needed.
 
 ## Phase 1: Hosted storage and item model
 
@@ -71,13 +83,14 @@ Make offline use and multi-device edits trustworthy.
   as the idempotency key.
 - Queue create, save, rename, and delete in IndexedDB while offline, cache all
   note content, and replay on reconnect.
-- Merge concurrent edits to one note three ways, and keep the conflict draft as
-  the fallback.
+- Merge concurrent edits to one note three ways at word and character
+  granularity. Overlapping edits produce a conflict draft.
 - Model the protocol (client queue, server log, merge, crash recovery) and
   check its invariants: no accepted write is lost, replicas converge once
   traffic stops, and every accepted write has a recoverable snapshot. Use a model
-  checker for the protocol. Use Lean proofs for the merge function if decision 2
-  adopts a CRDT.
+  checker for the protocol, and prove the merge function's properties in Lean:
+  it never drops either side's non-overlapping edits, and it reports every
+  overlap as a conflict.
 - Start a new epoch when a tenant is restored from backup. A client that sees
   a new epoch uploads its accepted writes newer than the restored log instead of
   discarding them, so devices act as a recovery source. Build on the existing
@@ -105,14 +118,15 @@ Serve many users safely.
   exactly, answer `421` for an unknown host, and never fall back to a default
   tenant. Extend the `Origin` checks to each tenant's origin.
 - Identify every actor as an issuer and subject, with grants such as owner or
-  agent kept separate. Passkey users, MCP agent tokens, and operators are all
-  actors, so shared tenants later add grants without a schema change. Operators
-  use a separate API with service tokens, never user sessions.
+  agent kept separate. A tenant has exactly one owner. Its passkeys and MCP agent
+  tokens act for that owner with narrower grants. Operators use a separate API
+  with service tokens, never user sessions, and every operator read of tenant
+  content is audited.
 - Bind passkeys to the parent domain as RP ID, so one passkey works across
   tenant subdomains and survives a tenant rename.
 - Add signup, multiple passkeys per account, and recovery codes, because a lost
   passkey otherwise locks the account.
-- Encrypt each tenant's data at rest.
+- Encrypt each tenant's data at rest with service-held keys.
 - Keep ignoring `Forwarded` and `X-Forwarded-*` for routing and origin checks.
   The TLS terminator must pass the original `Host` through. Only the rate limiter
   reads a client address from a configured trusted proxy, so it can separate
@@ -120,8 +134,9 @@ Serve many users safely.
 - Give each tenant its own request and compute admission slots, so one tenant
   cannot starve the others. The server has only a global 64-connection cap
   today.
-- Enforce quotas for storage, item count, and ingest rate. Support account
-  export and account deletion.
+- Enforce quotas for storage, item count, and ingest rate. Model plans and
+  their limits against a mock billing provider. Support account export and
+  account deletion.
 
 Exit: handlers cannot reach another tenant, by construction. A conformance
 test runs two tenants that reuse the same note IDs and paths, and neither sees
@@ -131,6 +146,7 @@ the other's data.
 
 Run it as a service.
 
+- Run on the owner's hosts through `iac`, adding hosts as tenants grow.
 - Back up each tenant with point-in-time restore, and run a restore drill on a
   schedule.
 - Prune and compact history so tenants stay within storage quotas.
@@ -157,7 +173,7 @@ tenant's, and the objectives are reported.
 
 ## Phase 5: Enrichment and search foundations
 
-Prepare the data the recall design needs. This phase requires decision 4.
+Prepare the data the recall design needs, within the AI scope in decision 7.
 
 - Run enrichment on a job queue as derived state. A runner claims each job
   with a lease, so a second runner is safe and a runner that dies loses the job
@@ -165,6 +181,8 @@ Prepare the data the recall design needs. This phase requires decision 4.
   image captions and OCR text, embeddings, tag suggestions the user confirms, and
   an authored-or-clipped label from edit history, paste origin, and source. A
   failed enrichment never rejects a write.
+- Run embedding, tagging, and extraction models on the owner's hosts. Call a
+  remote model API for query interpretation only for tenants that opt in.
 - Add vector recall beside the lexical engine. Rank with authored weight,
   recency as gradual decay, and demotion of hub notes that link everything.
 - Build the evaluation harness. Replay real hunts from the search journal, and
@@ -313,7 +331,6 @@ Open questions:
 - Which clue types matter most: people, images, time, or source. Real hunt
   examples settle it.
 - Whether opening Tansu shows candidates before you type anything.
-- Whether Tansu ever writes a synthesized answer with citations.
 
 Exit: the chosen design beats current search on the search journal's success
 rate and time to recognition.
