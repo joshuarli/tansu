@@ -1,3 +1,224 @@
 # Roadmap
 
-No campaign is active. Bounded follow-ups are in [TODO.md](../TODO.md) and deferred features are in the [product backlog](product-backlog.md). Add a **Status** section here when a campaign starts.
+Tansu is moving from a self-hosted, single-owner Markdown app to a hosted
+personal knowledge base. Its promise: collect freely from many sources, then
+recover the right item from whatever fragments you remember.
+
+Production foundations come first, in phases 1 to 6. The recall redesign in
+phase 7 starts only after their exit criteria pass. Bounded follow-ups are in
+[TODO.md](../TODO.md), and deferred features are in the
+[product backlog](product-backlog.md). Add a **Status** section here when a
+phase starts.
+
+## Decisions before phase 1
+
+Each decision changes an invariant in `AGENTS.md` or a topic doc, so the owner
+makes it. Each has a recommendation.
+
+1. **Canonical store.** Today the visible Markdown file and the catalog
+   snapshot are canonical together, and watcher reconciliation absorbs external
+   edits. A hosted tenant has no filesystem the user edits. Recommendation: the
+   per-tenant catalog database is canonical in every deployment, and Markdown
+   becomes import, export, and later an optional local mirror. Self-hosting runs
+   the same engine with one tenant, so there is one storage path to test. This
+   retires watcher reconciliation and the "ordinary files in each vault" model.
+2. **Sync model.** Recommendation: a server-sequenced operation log per tenant.
+   Clients keep an offline queue and rebase pending operations onto the server
+   sequence. Concurrent edits to one note get a three-way text merge and fall back
+   to the existing conflict draft. Adopt a text CRDT only if live concurrent
+   editing of one note becomes a requirement. Single-owner tenants rarely edit one
+   note from two devices at once, and a linear log keeps the rule that every
+   accepted write has a full recoverable snapshot.
+3. **Tenancy unit.** Recommendation: one user per tenant at launch, addressed by
+   subdomain. Shared tenants and sharing come later.
+4. **AI scope.** The [product backlog](product-backlog.md) rejects in-app AI
+   and automatic recommendations. Phases 6 and 7 need models. Recommendation:
+   replace that rule with this one: models enrich saved items and interpret
+   queries, every clue and result shows its source material, and no generated text
+   stands alone as an answer. Decide before phase 6.
+
+## Phase 1: Hosted storage and item model
+
+Build one storage engine that serves many tenants and many kinds of item.
+
+- Give each tenant one directory with its own SQLite catalog, snapshots,
+  history, auth state, and search index. The directory is the unit of isolation
+  and backup.
+- Make a note one item kind among several: clipped article, saved post,
+  conversation, transcript, and image. Every item has a durable ID, provenance
+  (source, external ID, capture time, original URL), and raw content stored apart
+  from any distilled form.
+- Move assets from vault-local `z-images/` to tenant-scoped, content-addressed
+  blobs.
+- Import existing vaults and export a tenant to Markdown.
+
+Exit: the owner's vault imports with identity, tags, wikilinks, and images
+intact. Export followed by import is lossless. The write, snapshot, and conflict
+contracts in [API](api.md) hold, with tests.
+
+## Phase 2: Sync engine
+
+Make offline use and multi-device edits trustworthy.
+
+- Assign each operation a server sequence number. Keep mutation IDs as the
+  idempotency key.
+- Queue create, save, rename, and delete in IndexedDB while offline, cache all
+  note content, and replay on reconnect.
+- Merge concurrent edits to one note three ways, and keep the conflict draft as
+  the fallback.
+- Model the protocol (client queue, server log, merge, crash recovery) and
+  check its invariants: no accepted write is lost, replicas converge once
+  traffic stops, and every accepted write has a recoverable snapshot. Use a model
+  checker for the protocol. Use Lean proofs for the merge function if decision 2
+  adopts a CRDT.
+- Add seeded deterministic simulation tests with partitions, crashes at the
+  existing failure points (`src/failure_point.rs`), and clock skew.
+
+Exit: the model checks clean, and the simulation seed corpus passes in CI. Two
+devices that edit offline and reconnect converge without losing an accepted
+write.
+
+## Phase 3: Tenants, accounts, and identity
+
+Serve many users safely.
+
+- Route tenants by subdomain under a wildcard certificate, and extend the
+  `Host` and `Origin` checks to each tenant's origin.
+- Bind passkeys to the parent domain as RP ID, so one passkey works across
+  tenant subdomains and survives a tenant rename.
+- Add signup, multiple passkeys per account, and recovery codes, because a lost
+  passkey otherwise locks the account.
+- Read client addresses from a configured trusted proxy, so rate limits
+  separate clients again. The server reads no forwarding headers today.
+- Enforce quotas for storage, item count, and ingest rate. Support account
+  export and account deletion.
+
+Exit: tests show that every route rejects cross-tenant reads and writes.
+
+## Phase 4: Operations
+
+Run it as a service.
+
+- Back up each tenant with point-in-time restore, and run a restore drill on a
+  schedule.
+- Add a schema migration framework. A rollback today keeps the newer data
+  schema, as [Deployment](deployment.md) notes.
+- Report service-level objectives for availability, write durability, and
+  search latency through Stats.
+- Extend the 100 ms search-to-painted gate in [Performance](performance.md) to
+  WebKit and to a tenant ten times the size of the owner's vault.
+- Write a multi-tenant threat model and review it.
+- Record the search journal: query, candidates shown, item opened, and time to
+  open, per tenant and opt-in. Phase 7 depends on months of these records, so
+  collection starts here.
+
+Exit: a restore drill succeeds from backup, and the objectives are reported.
+
+## Phase 5: Ingestion platform
+
+Collect from every source with little effort.
+
+- Define a connector contract. A connector maps one source to items with
+  provenance and dedup keys, and runs out of process with only its own
+  credentials and the ingest API. Reuse the source cores in the `extensions`
+  repository (X, ChatGPT, Hacker News, YouTube transcripts, Instagram,
+  Letterboxd, Onefile) and `defuddle-rs` for articles.
+- Expose an ingest API and an MCP server for ChatGPT and other agents. One call
+  creates or updates many items. Tokens are scoped per agent. Reuse the remote MCP
+  and credential design from `discover`.
+- Run scheduled jobs per tenant. The first polls X bookmarks. `x-archive`
+  depends on credentials captured in the browser, so the extension must refresh
+  server-side credentials, and an expired credential must show up as an error for
+  the user to see.
+- Replace Loupe's same-tab `postMessage` import with an authenticated ingest
+  client in `extension-suite`, capturing pages, selections, and images.
+- On iPhone, start with an iOS Shortcut that posts to the ingest API. iOS
+  Safari has no Web Share Target, and a Safari extension must ship inside an iOS
+  app.
+
+Exit: X bookmarks arrive on schedule without duplicates, a ChatGPT archive
+imports, and page capture works from desktop and iPhone.
+
+## Phase 6: Enrichment and search foundations
+
+Prepare the data the recall design needs. This phase requires decision 4.
+
+- Run enrichment on a queue as derived state: entities, distinctive phrases,
+  image captions and OCR text, embeddings, tag suggestions the user confirms, and
+  an authored-or-clipped label from edit history, paste origin, and source. A
+  failed enrichment never rejects a write.
+- Add vector recall beside the lexical engine. Rank with authored weight,
+  recency as gradual decay, and demotion of hub notes that link everything.
+- Build the evaluation harness. Replay real hunts from the search journal, and
+  generate simulated hunts by having a model blur a random item into a vague,
+  partly wrong memory. Real hunts are the primary measure, because simulated
+  memories do not fail the way human ones do.
+- Add voice input through a transcription service. Hex is a candidate, but its
+  SDK needs a native helper, so it cannot run in Safari directly.
+
+Exit: the harness records a baseline for current search, and no write path
+depends on enrichment.
+
+## Phase 7: Recall redesign for mobile web
+
+You open Tansu on a phone, remember fragments, and recognize the item within a
+few taps. Tansu helps you remember instead of asking you to recall.
+
+### Principles
+
+- Show material to recognize, not categories to choose. Every element on screen
+  is real saved material you can open.
+- Never invent a detail. Models select and connect evidence only.
+- Scope feedback to one hunt. Leaving or rejecting an item teaches nothing
+  permanent.
+- Keep the fast path. A strong memory opens its item directly, with the route
+  back intact.
+- Tolerate wrong details. "coffee brazil" still surfaces a strong match about
+  Colombia, with the difference marked.
+
+### Candidate faces
+
+Each item has precomputed faces: an image, a distinctive phrase from text you
+wrote, a person or source with a date, and the title. A candidate appears as the
+face that best separates it from the other candidates on screen.
+
+- The query field sits within thumb reach, with voice input.
+- Three to five large candidate faces fill the screen, chosen to differ from
+  each other rather than as the top results alone.
+- **Tap** opens the item in place, read-only by default.
+- **Close** keeps that face's feature as a filter and brings new candidates that
+  share it.
+- **Swipe away** drops the candidate for this hunt.
+- A trail of chips at the top records each choice. Remove a chip to back out.
+- When the collection probably lacks the item, say so instead of offering more
+  candidates.
+
+### What the owner's vault implies
+
+The owner's vault has about 2,100 notes in one flat folder. Every note is
+tagged, most use wikilinks, and many are index hubs. Roughly one in five embeds
+an image, and clipped articles, transcripts, and pasted conversations sit beside
+handwritten notes.
+
+- Tags and hubs give context for candidates. Hubs rank below their members as
+  results.
+- Clippings dominate term statistics, so the authored-or-clipped label carries
+  weight in ranking and in face choice.
+- Most notes have no image and need phrase faces.
+
+### Validation
+
+Prototype two variants over a copy of the owner's data: candidate faces, and
+pure clue screens that show phrases, names, and images before any item. Run real
+hunts through both, compare success rate, taps, and time to recognition, and
+choose on that evidence.
+
+Open questions:
+
+- Which clue types matter most: people, images, time, or source. Real hunt
+  examples settle it.
+- Whether opening Tansu shows candidates before you type anything.
+- Whether Tansu ever writes a synthesized answer with citations.
+
+Exit: the chosen design beats current search on the search journal's success
+rate and time to recognition.
