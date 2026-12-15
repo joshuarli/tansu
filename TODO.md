@@ -3,15 +3,6 @@ Next: 143
 
 # Tansu TODO
 
-### TNS-141 · P3 · Extension-import scaling test fails under load
-
-- **Area:** testing · app
-- **Where:** web/ts/app/extension-import.test.ts scales linearly on a line of unclosed image starts
-- **Problem:** proven 2026-12-14: under mixed parallel load (6 concurrent full vitest suites plus auth test binaries), the wall-clock ratio assertion failed in 4 of 12 runs with large/small = 109.7 against a limit of 30. The 1 ms floor on the small measure does not absorb scheduling delays on the 10k-unit run. Passes unloaded.
-- **Recommendation:** Make the scaling check load-tolerant without losing the quadratic guard: take the minimum of several measures for each size and raise the small-run floor, or assert on a work counter if rewriteImageTokens exposes one. Verify with concurrent suite runs under load.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### TNS-138 · P4 · An auth unit test failed once intermittently
 
 - **Area:** testing · auth

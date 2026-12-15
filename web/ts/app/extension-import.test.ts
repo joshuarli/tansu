@@ -143,12 +143,15 @@ describe("rewriteImageTokens on hostile input", () => {
       return elapsed;
     };
     // Eight times the input costs about eight times the work when linear and
-    // sixty-four times when quadratic. A 1 ms floor keeps timer noise on the
-    // small run from inflating the ratio.
+    // sixty-four times when quadratic. The minimum of repeated measures drops
+    // scheduling pauses, and a 1 ms floor keeps timer noise on the small run
+    // from inflating the ratio.
+    const measureMin = (units: number, unit: string) =>
+      Math.min(...Array.from({ length: 5 }, () => measure(units, unit)));
     for (const unit of ["![", "![a", String.raw`![\![`]) {
       measure(2_000, unit);
-      const small = Math.max(measure(10_000, unit), 1);
-      const large = measure(80_000, unit);
+      const small = Math.max(measureMin(10_000, unit), 1);
+      const large = measureMin(80_000, unit);
       expect(large / small).toBeLessThan(30);
     }
   }, 120_000);
