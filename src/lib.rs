@@ -14,6 +14,7 @@ pub mod api;
 pub use tansu_api_types as api_types;
 pub mod auth;
 pub mod app;
+pub mod blobs;
 pub mod catalog;
 mod cancellation;
 pub use cancellation::CancellationToken;

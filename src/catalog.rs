@@ -9,6 +9,25 @@ use crate::api_types::{
 use crate::{Error, Result};
 use tansu_note_core::{NoteState, RecordedNote};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetRow {
+    pub name: String,
+    pub blob_hash: String,
+    pub media_type: String,
+    pub created_at_ms: i64,
+}
+
+impl AssetRow {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            name: row.get(0)?,
+            blob_hash: row.get(1)?,
+            media_type: row.get(2)?,
+            created_at_ms: row.get(3)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NoteRow {
     pub meta: NoteMeta,
@@ -996,6 +1015,33 @@ impl Catalog {
         )?;
         self.set_search_dirty(true, false)?;
         self.advance_sync()
+    }
+
+    pub fn put_asset(&mut self, name: &str, blob_hash: &str, media_type: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO assets(name, blob_hash, media_type, created_at_ms) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(name) DO UPDATE SET blob_hash=excluded.blob_hash, media_type=excluded.media_type",
+            params![name, blob_hash, media_type, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn asset(&self, name: &str) -> Result<Option<AssetRow>> {
+        self.conn
+            .query_row(
+                "SELECT name, blob_hash, media_type, created_at_ms FROM assets WHERE name=?1",
+                params![name],
+                AssetRow::from_row,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn all_assets(&self) -> Result<Vec<AssetRow>> {
+        let mut statement = self.conn.prepare(
+            "SELECT name, blob_hash, media_type, created_at_ms FROM assets ORDER BY name",
+        )?;
+        let rows = statement.query_map([], AssetRow::from_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
     }
 
     pub fn search_status(&self) -> Result<SearchStatus> {

@@ -71,6 +71,7 @@ pub struct VaultRuntime {
     vault_id: String,
     root: PathBuf,
     state_root: PathBuf,
+    blob_root: PathBuf,
     catalog: Mutex<Catalog>,
     search: Mutex<SearchIndex>,
     op_lock: Mutex<()>,
@@ -1074,12 +1075,19 @@ impl VaultRuntime {
                 ]),
             );
         }
+        let blob_root = if config.blob_root.as_os_str().is_empty() {
+            config.state_path.join("blobs")
+        } else {
+            config.blob_root.clone()
+        };
+        fs::create_dir_all(&blob_root)?;
         Ok(Self {
             index,
             name: config.name.clone(),
             vault_id: config.vault_id.clone(),
             root: config.path.clone(),
             state_root: config.state_path.clone(),
+            blob_root,
             catalog: Mutex::new(catalog),
             search: Mutex::new(search),
             op_lock: Mutex::new(()),
@@ -1464,7 +1472,7 @@ impl VaultRuntime {
                     let name = record.path.as_deref().ok_or_else(|| {
                         Error::Internal(format!("image mutation {mutation_id} has no asset path"))
                     })?;
-                    match self.read_asset(name) {
+                    match self.read_asset_bytes(&mut catalog, name) {
                         Ok(existing) if existing == bytes => {
                             let response = v2_image_upload_response(mutation_id, name);
                             catalog.complete_noop_mutation(
@@ -1510,6 +1518,8 @@ impl VaultRuntime {
             source_hash: None,
             disk_hash: Some(&body_hash),
         })?;
+        let blob_hash = crate::blobs::put(&self.blob_root, bytes)?;
+        catalog.put_asset(&name, &blob_hash, "image/webp")?;
         write_vault_asset_new(&self.root, &name, bytes)?;
         let response = v2_image_upload_response(mutation_id, &name);
         catalog.complete_noop_mutation(mutation_id, &deser_json::to_string(&response)?)?;
@@ -2613,8 +2623,20 @@ impl VaultRuntime {
     }
 
     pub fn read_asset(&self, name: &str) -> Result<Vec<u8>> {
+        let mut catalog = self.lock_catalog();
+        self.read_asset_bytes(&mut catalog, name)
+    }
+
+    fn read_asset_bytes(&self, catalog: &mut Catalog, name: &str) -> Result<Vec<u8>> {
         let path = normalize_asset_path(name)?;
-        read_vault_asset(&self.root, &path.to_string_lossy())
+        let normalized = path.to_string_lossy().to_string();
+        if let Some(asset) = catalog.asset(&normalized)? {
+            return crate::blobs::get(&self.blob_root, &asset.blob_hash);
+        }
+        let bytes = read_vault_asset(&self.root, &normalized)?;
+        let blob_hash = crate::blobs::put(&self.blob_root, &bytes)?;
+        catalog.put_asset(&normalized, &blob_hash, asset_media_type(&normalized))?;
+        Ok(bytes)
     }
 
     fn enqueue_search(&self, job: SearchJob) {
@@ -2883,6 +2905,23 @@ fn read_visible_or_snapshot(
             Err(Error::NotFound(meta.note_id.clone()))
         }
         Err(error) => Err(error),
+    }
+}
+
+pub fn asset_media_type(name: &str) -> &'static str {
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "webp" => "image/webp",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "md" => "text/markdown",
+        _ => "application/octet-stream",
     }
 }
 
@@ -4726,6 +4765,22 @@ mod tests {
         assert!(uploaded.name.starts_with("z-images/"));
         assert_eq!(vault.read_asset(&uploaded.name).unwrap(), b"webp");
         assert!(vault.read_asset("../bad.webp").is_err());
+    }
+
+    #[test]
+    fn uploaded_images_read_from_blobs_without_the_mirror_file() {
+        let vault = test_vault();
+        let uploaded = vault.v2_upload_image("upload-blob-1", b"webp").unwrap();
+        let asset = vault
+            .lock_catalog()
+            .asset(&uploaded.name)
+            .unwrap()
+            .expect("uploaded image registers an asset row");
+        assert_eq!(asset.media_type, "image/webp");
+        assert!(crate::blobs::contains(&vault.blob_root, &asset.blob_hash));
+
+        fs::remove_file(vault.root.join(&uploaded.name)).unwrap();
+        assert_eq!(vault.v2_read_asset(&uploaded.name).unwrap(), b"webp");
     }
 
     #[test]
