@@ -30,6 +30,7 @@ pub mod paths;
 pub mod reconcile;
 pub mod search;
 pub mod tags;
+pub mod transfer;
 pub mod telemetry;
 pub mod vault;
 

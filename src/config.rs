@@ -53,6 +53,7 @@ pub fn resolve_tenant_layout(data_root: &Path) -> Result<TenantLayout> {
 }
 
 pub fn ensure_tenant_layout(data_root: &Path) -> Result<TenantLayout> {
+    fs::create_dir_all(data_root)?;
     let tenants_root = data_root.join("tenants");
     ensure_real_directory(&tenants_root)?;
     let tenant_id = match single_tenant_id(&tenants_root)? {
@@ -417,6 +418,10 @@ fn valid_opaque_id(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+pub fn data_root_path() -> Result<PathBuf> {
+    Ok(xdg_path("XDG_DATA_HOME", ".local/share")?.join("tansu"))
+}
+
 pub fn settings_database_path() -> Result<PathBuf> {
     let base = xdg_path("XDG_CONFIG_HOME", ".config")?;
     Ok(base.join("tansu").join("settings.sqlite3"))
@@ -428,7 +433,7 @@ pub fn config_from_settings(settings: AppSettings) -> Result<Config> {
             "config must contain at least one vault".to_string(),
         ));
     }
-    let data_root = xdg_path("XDG_DATA_HOME", ".local/share")?.join("tansu");
+    let data_root = data_root_path()?;
     let vaults = settings
         .vaults
         .into_iter()

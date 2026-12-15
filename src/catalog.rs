@@ -28,6 +28,43 @@ impl AssetRow {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvenanceRow {
+    pub source: Option<String>,
+    pub external_id: Option<String>,
+    pub captured_at_ms: Option<i64>,
+    pub original_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportItemRow {
+    pub note_id: String,
+    pub path: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub seq: i64,
+    pub content_hash: String,
+    pub visible_hash: String,
+    pub updated_at_ms: i64,
+    pub tombstoned: bool,
+    pub unresolved_reason: Option<String>,
+    pub item_kind: String,
+    pub provenance: ProvenanceRow,
+    pub distilled_hash: Option<String>,
+    pub distilled_media_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteEventRow {
+    pub event_id: i64,
+    pub seq: i64,
+    pub kind: String,
+    pub source: String,
+    pub path: String,
+    pub content_hash: Option<String>,
+    pub created_at_ms: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct NoteRow {
     pub meta: NoteMeta,
@@ -945,6 +982,190 @@ impl Catalog {
             )
             .optional()
             .map_err(Into::into)
+    }
+
+    pub fn export_items(&self) -> Result<Vec<ExportItemRow>> {
+        let mut statement = self.conn.prepare(
+            "SELECT note_id, path, title, tags_json, seq, content_hash, visible_hash, updated_at_ms, tombstoned, unresolved_reason, item_kind, provenance_source, provenance_external_id, provenance_captured_at_ms, provenance_original_url, distilled_hash, distilled_media_type FROM notes ORDER BY path, note_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, String>(10)?,
+                row.get::<_, Option<String>>(11)?,
+                row.get::<_, Option<String>>(12)?,
+                row.get::<_, Option<i64>>(13)?,
+                row.get::<_, Option<String>>(14)?,
+                row.get::<_, Option<String>>(15)?,
+                row.get::<_, Option<String>>(16)?,
+            ))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            let (
+                note_id, path, title, tags_json, seq, content_hash, visible_hash,
+                updated_at_ms, tombstoned, unresolved_reason, item_kind, source,
+                external_id, captured_at_ms, original_url, distilled_hash,
+                distilled_media_type,
+            ) = row?;
+            items.push(ExportItemRow {
+                note_id,
+                path,
+                title,
+                tags: deser_json::from_str(&tags_json)?,
+                seq,
+                content_hash,
+                visible_hash,
+                updated_at_ms,
+                tombstoned: tombstoned != 0,
+                unresolved_reason,
+                item_kind,
+                provenance: ProvenanceRow {
+                    source,
+                    external_id,
+                    captured_at_ms,
+                    original_url,
+                },
+                distilled_hash,
+                distilled_media_type,
+            });
+        }
+        Ok(items)
+    }
+
+    pub fn all_note_events(&self, note_id: &str) -> Result<Vec<NoteEventRow>> {
+        let mut statement = self.conn.prepare(
+            "SELECT event_id, seq, kind, source, path, content_hash, created_at_ms FROM note_events WHERE note_id=?1 ORDER BY event_id",
+        )?;
+        let rows = statement.query_map(params![note_id], |row| {
+            Ok(NoteEventRow {
+                event_id: row.get(0)?,
+                seq: row.get(1)?,
+                kind: row.get(2)?,
+                source: row.get(3)?,
+                path: row.get(4)?,
+                content_hash: row.get(5)?,
+                created_at_ms: row.get(6)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn conflict_drafts_for(&self, note_id: &str) -> Result<Vec<ConflictDraftMeta>> {
+        let mut statement = self.conn.prepare(
+            "SELECT draft_id, note_id, base_seq, base_hash, content_hash, created_at_ms FROM conflict_drafts WHERE note_id=?1 ORDER BY draft_id",
+        )?;
+        let rows = statement.query_map(params![note_id], |row| {
+            Ok(ConflictDraftMeta {
+                draft_id: row.get(0)?,
+                note_id: row.get(1)?,
+                base_seq: row.get(2)?,
+                base_hash: row.get(3)?,
+                content_hash: row.get(4)?,
+                created_at_ms: row.get(5)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn import_note(
+        &mut self,
+        item: &ExportItemRow,
+        revisions: &[NoteEventRow],
+        drafts: &[ConflictDraftMeta],
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO notes(note_id, path, path_key, title, tags_json, seq, content_hash, visible_hash, updated_at_ms, tombstoned, unresolved_reason, item_kind, provenance_source, provenance_external_id, provenance_captured_at_ms, provenance_original_url, distilled_hash, distilled_media_type) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                item.note_id,
+                item.path,
+                crate::paths::path_key(&item.path),
+                item.title,
+                deser_json::to_string(&item.tags)?,
+                item.seq,
+                item.content_hash,
+                item.visible_hash,
+                item.updated_at_ms,
+                i64::from(item.tombstoned),
+                item.unresolved_reason,
+                item.item_kind,
+                item.provenance.source,
+                item.provenance.external_id,
+                item.provenance.captured_at_ms,
+                item.provenance.original_url,
+                item.distilled_hash,
+                item.distilled_media_type,
+            ],
+        )?;
+        for revision in revisions {
+            tx.execute(
+                "INSERT INTO note_events(event_id, note_id, seq, kind, source, path, content_hash, created_at_ms) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    revision.event_id,
+                    item.note_id,
+                    revision.seq,
+                    revision.kind,
+                    revision.source,
+                    revision.path,
+                    revision.content_hash,
+                    revision.created_at_ms,
+                ],
+            )?;
+        }
+        for draft in drafts {
+            tx.execute(
+                "INSERT INTO conflict_drafts(draft_id, note_id, base_seq, base_hash, content_hash, created_at_ms) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    draft.draft_id,
+                    item.note_id,
+                    draft.base_seq,
+                    draft.base_hash,
+                    draft.content_hash,
+                    draft.created_at_ms,
+                ],
+            )?;
+        }
+        advance_sync_tx(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_item_provenance(
+        &mut self,
+        note_id: &str,
+        item_kind: &str,
+        provenance: &ProvenanceRow,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE notes SET item_kind=?1, provenance_source=?2, provenance_external_id=?3, provenance_captured_at_ms=?4, provenance_original_url=?5 WHERE note_id=?6",
+            params![
+                item_kind,
+                provenance.source,
+                provenance.external_id,
+                provenance.captured_at_ms,
+                provenance.original_url,
+                note_id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn import_asset(&mut self, asset: &AssetRow) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO assets(name, blob_hash, media_type, created_at_ms) VALUES(?1, ?2, ?3, ?4)",
+            params![asset.name, asset.blob_hash, asset.media_type, asset.created_at_ms],
+        )?;
+        Ok(())
     }
 
     pub fn settings(&self) -> Result<Settings> {

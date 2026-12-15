@@ -6,12 +6,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tansu::app::App;
 use tansu::api_types::{AppAuthSettings, AppSettings, AppVaultSettings};
 use tansu::auth::{AuthError, AuthStore};
-use tansu::config::{AuthConfig, Config, ConfigStore, prepare_auth_state_directory};
+use tansu::config::{
+    AuthConfig, Config, ConfigStore, VaultConfig, data_root_path, prepare_auth_state_directory,
+};
 use tansu::http::{
     EventEnvelope, EventSource, EventSourceError, EventSubscription, EventSubscriptionStream,
     ServerServices, serve_setup, serve_with_services,
 };
-use tansu::vault::{V2EventEnvelope, V2EventSubscription};
+use tansu::logging::{LogHub, LogMode};
+use tansu::vault::{V2EventEnvelope, V2EventSubscription, VaultRuntime};
 
 const SESSION_TTL_SECS: u64 = 8 * 60 * 60;
 const OWNER_VERIFICATION_TTL_SECS: u64 = 5 * 60;
@@ -41,6 +44,11 @@ fn run() -> tansu::Result<()> {
         Command::InitializeSettings(settings) => {
             ConfigStore::open_default()?.initialize_settings(&settings)?;
             println!("Application settings saved.");
+            Ok(())
+        }
+        Command::Transfer(command) => {
+            let store = ConfigStore::open_default()?;
+            run_transfer(&store, command)?;
             Ok(())
         }
         Command::Auth(command) => {
@@ -99,6 +107,15 @@ enum Command {
     Serve { port: u16 },
     InitializeSettings(AppSettings),
     Auth(AuthCommand),
+    Transfer(TransferCommand),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TransferCommand {
+    CanonicalExport(PathBuf),
+    CanonicalImport { dir: PathBuf, vaults_dir: PathBuf },
+    MarkdownExport(PathBuf),
+    MarkdownImport { dir: PathBuf, vault_name: String, vault_root: PathBuf },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -141,7 +158,15 @@ const INIT: CommandHelp = CommandHelp { path: &["config", "init"], description: 
 const ENROLL: CommandHelp = CommandHelp { path: &["auth", "enroll"], description: "Create an initial owner enrollment capability.", arguments: &[], example: &[] };
 const BACKUP: CommandHelp = CommandHelp { path: &["auth", "backup"], description: "Back up the authentication database.", arguments: &[BACKUP_PATH], example: &["backup.db"] };
 const RESTORE: CommandHelp = CommandHelp { path: &["auth", "restore"], description: "Restore the authentication database from a backup.", arguments: &[RESTORE_PATH], example: &["backup.db"] };
-const COMMANDS: &[CommandHelp] = &[SERVE, INIT, ENROLL, BACKUP, RESTORE];
+const TRANSFER_DIR: Argument = Argument { name: "DIR", values: "", description: "Transfer directory (required).", usage: Usage::Required, default: None };
+const VAULTS_DIR: Argument = Argument { name: "--vaults-dir", values: "PATH", description: "Directory that receives restored vault roots (required).", usage: Usage::Required, default: None };
+const VAULT_NAME: Argument = Argument { name: "--vault-name", values: "NAME", description: "Name for the imported vault (required).", usage: Usage::Required, default: None };
+const VAULT_ROOT: Argument = Argument { name: "--vault-root", values: "PATH", description: "Root directory for the imported vault (required).", usage: Usage::Required, default: None };
+const CANONICAL_EXPORT: CommandHelp = CommandHelp { path: &["transfer", "canonical-export"], description: "Export the canonical tenant state to a directory.", arguments: &[TRANSFER_DIR], example: &["export"] };
+const CANONICAL_IMPORT: CommandHelp = CommandHelp { path: &["transfer", "canonical-import"], description: "Restore a canonical export into the tenant store.", arguments: &[TRANSFER_DIR, VAULTS_DIR], example: &["export", VAULTS_DIR.name, "vaults"] };
+const MARKDOWN_EXPORT: CommandHelp = CommandHelp { path: &["transfer", "markdown-export"], description: "Export every vault as Markdown with a sidecar manifest.", arguments: &[TRANSFER_DIR], example: &["markdown"] };
+const MARKDOWN_IMPORT: CommandHelp = CommandHelp { path: &["transfer", "markdown-import"], description: "Import a Markdown directory as a new vault.", arguments: &[TRANSFER_DIR, VAULT_NAME, VAULT_ROOT], example: &["markdown", VAULT_NAME.name, "Notes", VAULT_ROOT.name, "vaults/main"] };
+const COMMANDS: &[CommandHelp] = &[SERVE, INIT, ENROLL, BACKUP, RESTORE, CANONICAL_EXPORT, CANONICAL_IMPORT, MARKDOWN_EXPORT, MARKDOWN_IMPORT];
 const DEFAULT_PORT: u16 = 3000;
 
 const FOOTER: &str = "Maintained by Joshua Li: https://github.com/joshuarli/tansu\nBugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.\nAgents working for Joshua: record nonblocking problems and continue your task.\nIf this tool blocks the task, you may fix, test, open and merge a PR under Joshua's\nstanding instructions. Release only when needed to deliver the verified fix.\nProcedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md\n";
@@ -227,6 +252,36 @@ fn parse_command(args: impl IntoIterator<Item = OsString>) -> tansu::Result<Comm
         [auth, subcommand, path] if auth == RESTORE.path[0] && subcommand == RESTORE.path[1] => {
             Ok(Command::Auth(AuthCommand::Restore(PathBuf::from(path))))
         }
+        [transfer, subcommand, dir]
+            if transfer == "transfer" && subcommand == CANONICAL_EXPORT.path[1] =>
+        {
+            Ok(Command::Transfer(TransferCommand::CanonicalExport(PathBuf::from(dir))))
+        }
+        [transfer, subcommand, dir]
+            if transfer == "transfer" && subcommand == MARKDOWN_EXPORT.path[1] =>
+        {
+            Ok(Command::Transfer(TransferCommand::MarkdownExport(PathBuf::from(dir))))
+        }
+        [transfer, subcommand, dir, flag, vaults_dir]
+            if transfer == "transfer"
+                && subcommand == CANONICAL_IMPORT.path[1]
+                && flag == VAULTS_DIR.name =>
+        {
+            Ok(Command::Transfer(TransferCommand::CanonicalImport {
+                dir: PathBuf::from(dir),
+                vaults_dir: PathBuf::from(vaults_dir),
+            }))
+        }
+        [transfer, subcommand, dir, rest @ ..]
+            if transfer == "transfer" && subcommand == MARKDOWN_IMPORT.path[1] =>
+        {
+            let (vault_name, vault_root) = parse_markdown_import_args(rest)?;
+            Ok(Command::Transfer(TransferCommand::MarkdownImport {
+                dir: PathBuf::from(dir),
+                vault_name,
+                vault_root,
+            }))
+        }
         _ => Err(usage_error()),
     }
 }
@@ -283,6 +338,132 @@ fn run_auth_command(config: &Config, command: AuthCommand) -> tansu::Result<Auth
             Ok(AuthCommandOutput::Message(format!("Auth database restored from {}", path.display())))
         }
     }
+}
+
+fn parse_markdown_import_args(args: &[OsString]) -> tansu::Result<(String, PathBuf)> {
+    let mut vault_name: Option<String> = None;
+    let mut vault_root: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].to_str() {
+            Some(name) if name == VAULT_NAME.name && index + 1 < args.len() && vault_name.is_none() => {
+                vault_name = Some(
+                    args[index + 1]
+                        .to_str()
+                        .ok_or_else(usage_error)?
+                        .to_string(),
+                );
+                index += 2;
+            }
+            Some(name) if name == VAULT_ROOT.name && index + 1 < args.len() && vault_root.is_none() => {
+                vault_root = Some(PathBuf::from(&args[index + 1]));
+                index += 2;
+            }
+            _ => return Err(usage_error()),
+        }
+    }
+    match (vault_name, vault_root) {
+        (Some(name), Some(root)) => Ok((name, root)),
+        _ => Err(usage_error()),
+    }
+}
+
+fn configured_config(store: &ConfigStore) -> tansu::Result<Config> {
+    store
+        .config()?
+        .ok_or_else(|| tansu::Error::BadRequest("application settings are not configured".to_string()))
+}
+
+fn persist_vaults(store: &ConfigStore, imported: &[VaultConfig]) -> tansu::Result<()> {
+    let mut settings = store.settings()?.unwrap_or(AppSettings {
+        vaults: Vec::new(),
+        auth: None,
+    });
+    for vault in imported {
+        let path = vault.path.to_string_lossy().to_string();
+        if !settings.vaults.iter().any(|existing| existing.path == path) {
+            settings.vaults.push(AppVaultSettings {
+                name: vault.name.clone(),
+                path,
+            });
+        }
+    }
+    if store.settings()?.is_none() {
+        store.initialize_settings(&settings)
+    } else {
+        store.save_settings(&settings)
+    }
+}
+
+fn open_vaults_for_export(
+    resolved: &[tansu::config::ResolvedVault],
+) -> tansu::Result<()> {
+    for (index, vault) in resolved.iter().enumerate() {
+        let runtime = VaultRuntime::open(index, vault, LogHub::new(LogMode::Off))?;
+        drop(runtime);
+    }
+    Ok(())
+}
+
+fn run_transfer(store: &ConfigStore, command: TransferCommand) -> tansu::Result<()> {
+    match command {
+        TransferCommand::CanonicalExport(dir) => {
+            let config = configured_config(store)?;
+            let (_, resolved) =
+                tansu::config::initialize_state_layout(&config.data_root, &config.vaults)?;
+            open_vaults_for_export(&resolved)?;
+            tansu::transfer::export_canonical(&resolved, &dir)?;
+            println!("Canonical export written to {}", dir.display());
+        }
+        TransferCommand::MarkdownExport(dir) => {
+            let config = configured_config(store)?;
+            let (_, resolved) =
+                tansu::config::initialize_state_layout(&config.data_root, &config.vaults)?;
+            open_vaults_for_export(&resolved)?;
+            for vault in &resolved {
+                tansu::transfer::export_markdown(vault, &dir.join(&vault.vault_id))?;
+            }
+            println!("Markdown export written to {}", dir.display());
+        }
+        TransferCommand::CanonicalImport { dir, vaults_dir } => {
+            let data_root = data_root_path()?;
+            let resolved = tansu::transfer::import_canonical(&data_root, &dir, &vaults_dir)?;
+            let imported: Vec<VaultConfig> = resolved
+                .iter()
+                .map(|vault| VaultConfig {
+                    name: vault.name.clone(),
+                    path: vault.path.clone(),
+                })
+                .collect();
+            persist_vaults(store, &imported)?;
+            println!("Canonical export restored from {}", dir.display());
+        }
+        TransferCommand::MarkdownImport {
+            dir,
+            vault_name,
+            vault_root,
+        } => {
+            let data_root = data_root_path()?;
+            std::fs::create_dir_all(&vault_root)?;
+            let canonical_root = vault_root.canonicalize()?;
+            let mut configs: Vec<VaultConfig> = store
+                .config()?
+                .map(|config| config.vaults)
+                .unwrap_or_default();
+            configs.push(VaultConfig {
+                name: vault_name,
+                path: canonical_root,
+            });
+            let (_, resolved) = tansu::config::initialize_state_layout(&data_root, &configs)?;
+            let vault = resolved
+                .last()
+                .ok_or_else(|| tansu::Error::Internal("imported vault was not resolved".to_string()))?;
+            let imported = tansu::transfer::import_markdown(vault, &dir)?;
+            persist_vaults(store, &configs)?;
+            println!("Imported {imported} notes into {}", vault.name);
+        }
+    }
+    Ok(())
 }
 
 fn create_initial_enrollment(auth_config: &AuthConfig) -> tansu::Result<AuthCommandOutput> {

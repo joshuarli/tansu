@@ -7,7 +7,7 @@ fn built_help_is_offline_complete_and_has_one_footer() {
     assert!(root.status.success());
     assert!(root.stderr.is_empty());
     let text = String::from_utf8(root.stdout.clone()).unwrap();
-    for item in ["tansu [--port PORT]", "tansu config init", "--vault NAME PATH", "--auth ORIGIN RP_ID RP_NAME", "tansu auth enroll", "tansu auth backup PATH", "tansu auth restore PATH", "Examples:", "default: 3000", "required, repeatable", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "tansu --port 3000", "tansu config init --vault Notes /notes", "tansu auth enroll", "tansu auth backup backup.db", "tansu auth restore backup.db"] {
+    for item in ["tansu [--port PORT]", "tansu config init", "--vault NAME PATH", "--auth ORIGIN RP_ID RP_NAME", "tansu auth enroll", "tansu auth backup PATH", "tansu auth restore PATH", "tansu transfer canonical-export DIR", "tansu transfer canonical-import DIR --vaults-dir PATH", "tansu transfer markdown-export DIR", "tansu transfer markdown-import DIR --vault-name NAME --vault-root PATH", "Examples:", "default: 3000", "required, repeatable", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "tansu --port 3000", "tansu config init --vault Notes /notes", "tansu auth enroll", "tansu auth backup backup.db", "tansu auth restore backup.db", "tansu transfer canonical-export export", "tansu transfer markdown-export markdown"] {
         assert!(text.contains(item), "missing {item}");
     }
     let footer = "Maintained by Joshua Li: https://github.com/joshuarli/tansu";
@@ -27,7 +27,7 @@ fn built_help_is_offline_complete_and_has_one_footer() {
     assert_eq!(invalid.status.code(), Some(1));
     assert!(invalid.stdout.is_empty());
     assert!(!String::from_utf8(invalid.stderr).unwrap().contains(footer));
-    for path in [&["config"][..], &["config", "init"], &["auth"], &["auth", "enroll"], &["auth", "backup"], &["auth", "restore"]] {
+    for path in [&["config"][..], &["config", "init"], &["auth"], &["auth", "enroll"], &["auth", "backup"], &["auth", "restore"], &["transfer"], &["transfer", "canonical-export"], &["transfer", "canonical-import"], &["transfer", "markdown-export"], &["transfer", "markdown-import"]] {
         for flag in ["-h", "--help"] {
             let output = Command::new(binary).args(path).arg(flag).env_clear().output().unwrap();
             assert!(output.status.success(), "{path:?} {flag}");
@@ -149,7 +149,7 @@ fn auth_backup_and_restore_failures_report_the_cause_and_write_nothing() {
 
 #[test]
 fn usage_errors_and_unusable_settings_storage_fail_before_serving() {
-    let usage = "usage: tansu [--port PORT] | tansu config init --vault NAME PATH [--vault NAME PATH] [--auth ORIGIN RP_ID RP_NAME] | tansu auth enroll | tansu auth backup PATH | tansu auth restore PATH";
+    let usage = "usage: tansu [--port PORT] | tansu config init --vault NAME PATH [--vault NAME PATH] [--auth ORIGIN RP_ID RP_NAME] | tansu auth enroll | tansu auth backup PATH | tansu auth restore PATH | tansu transfer canonical-export DIR | tansu transfer canonical-import DIR --vaults-dir PATH | tansu transfer markdown-export DIR | tansu transfer markdown-import DIR --vault-name NAME --vault-root PATH";
     let home = Home::new();
     assert_fails_with(&home.run(&["--port", "99999"]), usage);
     assert_fails_with(&home.run(&["config", "init", "--vault", "Notes"]), usage);
@@ -164,4 +164,48 @@ fn usage_errors_and_unusable_settings_storage_fail_before_serving() {
     let directory = Home::new();
     std::fs::create_dir_all(directory.path("config/tansu/settings.sqlite3")).unwrap();
     assert_fails_with(&directory.run(&["auth", "enroll"]), "settings database must be a regular file");
+}
+
+#[test]
+fn transfer_commands_export_restore_and_export_identical_canonical_state() {
+    let home = Home::new();
+    let vault_root = home.path("notes");
+    std::fs::create_dir_all(&vault_root).unwrap();
+    std::fs::write(vault_root.join("A.md"), "# Alpha\n\nbody\n").unwrap();
+    let init = home.run(&["config", "init", "--vault", "Notes", vault_root.to_str().unwrap()]);
+    assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+
+    let export1 = home.path("export1");
+    let exported = home.run(&["transfer", "canonical-export", export1.to_str().unwrap()]);
+    assert!(exported.status.success(), "{}", String::from_utf8_lossy(&exported.stderr));
+    let manifest1 = std::fs::read(export1.join("manifest.json")).unwrap();
+    assert!(String::from_utf8_lossy(&manifest1).contains("A.md"));
+
+    let restored_home = Home::new();
+    let vaults_dir = restored_home.path("vaults");
+    let imported = restored_home.run(&[
+        "transfer",
+        "canonical-import",
+        export1.to_str().unwrap(),
+        "--vaults-dir",
+        vaults_dir.to_str().unwrap(),
+    ]);
+    assert!(imported.status.success(), "{}", String::from_utf8_lossy(&imported.stderr));
+
+    let export2 = restored_home.path("export2");
+    let reexported = restored_home.run(&["transfer", "canonical-export", export2.to_str().unwrap()]);
+    assert!(reexported.status.success(), "{}", String::from_utf8_lossy(&reexported.stderr));
+    assert_eq!(manifest1, std::fs::read(export2.join("manifest.json")).unwrap());
+
+    let markdown_dir = home.path("markdown");
+    let markdown = home.run(&["transfer", "markdown-export", markdown_dir.to_str().unwrap()]);
+    assert!(markdown.status.success(), "{}", String::from_utf8_lossy(&markdown.stderr));
+    let vault_export = std::fs::read_dir(&markdown_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(std::fs::read(vault_export.join("A.md")).unwrap(), b"# Alpha\n\nbody\n");
+    assert!(vault_export.join("manifest.json").exists());
 }
