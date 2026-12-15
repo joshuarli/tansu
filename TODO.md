@@ -3,15 +3,6 @@ Next: 145
 
 # Tansu TODO
 
-### TNS-143 · P4 · getOrCreateWorkspace returns a state whose savedAtMs differs from the stored row
-
-- **Area:** testing · app storage
-- **Where:** web/ts/app/workspace-store.ts getOrCreateWorkspace and emptyWorkspace; web/ts/app/workspace-store.test.ts creates an empty workspace
-- **Problem:** proven 2026-12-14: under heavy parallel load the test failed once because emptyWorkspace stamps savedAtMs with Date.now(), getOrCreateWorkspace then puts a copy stamped again with a later Date.now(), and returns the first object. The returned state and the stored row match only when both stamps land in the same millisecond.
-- **Recommendation:** Stamp once in getOrCreateWorkspace: put and return the same object, so the returned state equals the stored row. Check the save path at line 474 for the same pattern before changing it.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### TNS-144 · P4 · deploy_state test exercises a script removed from the repo
 
 - **Area:** testing · deploy

@@ -498,7 +498,7 @@ export async function getOrCreateWorkspace(
       return previous;
     }
     const created = emptyWorkspace(identity, workspace);
-    store.put({ ...created, savedAtMs: Date.now() });
+    store.put(created);
     await done;
     return created;
   } catch (error) {
