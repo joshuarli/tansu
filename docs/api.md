@@ -136,10 +136,12 @@ Settings writes return `V2SettingsResponse`. Invalid values fail with
 [Configuration](configuration.md#settings) for validation ownership.
 Image uploads send raw WebP bytes
 with `Content-Type: image/webp` and `X-Tansu-Mutation-Id`. The server stores the
-asset under `z-images/`; `V2ImageUploadResponse` returns its vault-relative name
-and wiki-image Markdown after the asset write completes. Asset reads pass that
-name as the `name` query parameter and resolve only within the selected vault's
-`z-images/` directory.
+bytes in the tenant content-addressed blob store, records the name-to-blob
+mapping in the vault catalog, and materializes the `z-images/` mirror file;
+`V2ImageUploadResponse` returns its vault-relative name and wiki-image
+Markdown after the asset write completes. Asset reads pass that name as the
+`name` query parameter and resolve it through the catalog to blob bytes (a
+mirror-only file is read through and registered on first access).
 
 ### Previews
 
@@ -201,7 +203,7 @@ over `Last-Event-ID`. The server replays retained events or sends
 and notes again. Each event also has a typed update. Resync status is derived
 from the update variant, so a normal event cannot serialize with
 `resyncRequired: true`.
-`vaultChanged` carries metadata only for notes added or changed by watcher
+`vaultChanged` carries metadata only for notes added or changed by import
 reconciliation; removed notes arrive as `noteDeleted`. Clients merge the
 changed metadata and remove only the IDs named by `noteDeleted`. If an event
 cannot fit the bounded stream payload, the server sends `resyncRequired`.

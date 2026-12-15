@@ -762,9 +762,11 @@ mod tests {
         let blob_root = blob_root_of(&vault1);
         let asset_hash = crate::blobs::put(&blob_root, b"webp-bytes").unwrap();
         let mut catalog = catalog_of(&vault1).unwrap();
-        let mut settings = Settings::default();
-        settings.excluded_folders = vec!["Archive".to_string()];
-        settings.autosave_delay_ms = 5000;
+        let settings = Settings {
+            excluded_folders: vec!["Archive".to_string()],
+            autosave_delay_ms: 5000,
+            ..Default::default()
+        };
         catalog
             .save_settings(&ValidatedSettings::try_from(settings).unwrap())
             .unwrap();

@@ -1,8 +1,8 @@
 # Migration
 
-Tansu scans Markdown files in each configured vault and assigns durable
-`noteId`s in app-managed state. Back up both the vault and app data before the
-first run.
+Tansu imports Markdown files in each configured vault into the tenant
+catalog and assigns durable `noteId`s there. Back up both the vault and app
+data before the first run.
 
 ## First run
 
@@ -10,7 +10,7 @@ first run.
 2. Start Tansu and add the vault in the first-run setup page.
 3. Check that the vault is not nested inside another configured vault.
 4. Confirm Markdown files are UTF-8 and no paths differ only by letter case.
-5. Keep existing `z-images/` assets in place.
+5. Keep existing `z-images/` assets in place; import copies their bytes into the tenant blob store.
 6. Let startup reconciliation finish before editing.
 
 For each valid UTF-8 file with a `.md`, `.Md`, or `.MD` extension, Tansu creates a generated `noteId`, metadata
@@ -20,12 +20,16 @@ filename stem. The parser reads tags from tags-only frontmatter and leaves
 other frontmatter in document content.
 
 Tansu does not write hidden IDs into Markdown files. It stores the catalog and
-revision snapshots under `tansu/vaults/<vaultId>/` in the configured data
-directory. The search index is derived state. See
+revision snapshots under `tenants/<tenantId>/vaults/<vaultId>/` in the
+configured data directory. The search index is derived state. See
 [Configuration](configuration.md) for the data path.
 
 On startup, Tansu assigns a stable ID to each canonical vault root and keeps
-that vault's state in the ID-based directory. Renaming a vault or changing its
+that vault's state in the tenant's ID-based directory. Phase 1 is a hard
+cutover: catalogs, snapshots, search indexes, and passkeys from the previous
+layout (`vaults/` and `identity/auth` under the data root) are not read.
+Re-import each vault's Markdown files into the new catalog and re-enroll
+passkeys. Renaming a vault or changing its
 position in the list keeps its state. Tansu does not import `.tansu/` vault
 state, `config.toml`, or revision formats from other note applications. Existing
 installations must add their vaults in the setup page or with
@@ -39,8 +43,8 @@ state changed by a newer build without a verified backup.
 
 ## Unresolved files
 
-Reconciliation records invalid UTF-8, case-colliding paths, corrupt or missing
-snapshots, and catalog/file mismatches as unresolved. Unresolved files do not
+Import reconciliation records invalid UTF-8, case-colliding paths, corrupt or
+missing snapshots, and catalog/file mismatches as unresolved. Unresolved files do not
 appear in the normal note list, and the app has no UI to inspect or repair
 them. It does not overwrite visible Markdown from a corrupt or missing
 snapshot. Exact-hash moves preserve identity only when the match is

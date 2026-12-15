@@ -55,6 +55,28 @@ which holds now.
 
 Build one storage engine that serves many tenants and many kinds of item.
 
+### Status
+
+Landed 2026-12-14 as a hard cutover; pre-Phase-1 state is not read:
+
+- One tenant directory (`tenants/<tenantId>/`) holds per-vault catalogs,
+  snapshots, and search indexes under `vaults/<vaultId>/`, shared
+  content-addressed `blobs/`, and `auth/`. Self-hosting runs the one tenant;
+  per-vault catalog files live inside the directory, and a single tenant
+  catalog file arrives with the Phase 3 registry.
+- The notes table carries item kind, provenance (source, external ID, capture
+  time, original URL), and a distilled-form reference. Kinds beyond `note`
+  are schema and identity only in this phase, with no connectors.
+- Image bytes live in tenant blobs keyed by BLAKE3 hash; `z-images/` files
+  are materialized mirrors.
+- There is no watcher. Startup import and per-note boundary checks import
+  external files; note reads serve catalog snapshots.
+- `tansu transfer canonical-export|canonical-import` writes a deterministic
+  manifest plus blobs (items, revisions, conflict drafts, assets, settings);
+  `markdown-export|markdown-import` writes Markdown with a sidecar manifest.
+  Transfer tests prove byte-identical canonical re-export after restore and
+  Markdown round trips preserving identity, tags, wikilinks, and images.
+
 - Give each tenant one directory with its own SQLite catalog, snapshots,
   history, auth state, and search index. The directory is the unit of isolation
   and backup.

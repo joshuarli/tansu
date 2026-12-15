@@ -1,8 +1,11 @@
 # Architecture
 
 Tansu is a Rust server, a static TypeScript frontend, and an in-repo Markdown
-editor. Markdown files remain ordinary files in each vault. The server stores
-catalog and revision state in the XDG data path, keyed by stable vault ID. See
+editor. Each tenant's canonical state lives in one tenant directory under the
+XDG data path (`tenants/<tenantId>/`): per-vault SQLite catalogs, snapshots,
+and search indexes under `vaults/<vaultId>/`, content-addressed blobs under
+`blobs/`, and auth state under `auth/`. Markdown files in a vault root are a
+materialized mirror and an import/export surface, not the canonical copy. See
 [Configuration](configuration.md).
 
 The [product scope](product-backlog.md) limits models to enriching items and
@@ -16,7 +19,7 @@ Suggestion code loads on request so the feature stays out of the initial bundle.
 `noteId` is durable identity; `path` is mutable metadata. Accepted writes,
 conflicts, reconciliation, and derived search state follow the contracts in
 [API](api.md). Markdown files contain no Tansu IDs, and V1 `z-images/` assets
-are vault-local opaque files.
+live in the tenant blob store; the vault `z-images/` file is the materialized mirror.
 
 One server process owns a vault root at a time. Startup locks each opened root
 through reconciliation and runtime shutdown. A vault that fails to open remains
@@ -31,7 +34,7 @@ futures-lite I/O, and has no Tokio dependency. `serve_listener_with_shutdown`
 owns the executor and blocks the calling thread until its `CancellationToken`
 is canceled. The CLI maps process termination signals into the same token.
 
-Each `VaultRuntime` owns its search and watcher worker threads. Workers hold a
+Each `VaultRuntime` owns its search worker thread. The worker holds a
 `Weak` runtime reference, so dropping the last runtime handle or calling
 `App::shutdown` stops and joins them; `serve_listener_with_shutdown` calls
 `App::shutdown` after the server stops. Shutdown aborts queued search jobs, and
@@ -48,9 +51,9 @@ the same recoverable write path.
 
 A mutation commits its catalog row and snapshot before the visible file step.
 If that step fails, the mutation stays `pending_materialization` and the pending
-repair owns the note until it ends the mutation. Startup, watcher
-reconciliation, mutation replay, and every per-note read or write run the repair
-before anything else touches the note. A per-note request whose repair still
+repair owns the note until it ends the mutation. Startup, mutation replay,
+and every per-note read or write run the repair before anything else touches
+the note. A per-note request whose repair still
 fails with an I/O error returns `409 pending_materialization` and leaves the
 note unchanged.
 
@@ -86,10 +89,13 @@ recheck and file replacement are not an atomic compare-and-swap. A process that
 writes the file between those steps, or through an open descriptor, can race
 Tansu. Use one writer per vault when that race matters.
 
-## Reconciliation
+## Import reconciliation
 
-Reconciliation skips notes owned by pending mutations and applies these rules
-to the remaining notes:
+There is no filesystem watcher. Startup import and per-note checks before
+writes import external file changes; edits made while the server runs are
+picked up at the next startup or per-note boundary, not live. Import skips
+notes owned by pending mutations and applies these rules to the remaining
+notes:
 
 - A same-path hash change is an external edit unless the file still matches the
   last visible hash, in which case reconciliation restores the accepted snapshot.

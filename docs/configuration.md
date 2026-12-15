@@ -39,11 +39,14 @@ Settings loaded from an earlier version are not revalidated on load. An
 out-of-range stored value is served unchanged; saving the settings form brings
 it into range.
 
-Vault catalogs and other durable state live under `tansu/` in
-`XDG_DATA_HOME`, or `~/.local/share/tansu/` when unset. This directory contains
-stable server and vault identities, catalogs, revision snapshots, conflict
-drafts, and derived search indexes. Keep app data and vaults in backups from the
-same point in time. See [Deployment](deployment.md).
+Durable state lives under `tansu/` in `XDG_DATA_HOME`, or
+`~/.local/share/tansu/` when unset. Each tenant occupies one directory,
+`tenants/<tenantId>/`, containing `vaults/<vaultId>/` catalogs, revision
+snapshots, conflict drafts, and derived search indexes, a shared `blobs/`
+content-addressed asset store, `auth/` passkey state, and the vault identity
+mapping. The server instance identity stays at `identity/` beside it. Vault
+Markdown files are materialized mirrors of the catalog. Back up the tenant
+directory and the settings database together; see [Deployment](deployment.md).
 
 ## Authenticated mode
 
@@ -61,7 +64,7 @@ The origin must use HTTPS. The RP ID must match the origin host or be a
 registrable domain suffix. Public suffixes and IP addresses are rejected. The
 validator uses an embedded Public Suffix List and makes no network lookup.
 `localhost` and single-label local names such as `devbox` are accepted when
-they match the origin host. Passkeys live under `tansu/identity/auth` in the
+they match the origin host. Passkeys live under `tenants/<tenantId>/auth` in the
 data home. `externalOrigin` must exactly match the HTTPS URL used by browsers.
 For Tailscale Serve, use the machine's HTTPS tailnet DNS name. See
 [Deployment](deployment.md).

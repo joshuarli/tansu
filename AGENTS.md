@@ -11,9 +11,9 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 - `noteId` is durable identity. `path` is mutable metadata.
 - Every accepted content-changing write has a full recoverable snapshot. Stale saves preserve canonical content and create conflict drafts.
 - Search is derived state. Indexing failures cannot reject accepted writes.
-- Watcher events trigger reconciliation. Search, SSE, and watcher freshness never roll back accepted writes.
+- External file changes import at startup and at per-note write boundaries; there is no watcher. Search and SSE freshness never roll back accepted writes.
 - V1 frontmatter support is tags-only. Markdown files contain no hidden Tansu IDs.
-- `z-images/` assets are vault-local opaque files in V1.
+- Assets are tenant-scoped content-addressed blobs. `z-images/` files in a vault are materialized mirrors.
 - Per-vault mutations stay serialized unless a tested design change says otherwise.
 - Markdown editor behavior stays inside `web/ts/editor/`. Update `docs/editor.md` when editor invariants or extension behavior change.
 - Broad dependencies require documentation updates.

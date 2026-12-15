@@ -241,11 +241,12 @@ together from one quiescent point:
   `$HOME/.local/share/tansu/` when `XDG_DATA_HOME` is unset.
 - The browser profile if you need its IndexedDB workspace and draft records.
 
-Vault files are authored content. The app data directory contains stable server
-and vault identities, catalogs, revision snapshots, conflict drafts, settings,
-and search indexes. Search indexes are derived and can be rebuilt from the
-vault and catalog data. Keep the vaults and app data from the same backup; the
-catalog tracks visible file hashes and revisions. Browser IndexedDB is separate
+The tenant directory is canonical: it holds catalogs, revision snapshots,
+conflict drafts, content-addressed blobs, auth state, and search indexes.
+Vault Markdown and `z-images/` files are materialized mirrors that Tansu can
+rewrite from the catalog. Back up the full `tansu/` data directory and the
+settings database from the same quiescent point; vault mirrors are a
+convenience copy, not a second source of truth. Browser IndexedDB is separate
 from server state, is not encrypted by Tansu, and is not included in a server
 backup. Browser storage can be cleared or evicted, and a journal checkpoint may
 not include the most recent keystrokes.
