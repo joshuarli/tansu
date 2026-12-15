@@ -19,7 +19,7 @@ pub struct Config {
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
     policy: AuthPolicy,
-    state_directory: PathBuf,
+    data_root: PathBuf,
 }
 
 impl AuthConfig {
@@ -27,9 +27,83 @@ impl AuthConfig {
         &self.policy
     }
 
-    pub fn state_directory(&self) -> &Path {
-        &self.state_directory
+    pub fn state_directory(&self) -> Result<PathBuf> {
+        Ok(resolve_tenant_layout(&self.data_root)?.tenant_root.join("auth"))
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct TenantLayout {
+    pub tenant_id: String,
+    pub tenant_root: PathBuf,
+}
+
+pub fn resolve_tenant_layout(data_root: &Path) -> Result<TenantLayout> {
+    let tenants_root = data_root.join("tenants");
+    let tenant_id = single_tenant_id(&tenants_root)?;
+    match tenant_id {
+        Some(tenant_id) => Ok(TenantLayout {
+            tenant_root: tenants_root.join(&tenant_id),
+            tenant_id,
+        }),
+        None => Err(Error::BadRequest(
+            "tenant layout is not initialized".to_string(),
+        )),
+    }
+}
+
+pub fn ensure_tenant_layout(data_root: &Path) -> Result<TenantLayout> {
+    let tenants_root = data_root.join("tenants");
+    ensure_real_directory(&tenants_root)?;
+    let tenant_id = match single_tenant_id(&tenants_root)? {
+        Some(tenant_id) => tenant_id,
+        None => {
+            let tenant_id = generate_opaque_id();
+            let tenant_root = tenants_root.join(&tenant_id);
+            ensure_real_directory(&tenant_root)?;
+            write_atomic(
+                &tenant_root.join("tenant.json"),
+                format!("{{\"format\":\"tansu-tenant\",\"tenantId\":\"{tenant_id}\",\"version\":1}}\n").as_bytes(),
+            )?;
+            tenant_id
+        }
+    };
+    let layout = TenantLayout {
+        tenant_root: tenants_root.join(&tenant_id),
+        tenant_id,
+    };
+    ensure_real_directory(&layout.tenant_root.join("vaults"))?;
+    ensure_real_directory(&layout.tenant_root.join("blobs"))?;
+    ensure_real_directory(&layout.tenant_root.join("auth"))?;
+    Ok(layout)
+}
+
+fn single_tenant_id(tenants_root: &Path) -> Result<Option<String>> {
+    let mut found: Option<String> = None;
+    let entries = match fs::read_dir(tenants_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(Error::Io(error)),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !valid_opaque_id(name) {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(entry.path())?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            continue;
+        }
+        if found.is_some() {
+            return Err(Error::BadRequest(
+                "multiple tenants exist; hosted multi-tenancy is not supported yet".to_string(),
+            ));
+        }
+        found = Some(name.to_string());
+    }
+    Ok(found)
 }
 
 #[derive(Debug, Clone)]
@@ -38,11 +112,14 @@ pub struct VaultConfig {
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ResolvedVault {
     pub name: String,
     pub path: PathBuf,
     pub vault_id: String,
+    pub tenant_id: String,
+    pub tenant_root: PathBuf,
+    pub blob_root: PathBuf,
     pub state_path: PathBuf,
 }
 
@@ -145,9 +222,9 @@ pub fn initialize_state_layout(data_root: &Path, vaults: &[VaultConfig]) -> Resu
     let data_root = data_root.canonicalize()?;
     let identity = data_root.join("identity");
     ensure_real_directory(&identity)?;
-    ensure_real_directory(&data_root.join("vaults"))?;
+    let tenant = ensure_tenant_layout(&data_root)?;
     let server_instance_id = persistent_id(&identity.join("server-instance-id"))?;
-    let mapping_path = identity.join("vault-roots.json");
+    let mapping_path = tenant.tenant_root.join("vault-roots.json");
     let mut mappings = read_root_mappings(&mapping_path)?;
     let mut canonical_roots = Vec::with_capacity(vaults.len());
     for vault in vaults {
@@ -191,12 +268,15 @@ pub fn initialize_state_layout(data_root: &Path, vaults: &[VaultConfig]) -> Resu
         if !valid_opaque_id(&vault_id) || !ids.insert(vault_id.clone()) {
             return Err(Error::BadRequest("vault identity mapping is invalid or colliding".to_string()));
         }
-        let state_path = data_root.join("vaults").join(&vault_id);
+        let state_path = tenant.tenant_root.join("vaults").join(&vault_id);
         ensure_real_directory(&state_path)?;
         resolved.push(ResolvedVault {
             name: vault.name.clone(),
             path: root,
             vault_id,
+            tenant_id: tenant.tenant_id.clone(),
+            blob_root: tenant.tenant_root.join("blobs"),
+            tenant_root: tenant.tenant_root.clone(),
             state_path,
         });
     }
@@ -377,7 +457,7 @@ pub fn config_from_settings(settings: AppSettings) -> Result<Config> {
                 .map_err(|error| Error::BadRequest(error.to_string()))?;
             Ok(AuthConfig {
                 policy,
-                state_directory: data_root.join("identity").join("auth"),
+                data_root: data_root.clone(),
             })
         })
         .transpose()?;
@@ -385,19 +465,12 @@ pub fn config_from_settings(settings: AppSettings) -> Result<Config> {
 }
 
 pub fn prepare_auth_state_directory(auth: &AuthConfig) -> Result<()> {
-    let identity = auth
-        .state_directory
-        .parent()
-        .ok_or_else(|| Error::BadRequest("auth state directory needs an identity parent".to_string()))?;
-    let data_root = identity
-        .parent()
-        .ok_or_else(|| Error::BadRequest("auth identity needs a data root".to_string()))?;
-    fs::create_dir_all(data_root)?;
-    let metadata = fs::symlink_metadata(data_root)?;
+    fs::create_dir_all(&auth.data_root)?;
+    let metadata = fs::symlink_metadata(&auth.data_root)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(Error::BadRequest("application data root must be a real directory".to_string()));
     }
-    ensure_real_directory(identity)?;
+    ensure_tenant_layout(&auth.data_root)?;
     Ok(())
 }
 
@@ -496,7 +569,6 @@ mod tests {
             auth.policy().rp(),
             Some(("example.com", "https://notes.example.com", "Tansu"))
         );
-        assert!(auth.state_directory().ends_with("tansu/identity/auth"));
     }
 
     #[test]
@@ -605,8 +677,15 @@ mod tests {
         assert_eq!(original[0].state_path, renamed_state[0].state_path);
         assert_eq!(
             original[0].state_path,
-            data.canonicalize().unwrap().join("vaults").join(&original[0].vault_id)
+            data
+                .canonicalize()
+                .unwrap()
+                .join("tenants")
+                .join(&original[0].tenant_id)
+                .join("vaults")
+                .join(&original[0].vault_id)
         );
+        assert_eq!(original[0].blob_root, original[0].tenant_root.join("blobs"));
         assert!(original[0].state_path.is_dir());
     }
 

@@ -72,7 +72,7 @@ fn run_server(config: Config, store: ConfigStore, port: u16) -> tansu::Result<()
         .map(|auth_config| {
             prepare_auth_state_directory(&auth_config)?;
             AuthStore::open(
-                auth_config.state_directory(),
+                &auth_config.state_directory()?,
                 auth_config.policy().clone(),
                 SESSION_TTL_SECS,
                 OWNER_VERIFICATION_TTL_SECS,
@@ -275,11 +275,11 @@ fn run_auth_command(config: &Config, command: AuthCommand) -> tansu::Result<Auth
     match command {
         AuthCommand::Enroll => create_initial_enrollment(auth_config),
         AuthCommand::Backup(path) => {
-            AuthStore::backup_to(auth_config.state_directory(), &path).map_err(auth_error)?;
+            AuthStore::backup_to(&auth_config.state_directory()?, &path).map_err(auth_error)?;
             Ok(AuthCommandOutput::Message(format!("Auth database backed up to {}", path.display())))
         }
         AuthCommand::Restore(path) => {
-            AuthStore::restore_from_backup(auth_config.state_directory(), &path).map_err(auth_error)?;
+            AuthStore::restore_from_backup(&auth_config.state_directory()?, &path).map_err(auth_error)?;
             Ok(AuthCommandOutput::Message(format!("Auth database restored from {}", path.display())))
         }
     }
@@ -287,7 +287,7 @@ fn run_auth_command(config: &Config, command: AuthCommand) -> tansu::Result<Auth
 
 fn create_initial_enrollment(auth_config: &AuthConfig) -> tansu::Result<AuthCommandOutput> {
     let auth = AuthStore::open(
-        auth_config.state_directory(),
+        &auth_config.state_directory()?,
         auth_config.policy().clone(),
         SESSION_TTL_SECS,
         OWNER_VERIFICATION_TTL_SECS,

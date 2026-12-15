@@ -133,11 +133,27 @@ impl Catalog {
               visible_hash TEXT NOT NULL,
               updated_at_ms INTEGER NOT NULL,
               tombstoned INTEGER NOT NULL DEFAULT 0,
-              unresolved_reason TEXT
+              unresolved_reason TEXT,
+              item_kind TEXT NOT NULL DEFAULT 'note',
+              provenance_source TEXT,
+              provenance_external_id TEXT,
+              provenance_captured_at_ms INTEGER,
+              provenance_original_url TEXT,
+              distilled_hash TEXT,
+              distilled_media_type TEXT
             );
             CREATE UNIQUE INDEX IF NOT EXISTS notes_live_path_key_unique
               ON notes(path_key)
               WHERE tombstoned = 0 AND unresolved_reason IS NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS notes_provenance_unique
+              ON notes(provenance_source, provenance_external_id)
+              WHERE provenance_source IS NOT NULL AND provenance_external_id IS NOT NULL AND tombstoned = 0;
+            CREATE TABLE IF NOT EXISTS assets (
+              name TEXT PRIMARY KEY,
+              blob_hash TEXT NOT NULL,
+              media_type TEXT NOT NULL,
+              created_at_ms INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS note_events (
               event_id INTEGER PRIMARY KEY AUTOINCREMENT,
               note_id TEXT NOT NULL,

@@ -3332,6 +3332,7 @@ mod tests {
                 path: dir.clone(),
                 vault_id: "test-vault".to_string(),
                 state_path: state_path.clone(),
+                ..Default::default()
 
             },
             LogHub::new(crate::logging::LogMode::Off),
@@ -3744,6 +3745,7 @@ mod tests {
             path: dir.clone(),
             vault_id: "test-vault".to_string(),
             state_path: state_path.clone(),
+            ..Default::default()
 
         };
         let vault = VaultRuntime::open(
@@ -3820,6 +3822,7 @@ mod tests {
             path: dir.clone(),
             vault_id: "test-vault".to_string(),
             state_path: state_path.clone(),
+            ..Default::default()
         };
         let vault = VaultRuntime::open(0, &config, LogHub::new(crate::logging::LogMode::Off)).unwrap();
         drop(vault);
@@ -3860,6 +3863,7 @@ mod tests {
                 path: dir.clone(),
                 vault_id: "test-vault".to_string(),
                 state_path,
+                ..Default::default()
             };
             let vault = VaultRuntime::open(
                 0,
@@ -3976,6 +3980,7 @@ mod tests {
                 path: dir.clone(),
                 vault_id: "test-vault".to_string(),
                 state_path,
+                ..Default::default()
             };
             let vault = VaultRuntime::open(
                 0,
@@ -4096,6 +4101,7 @@ mod tests {
             path: dir.clone(),
             vault_id: "test-vault".to_string(),
             state_path: dir.join("state"),
+            ..Default::default()
         };
         let vault = reopen(&config);
         (config, vault)
@@ -4590,6 +4596,7 @@ mod tests {
             path: vault.root.clone(),
             vault_id: "test-vault".to_string(),
             state_path: vault.state_root.clone(),
+            ..Default::default()
 
         };
         fs::write(vault.root.join("outside.md"), "# Outside\n\nedit\n").unwrap();
@@ -4730,6 +4737,7 @@ mod tests {
             path: dir.clone(),
             vault_id: "test-vault".to_string(),
             state_path: state_path.clone(),
+            ..Default::default()
 
         };
         let bytes = b"webp";
@@ -4855,6 +4863,7 @@ mod tests {
             path: root.to_path_buf(),
             vault_id: "test-vault".to_string(),
             state_path,
+            ..Default::default()
         }
     }
 
@@ -5113,6 +5122,7 @@ mod tests {
                 path: dir.clone(),
                 vault_id: "test-vault".to_string(),
                 state_path,
+                ..Default::default()
             },
             LogHub::new(crate::logging::LogMode::Off),
         )
@@ -5129,6 +5139,7 @@ mod tests {
                 path: dir.clone(),
                 vault_id: "test-vault".to_string(),
                 state_path: dir.join("state"),
+                ..Default::default()
             },
             LogHub::new(crate::logging::LogMode::Off),
         )
@@ -5207,6 +5218,7 @@ mod tests {
                 path: dir.path().to_path_buf(),
                 vault_id: "test-vault".to_string(),
                 state_path: dir.path().join(".state"),
+                ..Default::default()
             },
             LogHub::new(crate::logging::LogMode::Off),
         );
@@ -5413,6 +5425,7 @@ mod tests {
                 path: dir.clone(),
                 vault_id: "test-vault".to_string(),
                 state_path,
+                ..Default::default()
             },
             LogHub::new(crate::logging::LogMode::Off),
         )
