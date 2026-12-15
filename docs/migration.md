@@ -45,6 +45,3 @@ appear in the normal note list, and the app has no UI to inspect or repair
 them. It does not overwrite visible Markdown from a corrupt or missing
 snapshot. Exact-hash moves preserve identity only when the match is
 unambiguous. Moved-and-edited files become a delete plus a new note.
-
-Importing other applications' revision formats remains deferred. See
-[Deferred features](product-backlog.md).

@@ -46,5 +46,3 @@ normal request logging and are not part of the generated API types.
 Browser logging does not patch `console.*`. If log transport fails, the browser
 disables further event sending for that session. E2e failure output is ordered
 by `seq` and retains server stdout/stderr as a fallback.
-
-See the [logging backlog](logging-backlog.md) for proposed improvements.

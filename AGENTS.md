@@ -33,8 +33,8 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 - Browser extension import: [extension import](docs/extension-import.md)
 - Loupe browser extension: [Loupe](docs/loupe.md)
 - Security and deployment: [security](docs/security.md), [deployment](docs/deployment.md)
-- Logging and backlog: [logging](docs/logging.md), [logging backlog](docs/logging-backlog.md)
-- Deferred features: [product backlog](docs/product-backlog.md)
+- Logging: [logging](docs/logging.md)
+- Product scope: [product scope](docs/product-backlog.md)
 
 ## Verification
 

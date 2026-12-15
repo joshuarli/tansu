@@ -6,9 +6,10 @@ recover the right item from whatever fragments you remember.
 
 Production foundations come first, in phases 1 to 6. The recall redesign in
 phase 7 starts only after their exit criteria pass. Bounded follow-ups are in
-[TODO.md](../TODO.md), and deferred features are in the
-[product backlog](product-backlog.md). Add a **Status** section here when a
-phase starts.
+[TODO.md](../TODO.md). Add a **Status** section here when a phase starts.
+
+Native mobile clients and packaged desktop apps are out of scope. Tansu is a
+web app.
 
 ## Decisions before phase 1
 
@@ -88,6 +89,7 @@ Serve many users safely.
   tenant subdomains and survives a tenant rename.
 - Add signup, multiple passkeys per account, and recovery codes, because a lost
   passkey otherwise locks the account.
+- Encrypt each tenant's data at rest.
 - Read client addresses from a configured trusted proxy, so rate limits
   separate clients again. The server reads no forwarding headers today.
 - Enforce quotas for storage, item count, and ingest rate. Support account
@@ -101,6 +103,7 @@ Run it as a service.
 
 - Back up each tenant with point-in-time restore, and run a restore drill on a
   schedule.
+- Prune and compact history so tenants stay within storage quotas.
 - Add a schema migration framework. A rollback today keeps the newer data
   schema, as [Deployment](deployment.md) notes.
 - Report service-level objectives for availability, write durability, and
@@ -108,6 +111,9 @@ Run it as a service.
 - Extend the 100 ms search-to-painted gate in [Performance](performance.md) to
   WebKit and to a tenant ten times the size of the owner's vault.
 - Write a multi-tenant threat model and review it.
+- Carry one trace ID from each user action through client and server log
+  events. Log completion durations for note opens, saves, and ingest jobs,
+  normalized error fields, and dropped-event counts.
 - Record the search journal: query, candidates shown, item opened, and time to
   open, per tenant and opt-in. Phase 7 depends on months of these records, so
   collection starts here.
@@ -131,7 +137,8 @@ Collect from every source with little effort.
   server-side credentials, and an expired credential must show up as an error for
   the user to see.
 - Replace Loupe's same-tab `postMessage` import with an authenticated ingest
-  client in `extension-suite`, capturing pages, selections, and images.
+  client in `extension-suite`, capturing pages, selections, and images. Ingested items store their remote
+  images as tenant assets.
 - On iPhone, start with an iOS Shortcut that posts to the ingest API. iOS
   Safari has no Web Share Target, and a Safari extension must ship inside an iOS
   app.
