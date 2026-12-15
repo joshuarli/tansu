@@ -135,7 +135,6 @@ impl App {
         }
         for vault in app.vaults.iter().filter_map(VaultEntry::runtime) {
             vault.start_search_worker()?;
-            vault.start_watcher()?;
         }
         Ok(app)
     }

@@ -114,12 +114,6 @@ impl From<tansu_note_core::SourceNotLf> for Error {
     }
 }
 
-impl From<notify::Error> for Error {
-    fn from(value: notify::Error) -> Self {
-        Self::Internal(value.to_string())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,7 +129,6 @@ mod tests {
             Error::Sql(rusqlite::Error::InvalidQuery),
             Error::NotFound("missing".to_string()),
             Error::Internal("internal".to_string()),
-            notify::Error::generic("watcher").into(),
         ];
 
         let messages = errors.into_iter().map(|error| error.to_string()).collect::<Vec<_>>();
@@ -147,6 +140,5 @@ mod tests {
         assert!(!messages[5].is_empty());
         assert_eq!(messages[5], "missing");
         assert_eq!(messages[6], "internal");
-        assert!(messages[7].contains("watcher"));
     }
 }

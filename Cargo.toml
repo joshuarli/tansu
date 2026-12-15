@@ -48,12 +48,6 @@ deser-json = "0.10.2"
 deser-value = "0.10.2"
 rustc-hash = "2"
 
-[target.'cfg(target_os = "macos")'.dependencies]
-notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
-
-[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
-notify = { version = "8.2", default-features = false }
-
 [profile.dev]
 debug = "line-tables-only"
 split-debuginfo = "unpacked"

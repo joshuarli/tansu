@@ -1,6 +1,5 @@
 use std::fs::{self, File};
 use std::collections::{HashMap, VecDeque};
-use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -8,7 +7,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use std::thread;
 
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::ErrorCode;
 use deser::de::DeserializeOwned;
 
@@ -86,18 +84,11 @@ pub struct VaultRuntime {
 
 struct VaultWorkers {
     search: SearchWorkerSlot,
-    watcher: WatcherWorkerSlot,
 }
 
 enum SearchWorkerSlot {
     Idle(Receiver<SearchCommand>),
     Running(SearchWorker),
-    Stopped,
-}
-
-enum WatcherWorkerSlot {
-    Idle,
-    Running(WatcherWorker),
     Stopped,
 }
 
@@ -135,13 +126,6 @@ impl StopSignal {
 
 struct SearchWorker {
     stop: Arc<StopSignal>,
-    handle: thread::JoinHandle<()>,
-}
-
-struct WatcherWorker {
-    stop: Arc<StopSignal>,
-    watcher: RecommendedWatcher,
-    wake: WatcherTrigger,
     handle: thread::JoinHandle<()>,
 }
 
@@ -927,68 +911,6 @@ fn run_search_worker(
     }
 }
 
-#[derive(Clone)]
-struct WatcherTrigger(SyncSender<()>);
-
-impl WatcherTrigger {
-    fn notify(&self) {
-        match self.0.try_send(()) {
-            Ok(()) | Err(TrySendError::Full(())) | Err(TrySendError::Disconnected(())) => {}
-        }
-    }
-}
-
-fn watcher_trigger() -> (WatcherTrigger, Receiver<()>) {
-    let (tx, rx) = mpsc::sync_channel(1);
-    (WatcherTrigger(tx), rx)
-}
-
-/// Whether a filesystem event can change the vault's notes. Reads are reported as access
-/// events by notify's inotify backend, and a reconcile reads every note, so counting them
-/// would make each reconcile schedule the next.
-fn triggers_reconcile(event: &notify::Event, state_root: &Path) -> bool {
-    if matches!(event.kind, notify::EventKind::Access(access)
-        if access != notify::event::AccessKind::Close(notify::event::AccessMode::Write))
-    {
-        return false;
-    }
-    !event.paths.iter().any(|path| {
-        path.starts_with(state_root) || path.components().any(|part| part.as_os_str() == ".tansu")
-    })
-}
-
-fn run_watcher_worker(runtime: Weak<VaultRuntime>, events: Receiver<()>, stop: Arc<StopSignal>) {
-    drain_watcher_triggers(&events, &stop, || match runtime.upgrade() {
-        Some(runtime) => {
-            if let Err(error) = runtime.reconcile_from_watcher() {
-                runtime.log_watcher_reconcile_error(&error);
-            }
-            ControlFlow::Continue(())
-        }
-        None => ControlFlow::Break(()),
-    });
-}
-
-fn drain_watcher_triggers(
-    events: &Receiver<()>,
-    stop: &StopSignal,
-    mut reconcile: impl FnMut() -> ControlFlow<()>,
-) {
-    while events.recv().is_ok() {
-        while events.recv_timeout(Duration::from_millis(150)).is_ok() {
-            if stop.is_stopped() {
-                return;
-            }
-        }
-        if stop.is_stopped() {
-            return;
-        }
-        if reconcile().is_break() {
-            return;
-        }
-    }
-}
-
 fn record_skipped_entries(catalog: &mut Catalog, report: &ReconcileReport) -> Result<()> {
     catalog.set_skipped_entries(
         &report
@@ -1040,10 +962,6 @@ impl VaultRuntime {
         let report = reconcile_vault(&config.path, &config.state_path, &mut catalog, &excluded)?;
         record_skipped_entries(&mut catalog, &report)?;
         log_skipped_entries(&logs, index, &report);
-        if catalog.watcher_reconcile_pending()? {
-            let payload_json = deser_json::to_string(&V2ServerEventUpdate::ResyncRequired)?;
-            catalog.append_watcher_resync_event(&payload_json, EVENT_REPLAY_LIMIT)?;
-        }
         let notes = catalog.live_notes()?;
         let mut search = SearchIndex::open(&config.state_path);
         if search.rebuild(&config.path, &notes).is_err() {
@@ -1095,7 +1013,6 @@ impl VaultRuntime {
             next_subscriber_id: AtomicU64::new(1),
             workers: Mutex::new(VaultWorkers {
                 search: SearchWorkerSlot::Idle(search_rx),
-                watcher: WatcherWorkerSlot::Idle,
             }),
             search_tx,
             search_needs_reconciliation: AtomicBool::new(search_needs_reconciliation),
@@ -1141,61 +1058,12 @@ impl VaultRuntime {
         Ok(())
     }
 
-    pub fn start_watcher(self: &Arc<Self>) -> Result<()> {
-        let mut workers = self.lock_workers();
-        if !matches!(workers.watcher, WatcherWorkerSlot::Idle) {
-            return Err(Error::Internal(
-                "watcher is already started or stopped".to_string(),
-            ));
-        }
-        let root = self.root.clone();
-        let state_root = self.state_root.clone();
-        let (trigger, rx) = watcher_trigger();
-        let wake = trigger.clone();
-        let mut watcher =
-            notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-                if let Ok(event) = result {
-                    if triggers_reconcile(&event, &state_root) {
-                        trigger.notify();
-                    }
-                }
-            })?;
-        watcher.watch(&root, RecursiveMode::Recursive)?;
-        let stop = StopSignal::new();
-        let runtime = Arc::downgrade(self);
-        let worker_stop = Arc::clone(&stop);
-        let handle = thread::Builder::new()
-            .name(format!("tansu-watcher-{}", self.vault_id))
-            .spawn(move || run_watcher_worker(runtime, rx, worker_stop))?;
-        workers.watcher = WatcherWorkerSlot::Running(WatcherWorker {
-            stop,
-            watcher,
-            wake,
-            handle,
-        });
-        Ok(())
-    }
-
+    
     pub fn shutdown(&self) {
-        let (search, watcher) = {
+        let search = {
             let mut workers = self.lock_workers();
-            (
-                std::mem::replace(&mut workers.search, SearchWorkerSlot::Stopped),
-                std::mem::replace(&mut workers.watcher, WatcherWorkerSlot::Stopped),
-            )
+            std::mem::replace(&mut workers.search, SearchWorkerSlot::Stopped)
         };
-        if let WatcherWorkerSlot::Running(worker) = watcher {
-            let WatcherWorker {
-                stop,
-                watcher,
-                wake,
-                handle,
-            } = worker;
-            stop.stop();
-            drop(watcher);
-            wake.notify();
-            join_worker(self, "watcher", handle);
-        }
         if let SearchWorkerSlot::Running(worker) = search {
             worker.stop.stop();
             let _ = self.search_tx.try_send(SearchCommand::Stop);
@@ -1203,11 +1071,11 @@ impl VaultRuntime {
         }
     }
 
+
     #[cfg(test)]
     pub(crate) fn workers_stopped(&self) -> bool {
         let workers = self.lock_workers();
         matches!(workers.search, SearchWorkerSlot::Stopped)
-            && matches!(workers.watcher, WatcherWorkerSlot::Stopped)
     }
 
     fn lock_workers(&self) -> MutexGuard<'_, VaultWorkers> {
@@ -1235,27 +1103,7 @@ impl VaultRuntime {
         }
     }
 
-    fn log_watcher_reconcile_error(&self, error: &Error) {
-        if self.logs.enabled() {
-            self.logs.server_event(
-                LogLevel::Error,
-                "system.event",
-                None,
-                fields([
-                    (
-                        "system",
-                        deser_value::value!({
-                            "component": "watcher",
-                            "action": "reconcile_error",
-                        }),
-                    ),
-                    ("vault", deser_value::value!(self.index)),
-                    ("error", deser_value::value!(error.to_string())),
-                ]),
-            );
-        }
-    }
-
+    
     pub fn vault_meta(&self) -> V2VaultMeta {
         V2VaultMeta {
             vault_id: self.vault_id.clone(),
@@ -1560,7 +1408,7 @@ impl VaultRuntime {
         v2_note_row(&catalog, note_id)?;
         self.v2_reconcile_note_before_write(&mut catalog, note_id)?;
         let row = v2_live_note_row(&catalog, note_id)?;
-        let content = read_visible_or_snapshot(&self.root, &row.meta)
+        let content = read_canonical_source(&self.state_root, &row.meta)
             .map_err(|error| v2_note_error(note_id, error))?;
         Ok(v2_document(&row.meta, &row.visible_hash, content)?)
     }
@@ -1582,7 +1430,7 @@ impl VaultRuntime {
     pub fn v2_note_preview(&self, note_id: &str) -> V2Result<V2NotePreview> {
         let notes = self.live_notes_containing(note_id)?;
         let meta = notes.iter().find(|note| note.note_id == note_id).expect("checked");
-        let content = read_visible_or_snapshot(&self.root, meta)
+        let content = read_canonical_source(&self.state_root, meta)
             .map_err(|error| v2_note_error(note_id, error))?;
         Ok(V2NotePreview {
             note_id: note_id.to_string(),
@@ -2291,7 +2139,7 @@ impl VaultRuntime {
             source_hash: draft_source_hash.clone(),
             created_at_ms,
         };
-        let current_content = read_visible_or_snapshot(&self.root, current_meta)?;
+        let current_content = read_canonical_source(&self.state_root, current_meta)?;
         let response = V2MutationResponse {
             mutation_id: mutation_id.to_string(),
             outcome: V2MutationOutcome::Conflict {
@@ -2330,8 +2178,7 @@ impl VaultRuntime {
         let too_new = after.is_some_and(|after| after > current);
         let replay_too_large = current.saturating_sub(after.unwrap_or(0))
             > EVENT_SUBSCRIBER_CAPACITY as u64;
-        let resync_required = catalog.watcher_reconcile_pending()?
-            || too_old
+        let resync_required = too_old
             || too_new
             || replay_too_large;
         let replay = if resync_required {
@@ -2392,15 +2239,7 @@ impl VaultRuntime {
         self.broadcast_v2_event(version, update)
     }
 
-    fn record_watcher_resync_event(&self) -> Result<V2EventEnvelope> {
-        let update = V2ServerEventUpdate::ResyncRequired;
-        let payload_json = deser_json::to_string(&update)?;
-        let version = self
-            .lock_catalog()
-            .append_watcher_resync_event(&payload_json, EVENT_REPLAY_LIMIT)?;
-        self.broadcast_v2_event(version, update)
-    }
-
+    
     fn broadcast_v2_event(
         &self,
         version: u64,
@@ -2766,7 +2605,8 @@ impl VaultRuntime {
         }
     }
 
-    fn reconcile_from_watcher(&self) -> Result<()> {
+    #[cfg(test)]
+    fn reconcile_now(&self) -> Result<()> {
         let _op = self.lock_op();
         self.reconcile_with_op_lock_held()
     }
@@ -2776,8 +2616,6 @@ impl VaultRuntime {
         for mutation in catalog.pending_mutations()? {
             self.settle_pending_mutation(&mut catalog, &mutation)?;
         }
-        let pending_resync = catalog.watcher_reconcile_pending()?;
-        catalog.mark_watcher_reconcile_pending()?;
         let before = catalog
             .all_rows()?
             .into_iter()
@@ -2820,10 +2658,8 @@ impl VaultRuntime {
         drop(catalog);
         self.enqueue_search(SearchJob::Rebuild);
         #[cfg(test)]
-        crate::failure_point::check(crate::failure_point::FailurePoint::WatcherReconciled)?;
-        if pending_resync {
-            self.record_watcher_resync_event()?;
-        } else if changed {
+        crate::failure_point::check(crate::failure_point::FailurePoint::Reconciled)?;
+        if changed {
             for note_id in &deleted {
                 self.record_v2_event(V2ServerEventUpdate::NoteDeleted {
                     note_id: note_id.clone(),
@@ -2833,10 +2669,6 @@ impl VaultRuntime {
                 self.record_v2_event(V2ServerEventUpdate::VaultChanged { notes: vec![note] })?;
             }
         }
-        if !pending_resync {
-            self.lock_catalog()
-                .clear_watcher_reconcile_pending()?;
-        }
         if self.logs.enabled() {
             self.logs.server_event(
                 LogLevel::Info,
@@ -2845,7 +2677,7 @@ impl VaultRuntime {
                 fields([
                     (
                         "system",
-                        deser_value::value!({ "component": "watcher", "action": "reconcile" }),
+                        deser_value::value!({ "component": "vault", "action": "import_reconcile" }),
                     ),
                     ("vault", deser_value::value!(self.index)),
                     ("notes", deser_value::value!(notes.len())),
@@ -2889,23 +2721,8 @@ impl VaultRuntime {
     }
 }
 
-fn read_visible_or_snapshot(
-    root: &std::path::Path,
-    meta: &NoteMeta,
-) -> Result<String> {
-    match read_visible_bytes(root, &meta.path) {
-        Ok(bytes) => match tansu_note_core::SourceDocument::from_disk(&bytes) {
-            Ok(document) => Ok(document.source),
-            Err(_) => Err(Error::api(ApiErrorKind::UnresolvedNote {
-                note_id: meta.note_id.clone(),
-                reason: crate::api_types::UnresolvedReason::InvalidUtf8,
-            })),
-        },
-        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            Err(Error::NotFound(meta.note_id.clone()))
-        }
-        Err(error) => Err(error),
-    }
+fn read_canonical_source(state_root: &std::path::Path, meta: &NoteMeta) -> Result<String> {
+    history::read_snapshot(state_root, &meta.note_id, &meta.content_hash)
 }
 
 pub fn asset_media_type(name: &str) -> &'static str {
@@ -3094,7 +2911,7 @@ mod tests {
         fs::create_dir_all(vault.root.join("Archive/deep")).unwrap();
         fs::write(vault.root.join("Archive/old.md"), "# Old\n\nquasar\n").unwrap();
         fs::write(vault.root.join("Archive/deep/older.md"), "# Older\n\nquasar\n").unwrap();
-        vault.reconcile_from_watcher().unwrap();
+        vault.reconcile_now().unwrap();
         let search = || {
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             while vault.lock_catalog().search_status().unwrap().dirty {
@@ -3397,7 +3214,7 @@ mod tests {
     }
 
     #[test]
-    fn save_after_external_write_before_watcher_reconcile_preserves_external_bytes() {
+    fn save_after_external_write_before_import_reconcile_preserves_external_bytes() {
         let vault = test_vault();
         let created = v2_create(&vault, "A.md", "# A\n\nbase\n");
         fs::write(vault.root.join("A.md"), "# A\n\nexternal\n").unwrap();
@@ -3703,7 +3520,7 @@ mod tests {
             drop(vault);
 
             let reopened = reopen(&config);
-            reopened.reconcile_from_watcher().unwrap();
+            reopened.reconcile_now().unwrap();
             let notes = reopened.v2_notes().unwrap();
             assert_eq!(notes.len(), 1, "{created_path}");
             assert_eq!(notes[0].note_id, created.note_id);
@@ -4248,7 +4065,7 @@ mod tests {
         assert!(vault.lock_catalog().pending_mutations().unwrap().is_empty());
         fs::remove_file(config.path.join("Archive/A.md")).unwrap();
 
-        vault.reconcile_from_watcher().unwrap();
+        vault.reconcile_now().unwrap();
 
         assert!(!config.path.join("Archive/A.md").exists());
         assert!(vault.v2_notes().unwrap().iter().all(|note| note.note_id != created.note_id));
@@ -4269,44 +4086,19 @@ mod tests {
         assert_eq!(fs::read(config.path.join("Archive/B.md")).unwrap(), b"# B\nkept\n");
         assert!(vault.v2_notes().unwrap().iter().all(|note| note.note_id != kept.note_id));
         assert!(vault.lock_catalog().pending_mutations().unwrap().is_empty());
-        vault.reconcile_from_watcher().unwrap();
+        vault.reconcile_now().unwrap();
         assert_eq!(fs::read(config.path.join("Archive/B.md")).unwrap(), b"# B\nkept\n");
     }
 
-    #[test]
-    fn watcher_ignores_reads_so_a_reconcile_does_not_schedule_the_next() {
-        use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, ModifyKind};
-        let state_root = Path::new("/srv/state");
-        let note = || PathBuf::from("/srv/vault/Fennel.md");
-        let event = |kind| notify::Event::new(kind).add_path(note());
-        for kind in [
-            notify::EventKind::Access(AccessKind::Open(AccessMode::Any)),
-            notify::EventKind::Access(AccessKind::Close(AccessMode::Read)),
-            notify::EventKind::Access(AccessKind::Read),
-        ] {
-            assert!(!triggers_reconcile(&event(kind), state_root), "{kind:?}");
-        }
-        for kind in [
-            notify::EventKind::Create(CreateKind::File),
-            notify::EventKind::Modify(ModifyKind::Data(DataChange::Any)),
-            notify::EventKind::Access(AccessKind::Close(AccessMode::Write)),
-            notify::EventKind::Remove(notify::event::RemoveKind::File),
-        ] {
-            assert!(triggers_reconcile(&event(kind), state_root), "{kind:?}");
-        }
-        let state_write = notify::Event::new(notify::EventKind::Modify(ModifyKind::Data(DataChange::Any)))
-            .add_path(state_root.join("vault.db-wal"));
-        assert!(!triggers_reconcile(&state_write, state_root));
-    }
 
     #[test]
-    fn watcher_reconcile_restores_a_missing_file_for_a_pending_save() {
+    fn import_reconcile_restores_a_missing_file_for_a_pending_save() {
         let (_, vault) = reopenable_vault(&[("A.md", b"# A\nold\n")]);
         let note_id = vault.v2_notes().unwrap().remove(0).note_id;
         pending_save(&vault, &note_id, "save-pending", "# A\nnew\n");
         fs::remove_file(vault.root.join("A.md")).unwrap();
 
-        vault.reconcile_from_watcher().unwrap();
+        vault.reconcile_now().unwrap();
 
         assert_eq!(mutation_state(&vault, "save-pending").as_deref(), Some("accepted"));
         assert_eq!(fs::read(vault.root.join("A.md")).unwrap(), b"# A\nnew\n");
@@ -4314,14 +4106,14 @@ mod tests {
     }
 
     #[test]
-    fn watcher_reconcile_completes_a_pending_save_and_publishes_it() {
+    fn import_reconcile_completes_a_pending_save_and_publishes_it() {
         let (_, vault) = reopenable_vault(&[("A.md", b"# A\nold\n")]);
         let note_id = vault.v2_notes().unwrap().remove(0).note_id;
         pending_save(&vault, &note_id, "save-pending", "# A\nnew\n");
         let baseline = vault.lock_catalog().latest_vault_event_version().unwrap();
         let subscription = vault.subscribe_v2_events(Some(baseline)).unwrap();
 
-        vault.reconcile_from_watcher().unwrap();
+        vault.reconcile_now().unwrap();
 
         assert_eq!(mutation_state(&vault, "save-pending").as_deref(), Some("accepted"));
         let event = subscription.events.recv_timeout(Duration::from_millis(100)).unwrap();
@@ -4579,18 +4371,18 @@ mod tests {
     }
 
     #[test]
-    fn watcher_reconciliation_publishes_bounded_v2_note_events() {
+    fn import_reconciliation_publishes_bounded_v2_note_events() {
         let vault = test_vault();
         let subscription = vault.subscribe_v2_events(None).unwrap();
 
-        vault.reconcile_from_watcher().unwrap();
+        vault.reconcile_now().unwrap();
         assert!(matches!(
             subscription.events.recv_timeout(Duration::from_millis(10)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ));
 
         fs::write(vault.root.join("outside.md"), "# Outside\n\nedit\n").unwrap();
-        vault.reconcile_from_watcher().unwrap();
+        vault.reconcile_now().unwrap();
         let added = subscription
             .events
             .recv_timeout(Duration::from_millis(100))
@@ -4604,7 +4396,7 @@ mod tests {
         let disk_hash = added_note["diskHash"].as_str().unwrap();
 
         fs::write(vault.root.join("outside.md"), b"# Outside\r\n\r\nedit\r\n").unwrap();
-        vault.reconcile_from_watcher().unwrap();
+        vault.reconcile_now().unwrap();
         let line_endings = subscription
             .events
             .recv_timeout(Duration::from_millis(100))
@@ -4617,7 +4409,7 @@ mod tests {
         assert_ne!(changed_note["diskHash"], disk_hash);
 
         fs::remove_file(vault.root.join("outside.md")).unwrap();
-        vault.reconcile_from_watcher().unwrap();
+        vault.reconcile_now().unwrap();
         let deleted = subscription
             .events
             .recv_timeout(Duration::from_millis(100))
@@ -4626,40 +4418,6 @@ mod tests {
         assert_eq!(deleted.payload["update"]["noteId"], note_id);
     }
 
-    #[test]
-    fn watcher_reconciliation_crash_replays_resync_after_restart() {
-        let vault = test_vault();
-        let baseline = vault.subscribe_v2_events(None).unwrap().current_version;
-        let config = ResolvedVault {
-            name: vault.name.clone(),
-            path: vault.root.clone(),
-            vault_id: "test-vault".to_string(),
-            state_path: vault.state_root.clone(),
-            ..Default::default()
-
-        };
-        fs::write(vault.root.join("outside.md"), "# Outside\n\nedit\n").unwrap();
-        crate::failure_point::inject(
-            crate::failure_point::FailurePoint::WatcherReconciled,
-        );
-        assert!(vault.reconcile_from_watcher().is_err());
-        let interrupted = vault.subscribe_v2_events(Some(baseline)).unwrap();
-        assert!(interrupted.resync_required);
-        assert!(interrupted.replay.is_empty());
-        drop(vault);
-
-        let restarted = VaultRuntime::open(
-            0,
-            &config,
-            LogHub::new(crate::logging::LogMode::Off),
-        )
-        .unwrap();
-        let replay = restarted.subscribe_v2_events(Some(baseline)).unwrap();
-
-        assert!(replay.replay.iter().any(|event| {
-            event.payload["update"]["kind"] == "resyncRequired"
-        }));
-    }
 
     #[test]
     fn edited_source_keeps_bom_and_untouched_mixed_line_endings() {
@@ -4954,60 +4712,16 @@ mod tests {
             VaultRuntime::open(0, &config_for(&root, state.path().join("first")), logs()).unwrap(),
         );
         runtime.start_search_worker().unwrap();
-        runtime.start_watcher().unwrap();
         assert_eq!(Arc::strong_count(&runtime), 1);
         drop(runtime);
 
         VaultRuntime::open(0, &config_for(&root, state.path().join("second")), logs()).unwrap();
     }
 
-    #[test]
-    fn watcher_trigger_burst_leaves_one_pending_notification() {
-        let (trigger, events) = watcher_trigger();
-        for _ in 0..10_000 {
-            trigger.notify();
-        }
 
-        assert!(events.try_recv().is_ok());
-        assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
-    }
 
     #[test]
-    fn watcher_trigger_burst_during_reconcile_causes_exactly_one_follow_up() {
-        let (trigger, events) = watcher_trigger();
-        let stop = StopSignal::new();
-        let (started_tx, started_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel::<()>();
-        let reconciles = Arc::new(AtomicU64::new(0));
-        let worker_reconciles = Arc::clone(&reconciles);
-        let worker_stop = Arc::clone(&stop);
-        let worker = thread::spawn(move || {
-            drain_watcher_triggers(&events, &worker_stop, || {
-                if worker_reconciles.fetch_add(1, Ordering::SeqCst) == 0 {
-                    started_tx.send(()).unwrap();
-                    release_rx.recv().unwrap();
-                } else {
-                    started_tx.send(()).unwrap();
-                }
-                ControlFlow::Continue(())
-            });
-        });
-
-        trigger.notify();
-        started_rx.recv().unwrap();
-        for _ in 0..10_000 {
-            trigger.notify();
-        }
-        release_tx.send(()).unwrap();
-        started_rx.recv().unwrap();
-        drop(trigger);
-        worker.join().unwrap();
-
-        assert_eq!(reconciles.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn shutdown_joins_both_workers_while_other_handles_remain() {
+    fn shutdown_joins_search_worker_while_other_handles_remain() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let state = tempfile::tempdir().unwrap();
@@ -5020,7 +4734,6 @@ mod tests {
             .unwrap(),
         );
         runtime.start_search_worker().unwrap();
-        runtime.start_watcher().unwrap();
         let other_handle = Arc::clone(&runtime);
 
         runtime.shutdown();
@@ -5029,66 +4742,12 @@ mod tests {
             runtime.search_tx.try_send(SearchCommand::Run(SearchJob::Rebuild)),
             Err(TrySendError::Disconnected(_))
         ));
-        assert!(matches!(runtime.start_watcher(), Err(Error::Internal(_))));
         assert!(matches!(runtime.start_search_worker(), Err(Error::Internal(_))));
         runtime.shutdown();
         drop(other_handle);
     }
 
-    #[test]
-    fn a_failed_watcher_start_leaves_no_running_watcher_and_drop_stops_the_search_worker() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let state = tempfile::tempdir().unwrap();
-        let logs = || LogHub::new(crate::logging::LogMode::Off);
-        let runtime = Arc::new(
-            VaultRuntime::open(0, &config_for(&root, state.path().join("first")), logs()).unwrap(),
-        );
-        runtime.start_search_worker().unwrap();
-        fs::remove_dir_all(&root).unwrap();
-        assert!(runtime.start_watcher().is_err());
-        assert!(matches!(
-            runtime.lock_workers().watcher,
-            WatcherWorkerSlot::Idle
-        ));
-        drop(runtime);
 
-        VaultRuntime::open(0, &config_for(&root, state.path().join("second")), logs()).unwrap();
-    }
-
-    #[test]
-    fn watcher_reconciliation_errors_are_logged() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("vault");
-        fs::create_dir(&root).unwrap();
-        let state = tempfile::tempdir().unwrap();
-        let logs = LogHub::new(crate::logging::LogMode::Buffer);
-        let runtime = Arc::new(
-            VaultRuntime::open(
-                0,
-                &config_for(&root, state.path().join("state")),
-                logs.clone(),
-            )
-            .unwrap(),
-        );
-        let events = logs.subscribe().unwrap();
-        runtime.start_watcher().unwrap();
-        let operation = runtime.lock_op();
-        fs::remove_dir(&root).unwrap();
-        fs::write(&root, b"not a directory").unwrap();
-        if let WatcherWorkerSlot::Running(worker) = &runtime.lock_workers().watcher {
-            worker.wake.notify();
-        } else {
-            panic!("watcher did not start");
-        }
-        drop(operation);
-
-        let event = events.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(event.level, LogLevel::Error);
-        assert_eq!(event.fields.get("system").unwrap()["component"], "watcher");
-        assert_eq!(event.fields.get("system").unwrap()["action"], "reconcile_error");
-        assert!(event.fields.get("error").unwrap().as_str().is_some_and(|error| !error.is_empty()));
-    }
 
     #[test]
     fn second_open_through_a_symlinked_root_is_rejected() {

@@ -1462,7 +1462,7 @@ mod tests {
     }
 
     #[test]
-    fn watcher_delay_preflight_adopts_external_content_before_save() {
+    fn import_delay_preflight_adopts_external_content_before_save() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("A.md"), "base\r\n").unwrap();
         let state = dir.path().join("state");
