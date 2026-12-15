@@ -1,6 +1,6 @@
-import { syntaxTree } from "@codemirror/language";
 import type { ChangeSpec, EditorState } from "@codemirror/state";
 import { frontmatterRange } from "./frontmatter.js";
+import { fullSyntaxTree } from "./syntax-tree-cache.js";
 
 export type SourceBlock = {
   from: number;
@@ -36,7 +36,7 @@ export function topLevelBlocks(state: EditorState): SourceBlock[] {
   const frontmatter = frontmatterRange(state);
   const start = frontmatter?.to ?? 0;
   const blocks: SourceBlock[] = [];
-  const cursor = syntaxTree(state).topNode.cursor();
+  const cursor = fullSyntaxTree(state).topNode.cursor();
   if (!cursor.firstChild()) return blocks;
   do {
     if (cursor.from < start || cursor.from >= cursor.to) continue;

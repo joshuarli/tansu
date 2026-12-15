@@ -12,12 +12,3 @@ Next: 141
 - **Fix with:** root-cause
 - **Effort:** S
 
-### TNS-140 · P4 · An editor block-ops test fails intermittently under full-suite load
-
-- **Area:** testing · editor
-- **Where:** web/ts/editor/tests/block-ops.test.ts
-- **Problem:** unproven: top-level block discovery > lists movable blocks and list items after the frontmatter failed 3 of 4 full parallel vitest runs on 2026-12-12 and passes in isolation on both base and patched trees.
-- **Recommendation:** Capture the failing seed and worker order, loop the suite to reproduce, then fix its isolation or timing dependency.
-- **Fix with:** root-cause
-- **Effort:** S
-
