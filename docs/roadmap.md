@@ -4,9 +4,9 @@ Tansu is moving from a self-hosted, single-owner Markdown app to a hosted
 personal knowledge base. Its promise: collect freely from many sources, then
 recover the right item from whatever fragments you remember.
 
-Production foundations come first, in phases 1 to 6. The recall redesign in
-phase 7 starts only after their exit criteria pass. Bounded follow-ups are in
-[TODO.md](../TODO.md). Add a **Status** section here when a phase starts.
+The core notes technology comes first, in phases 1 to 5. Ingestion in phase 6
+and the recall redesign in phase 7 start only after those exit criteria pass.
+Bounded follow-ups are in [TODO.md](../TODO.md). Add a **Status** section here when a phase starts.
 
 Native mobile clients and packaged desktop apps are out of scope. Tansu is a
 web app.
@@ -33,10 +33,10 @@ makes it. Each has a recommendation.
 3. **Tenancy unit.** Recommendation: one user per tenant at launch, addressed by
    subdomain. Shared tenants and sharing come later.
 4. **AI scope.** The [product backlog](product-backlog.md) rejects in-app AI
-   and automatic recommendations. Phases 6 and 7 need models. Recommendation:
+   and automatic recommendations. Phases 5 and 7 need models. Recommendation:
    replace that rule with this one: models enrich saved items and interpret
    queries, every clue and result shows its source material, and no generated text
-   stands alone as an answer. Decide before phase 6.
+   stands alone as an answer. Decide before phase 5.
 
 ## Phase 1: Hosted storage and item model
 
@@ -120,7 +120,31 @@ Run it as a service.
 
 Exit: a restore drill succeeds from backup, and the objectives are reported.
 
-## Phase 5: Ingestion platform
+## Phase 5: Enrichment and search foundations
+
+Prepare the data the recall design needs. This phase requires decision 4.
+
+- Run enrichment on a queue as derived state: entities, distinctive phrases,
+  image captions and OCR text, embeddings, tag suggestions the user confirms, and
+  an authored-or-clipped label from edit history, paste origin, and source. A
+  failed enrichment never rejects a write.
+- Add vector recall beside the lexical engine. Rank with authored weight,
+  recency as gradual decay, and demotion of hub notes that link everything.
+- Build the evaluation harness. Replay real hunts from the search journal, and
+  generate simulated hunts by having a model blur a random item into a vague,
+  partly wrong memory. Real hunts are the primary measure, because simulated
+  memories do not fail the way human ones do.
+- Add voice input through a transcription service. Hex is a candidate, but its
+  SDK needs a native helper, so it cannot run in Safari directly.
+
+Exit: the harness records a baseline for current search, and no write path
+depends on enrichment.
+
+## Phase 6: Ingestion platform
+
+Until this phase starts, local development keeps the current tools: Loupe
+imports pages, and `x-archive-cli` and the other `extensions` CLIs archive
+sources to local folders. No new ingestion work lands before then.
 
 Collect from every source with little effort. The server owns every schedule
 and its state. Whatever holds the source credential does the fetching.
@@ -191,26 +215,6 @@ Exit: X bookmarks arrive while a desktop browser is open, without duplicates,
 and resume after a restart. The Sources screen shows health and the device that
 synced. A ChatGPT archive imports, and page capture works from desktop and
 iPhone.
-
-## Phase 6: Enrichment and search foundations
-
-Prepare the data the recall design needs. This phase requires decision 4.
-
-- Run enrichment on a queue as derived state: entities, distinctive phrases,
-  image captions and OCR text, embeddings, tag suggestions the user confirms, and
-  an authored-or-clipped label from edit history, paste origin, and source. A
-  failed enrichment never rejects a write.
-- Add vector recall beside the lexical engine. Rank with authored weight,
-  recency as gradual decay, and demotion of hub notes that link everything.
-- Build the evaluation harness. Replay real hunts from the search journal, and
-  generate simulated hunts by having a model blur a random item into a vague,
-  partly wrong memory. Real hunts are the primary measure, because simulated
-  memories do not fail the way human ones do.
-- Add voice input through a transcription service. Hex is a candidate, but its
-  SDK needs a native helper, so it cannot run in Safari directly.
-
-Exit: the harness records a baseline for current search, and no write path
-depends on enrichment.
 
 ## Phase 7: Recall redesign for mobile web
 
