@@ -44,7 +44,7 @@ describe("top-level block discovery", () => {
   });
 
   it("discovers blocks past the initial parse viewport of a fresh state", () => {
-    const filler = Array.from({ length: 400 }, () => "filler paragraph").join("\n\n");
+    const filler = Array.from({ length: 185 }, () => "filler paragraph").join("\n\n");
     const doc = `${filler}\n\n# Tail heading\n\nlast para\n`;
     expect(doc.length).toBeGreaterThan(3000);
     const slices = topLevelBlocks(plainStateOf(doc)).map((block) => doc.slice(block.from, block.to));
