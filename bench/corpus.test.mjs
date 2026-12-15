@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { describe, it } from "vitest";
 
@@ -8,8 +8,6 @@ import { renderCorpusNote, renderStressNote } from "./corpus.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const SCRATCH_ROOT = join(REPO_ROOT, ".work", "tmp");
-const CORPUS_ROOT = join(SCRATCH_ROOT, "o1-corpus");
-const SYMLINK_TARGET = join(SCRATCH_ROOT, "o1-corpus-target");
 const GENERATOR = resolve(import.meta.dirname, "corpus.mjs");
 
 describe("fixed-seed benchmark corpus", () => {
@@ -31,25 +29,25 @@ describe("fixed-seed benchmark corpus", () => {
   });
 
   it("replaces an output symlink through the CLI without following it", async () => {
-    await rm(CORPUS_ROOT, { recursive: true, force: true });
-    await rm(SYMLINK_TARGET, { recursive: true, force: true });
-    await mkdir(SYMLINK_TARGET, { recursive: true });
-    await writeFile(join(SYMLINK_TARGET, "keep.txt"), "outside the corpus output");
-    await symlink(SYMLINK_TARGET, CORPUS_ROOT, "dir");
+    const scratch = await mkdtemp(join(SCRATCH_ROOT, "o1-corpus-"));
+    const corpusRoot = join(scratch, "corpus");
+    const symlinkTarget = join(scratch, "target");
     try {
-      execFileSync(process.execPath, [GENERATOR, "generate", "--seed", "1592594996"], {
+      await mkdir(symlinkTarget, { recursive: true });
+      await writeFile(join(symlinkTarget, "keep.txt"), "outside the corpus output");
+      await symlink(symlinkTarget, corpusRoot, "dir");
+      execFileSync(process.execPath, [GENERATOR, "generate", "--seed", "1592594996", "--output", corpusRoot], {
         cwd: REPO_ROOT,
         env: { ...process.env, TMPDIR: SCRATCH_ROOT },
         stdio: "ignore",
       });
-      assert.equal(await readFile(join(SYMLINK_TARGET, "keep.txt"), "utf8"), "outside the corpus output");
+      assert.equal(await readFile(join(symlinkTarget, "keep.txt"), "utf8"), "outside the corpus output");
       assert.equal(
-        await readFile(join(CORPUS_ROOT, "notes-2500", "note-00001.md"), "utf8"),
+        await readFile(join(corpusRoot, "notes-2500", "note-00001.md"), "utf8"),
         renderCorpusNote(1_592_594_996, 0),
       );
     } finally {
-      await rm(CORPUS_ROOT, { recursive: true, force: true });
-      await rm(SYMLINK_TARGET, { recursive: true, force: true });
+      await rm(scratch, { recursive: true, force: true });
     }
   }, 30_000);
 });

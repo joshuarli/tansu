@@ -12,12 +12,3 @@ Next: 143
 - **Fix with:** root-cause
 - **Effort:** S
 
-### TNS-142 · P4 · Bench corpus test shares fixed scratch paths across suite processes
-
-- **Area:** testing · bench
-- **Where:** bench/corpus.test.mjs CORPUS_ROOT and SYMLINK_TARGET
-- **Problem:** proven 2026-12-14: running two full vitest suites concurrently in one checkout made the symlink test fail with ENOTEMPTY on rmdir .work/tmp/o1-corpus/notes-2500 in 12 of 12 concurrent runs, because every process uses the same fixed .work/tmp/o1-corpus and o1-corpus-target paths and removes them recursively.
-- **Recommendation:** Give each test process its own scratch root with fs.mkdtemp under .work/tmp and remove that in cleanup, keeping the symlink assertions unchanged.
-- **Fix with:** root-cause
-- **Effort:** S
-

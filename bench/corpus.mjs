@@ -44,9 +44,8 @@ export function renderStressNote(sizeBytes) {
   return `${prefix}${paragraphs.join("\n\n")}`;
 }
 
-async function generateCorpus(seed = 0x5eed1234) {
-  await resetCorpusOutput();
-  const outputRoot = DEFAULT_OUTPUT;
+async function generateCorpus(seed = 0x5eed1234, outputRoot = DEFAULT_OUTPUT) {
+  await resetCorpusOutput(outputRoot);
 
   const fixturesOutput = join(outputRoot, "fixture-vaults");
   await cp(FIXTURE_ROOT, fixturesOutput, { recursive: true });
@@ -62,12 +61,11 @@ async function generateCorpus(seed = 0x5eed1234) {
     await writeFile(join(stressRoot, `note-${sizeLabel(sizeBytes)}.md`), renderStressNote(sizeBytes));
   }
 
-  await validateCorpus(seed);
+  await validateCorpus(seed, outputRoot);
   return outputRoot;
 }
 
-async function validateCorpus(seed = 0x5eed1234) {
-  const outputRoot = DEFAULT_OUTPUT;
+async function validateCorpus(seed = 0x5eed1234, outputRoot = DEFAULT_OUTPUT) {
 
   for (const vaultName of await readdir(FIXTURE_ROOT)) {
     const sourceVault = join(FIXTURE_ROOT, vaultName);
@@ -119,9 +117,9 @@ async function writeCorpusNotes(corpusRoot, seed, count) {
   }
 }
 
-async function resetCorpusOutput() {
-  await rm(DEFAULT_OUTPUT, { recursive: true, force: true });
-  await mkdir(DEFAULT_OUTPUT, { recursive: true });
+async function resetCorpusOutput(outputRoot) {
+  await rm(outputRoot, { recursive: true, force: true });
+  await mkdir(outputRoot, { recursive: true });
 }
 
 function seededRandom(seed) {
@@ -176,18 +174,23 @@ async function listTree(root, base = root) {
 
 async function main() {
   const [command = "generate", ...args] = process.argv.slice(2);
-  if (args.length !== 0 && (args.length !== 2 || args[0] !== "--seed")) {
-    throw new Error("usage: node bench/corpus.mjs [generate|validate] [--seed INTEGER]");
+  const usage = "usage: node bench/corpus.mjs [generate|validate] [--seed INTEGER] [--output PATH]";
+  if (args.length % 2 !== 0) throw new Error(usage);
+  let seed = 0x5eed1234;
+  let outputRoot = DEFAULT_OUTPUT;
+  for (let index = 0; index < args.length; index += 2) {
+    if (args[index] === "--seed") seed = parseSeed(args[index + 1]);
+    else if (args[index] === "--output") outputRoot = resolve(args[index + 1]);
+    else throw new Error(usage);
   }
-  const seed = parseSeed(args[1] ?? "0x5eed1234");
   if (command === "generate") {
-    await generateCorpus(seed);
-    console.log(`generated and validated corpus at ${DEFAULT_OUTPUT} (seed ${seed})`);
+    await generateCorpus(seed, outputRoot);
+    console.log(`generated and validated corpus at ${outputRoot} (seed ${seed})`);
   } else if (command === "validate") {
-    await validateCorpus(seed);
-    console.log(`validated corpus at ${DEFAULT_OUTPUT}`);
+    await validateCorpus(seed, outputRoot);
+    console.log(`validated corpus at ${outputRoot}`);
   } else {
-    throw new Error("usage: node bench/corpus.mjs [generate|validate] [--seed INTEGER]");
+    throw new Error(usage);
   }
 }
 
