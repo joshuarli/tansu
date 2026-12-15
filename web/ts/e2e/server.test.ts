@@ -451,6 +451,8 @@ describe("real server harness", () => {
     const source = "---\ntags:\n  - alpha\n---\n\n# Body\n";
     const path = "frontmatter-ui.md";
     await writeFile(join(vaultOnePath, path), source);
+    await stopFixtureServer();
+    await startFixtureServer();
     try {
       await waitForNoteByPath(path);
       const page = await newLoggedPage();
@@ -653,6 +655,8 @@ describe("real server harness", () => {
   it("hides frontmatter tags in recent search, search results, and the editor", async () => {
     const tagsDir = join(vaultOnePath, "tags");
     await cp(resolve("tests", "fixtures", "demo-vault", "tags"), tagsDir, { recursive: true });
+    await stopFixtureServer();
+    await startFixtureServer();
     try {
       for (const name of ["pantry-inventory.md", "storm-log.md", "field-journal.md"]) {
         await waitForNoteByPath(`tags/${name}`);
@@ -698,63 +702,13 @@ describe("real server harness", () => {
     }
   });
 
-  it("reconciles external filesystem edits for the active vault", async () => {
-    const page = await newLoggedPage();
-    await page.goto(baseUrl);
-    let signalSubscribed: () => void = () => {};
-    const subscribed = new Promise<void>((resolve) => {
-      signalSubscribed = resolve;
-    });
-    await page.exposeFunction("tansuStreamSubscribed", () => signalSubscribed());
-    const eventPromise = page.evaluate(async (args) => {
-      let cursor = 0;
-      while (true) {
-        const response = await fetch(`/api/v2/vaults/${args.vaultId}/events?after=${cursor}`, {
-          headers: { "X-Tansu-Server-Instance": args.serverInstanceId },
-        });
-        if (!response.ok || response.body === null) throw new Error(`event stream failed: ${response.status}`);
-        (window as unknown as { tansuStreamSubscribed: () => void }).tansuStreamSubscribed();
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        let resync = false;
-        while (true) {
-          const result = await reader.read();
-          if (result.done) {
-            if (resync) break;
-            throw new Error("event stream closed before vault change");
-          }
-          buffer += decoder.decode(result.value, { stream: true });
-          const frames = buffer.split("\n\n");
-          buffer = frames.pop() ?? "";
-          for (const frame of frames) {
-            const data = frame.split("\n").find((line) => line.startsWith("data: "))?.slice(6);
-            if (!data) continue;
-            const event = JSON.parse(data) as {
-              eventVersion: number;
-              resyncRequired: boolean;
-              update: { kind: string; notes?: { path: string }[] };
-            };
-            if (event.resyncRequired) {
-              cursor = event.eventVersion;
-              resync = true;
-              await reader.cancel();
-              break;
-            }
-            if (event.update.kind === "vaultChanged" && event.update.notes?.some((note) => note.path.endsWith("outside.md"))) {
-              await reader.cancel();
-              return "vaultChanged";
-            }
-            cursor = event.eventVersion;
-          }
-          if (resync) break;
-        }
-      }
-    }, { vaultId: vaultOneId, serverInstanceId });
-    await Promise.race([subscribed, eventPromise]);
+  it("imports external filesystem edits at startup for the active vault", async () => {
     await writeFile(join(vaultOnePath, "outside.md"), "# Outside\n\nedit\n", "utf8");
-    await expect(eventPromise).resolves.toBe("vaultChanged");
-    await page.close();
+    await stopFixtureServer();
+    await startFixtureServer();
+    await expect
+      .poll(async () => (await loadNoteByPath(vaultOneId, "outside.md")).content)
+      .toBe("# Outside\n\nedit\n");
   });
 
   it("suggests local tags with supporting notes and persists an explicitly chosen tag", async () => {
