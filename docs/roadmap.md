@@ -6,7 +6,8 @@ recover the right item from whatever fragments you remember.
 
 The core notes technology comes first, in phases 1 to 5. Ingestion in phase 6
 and the recall redesign in phase 7 start only after those exit criteria pass.
-Bounded follow-ups are in [TODO.md](../TODO.md). Add a **Status** section here when a phase starts.
+Bounded follow-ups are in [TODO.md](../TODO.md). Add a **Status** section
+here when a phase starts.
 
 Native mobile clients and packaged desktop apps are out of scope. Tansu is a
 web app.
@@ -52,17 +53,22 @@ Build one storage engine that serves many tenants and many kinds of item.
 - Move assets from vault-local `z-images/` to tenant-scoped, content-addressed
   blobs.
 - Import existing vaults and export a tenant to Markdown.
+- Define a canonical state export for a tenant: items, history, assets, and
+  settings in one deterministic form. Backups and restore drills compare these
+  exports.
 
 Exit: the owner's vault imports with identity, tags, wikilinks, and images
-intact. Export followed by import is lossless. The write, snapshot, and conflict
-contracts in [API](api.md) hold, with tests.
+intact. Export followed by import is lossless. Exporting, restoring into an
+empty tenant, and exporting again produce identical canonical exports. The
+write, snapshot, and conflict contracts in [API](api.md) hold, with tests.
 
 ## Phase 2: Sync engine
 
 Make offline use and multi-device edits trustworthy.
 
-- Assign each operation a server sequence number. Keep mutation IDs as the
-  idempotency key.
+- Treat each tenant as a single writer that assigns each operation a server
+  sequence number. This keeps per-vault mutations serialized. Keep mutation IDs
+  as the idempotency key.
 - Queue create, save, rename, and delete in IndexedDB while offline, cache all
   note content, and replay on reconnect.
 - Merge concurrent edits to one note three ways, and keep the conflict draft as
@@ -72,30 +78,54 @@ Make offline use and multi-device edits trustworthy.
   traffic stops, and every accepted write has a recoverable snapshot. Use a model
   checker for the protocol. Use Lean proofs for the merge function if decision 2
   adopts a CRDT.
+- Start a new epoch when a tenant is restored from backup. A client that sees
+  a new epoch uploads its accepted writes newer than the restored log instead of
+  discarding them, so devices act as a recovery source. Build on the existing
+  `serverInstanceId` and `resyncRequired` events.
 - Add seeded deterministic simulation tests with partitions, crashes at the
   existing failure points (`src/failure_point.rs`), and clock skew.
 
 Exit: the model checks clean, and the simulation seed corpus passes in CI. Two
 devices that edit offline and reconnect converge without losing an accepted
-write.
+write. After a restore, writes held only by a client return to the server.
 
 ## Phase 3: Tenants, accounts, and identity
 
 Serve many users safely.
 
-- Route tenants by subdomain under a wildcard certificate, and extend the
-  `Host` and `Origin` checks to each tenant's origin.
+- Keep tenants in a registry database, because signup creates them at run
+  time. Tenant creation rejects a duplicate host and a storage path that
+  resolves to another tenant's directory, including through symlinks and hard
+  links. Storage paths never come from request data.
+- Run each tenant as its own application object that holds only its own
+  store, sessions, search index, and cache view. Handlers never receive the
+  registry, a raw database handle, or a tenant ID taken from the request. Shared
+  caches key every entry by tenant.
+- Route tenants by subdomain under a wildcard certificate. Match `Host`
+  exactly, answer `421` for an unknown host, and never fall back to a default
+  tenant. Extend the `Origin` checks to each tenant's origin.
+- Identify every actor as an issuer and subject, with grants such as owner or
+  agent kept separate. Passkey users, MCP agent tokens, and operators are all
+  actors, so shared tenants later add grants without a schema change. Operators
+  use a separate API with service tokens, never user sessions.
 - Bind passkeys to the parent domain as RP ID, so one passkey works across
   tenant subdomains and survives a tenant rename.
 - Add signup, multiple passkeys per account, and recovery codes, because a lost
   passkey otherwise locks the account.
 - Encrypt each tenant's data at rest.
-- Read client addresses from a configured trusted proxy, so rate limits
-  separate clients again. The server reads no forwarding headers today.
+- Keep ignoring `Forwarded` and `X-Forwarded-*` for routing and origin checks.
+  The TLS terminator must pass the original `Host` through. Only the rate limiter
+  reads a client address from a configured trusted proxy, so it can separate
+  clients again.
+- Give each tenant its own request and compute admission slots, so one tenant
+  cannot starve the others. The server has only a global 64-connection cap
+  today.
 - Enforce quotas for storage, item count, and ingest rate. Support account
   export and account deletion.
 
-Exit: tests show that every route rejects cross-tenant reads and writes.
+Exit: handlers cannot reach another tenant, by construction. A conformance
+test runs two tenants that reuse the same note IDs and paths, and neither sees
+the other's data.
 
 ## Phase 4: Operations
 
@@ -104,8 +134,12 @@ Run it as a service.
 - Back up each tenant with point-in-time restore, and run a restore drill on a
   schedule.
 - Prune and compact history so tenants stay within storage quotas.
-- Add a schema migration framework. A rollback today keeps the newer data
-  schema, as [Deployment](deployment.md) notes.
+- Add a schema migration framework. Migrations are applied explicitly, never on
+  first request, and only move forward. Each records a checksum, and a server
+  whose tenant database does not match its migrations refuses to serve that
+  tenant, which stays degraded while the others serve. Migrating all tenants
+  reports a result for each, with no transaction across databases. A rollback
+  today keeps the newer data schema, as [Deployment](deployment.md) notes.
 - Report service-level objectives for availability, write durability, and
   search latency through Stats.
 - Extend the 100 ms search-to-painted gate in [Performance](performance.md) to
@@ -118,13 +152,16 @@ Run it as a service.
   open, per tenant and opt-in. Phase 7 depends on months of these records, so
   collection starts here.
 
-Exit: a restore drill succeeds from backup, and the objectives are reported.
+Exit: a restore drill produces a canonical export identical to the backed-up
+tenant's, and the objectives are reported.
 
 ## Phase 5: Enrichment and search foundations
 
 Prepare the data the recall design needs. This phase requires decision 4.
 
-- Run enrichment on a queue as derived state: entities, distinctive phrases,
+- Run enrichment on a job queue as derived state. A runner claims each job
+  with a lease, so a second runner is safe and a runner that dies loses the job
+  to another. Enrichment covers entities, distinctive phrases,
   image captions and OCR text, embeddings, tag suggestions the user confirms, and
   an authored-or-clipped label from edit history, paste origin, and source. A
   failed enrichment never rejects a write.
@@ -170,7 +207,8 @@ legal review first.
 ### Scheduling
 
 1. For each tenant and source, the server stores a cursor, the last success
-   time, a health status, and the next due time.
+   time, a health status, and the next due time. Server connectors run on the
+   leased job queue from phase 5.
 2. The extension wakes on `chrome.alarms` and when you visit the source site.
    It asks the server which sources are due, fetches with your session, and
    uploads items in small batches.
