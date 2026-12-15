@@ -122,29 +122,75 @@ Exit: a restore drill succeeds from backup, and the objectives are reported.
 
 ## Phase 5: Ingestion platform
 
-Collect from every source with little effort.
+Collect from every source with little effort. The server owns every schedule
+and its state. Whatever holds the source credential does the fetching.
 
-- Define a connector contract. A connector maps one source to items with
-  provenance and dedup keys, and runs out of process with only its own
-  credentials and the ingest API. Reuse the source cores in the `extensions`
-  repository (X, ChatGPT, Hacker News, YouTube transcripts, Instagram,
-  Letterboxd, Onefile) and `defuddle-rs` for articles.
-- Expose an ingest API and an MCP server for ChatGPT and other agents. One call
-  creates or updates many items. Tokens are scoped per agent. Reuse the remote MCP
-  and credential design from `discover`.
-- Run scheduled jobs per tenant. The first polls X bookmarks. `x-archive`
-  depends on credentials captured in the browser, so the extension must refresh
-  server-side credentials, and an expired credential must show up as an error for
-  the user to see.
+### Connector contract
+
+A connector maps one source to items with provenance and a dedup key. It
+declares where it runs:
+
+- **Server:** the source offers OAuth or an official API, so the Tansu
+  server fetches on schedule.
+- **Browser:** the source has no usable API and needs your signed-in
+  session. Examples are X bookmarks, ChatGPT, and Instagram. The connector runs
+  inside the browser extension.
+- **Push:** items arrive through the ingest API, the MCP server, or an iOS
+  Shortcut. Nothing runs on a schedule.
+
+Server and push connectors are the supported tier. Browser connectors call
+private site APIs, so they ship as personal or experimental connectors with
+that risk shown. Offering them to other tenants needs a terms-of-service and
+legal review first.
+
+### Scheduling
+
+1. For each tenant and source, the server stores a cursor, the last success
+   time, a health status, and the next due time.
+2. The extension wakes on `chrome.alarms` and when you visit the source site.
+   It asks the server which sources are due, fetches with your session, and
+   uploads items in small batches.
+3. A routine poll stops at the first page that is already archived, so it
+   costs one or two requests.
+4. A backfill uploads in chunks against the server cursor and resumes after a
+   browser restart.
+5. The extension sends media URLs, not media bytes, and the server fetches
+   public media itself. Browser connectors never download files.
+
+Browser connectors run only while a desktop browser is open. Items you save on
+your phone are collected the next time the desktop browser opens. iOS Safari
+extensions get no reliable background time, so iOS only captures what you
+share manually.
+
+The server never stores source session cookies. A copied X session grants
+full account access, and X rejects or flags datacenter traffic.
+
+### Sources screen
+
+The Sources screen lists each source with its last sync, the device that ran
+it, and its health. Every failure becomes one action you can take, such as
+"Sign in to X in your browser." A source that stops syncing never goes quiet.
+
+### Work items
+
+- Build the ingest API and an MCP server for ChatGPT and other agents. One call
+  creates or updates many items. Tokens are scoped per agent. Reuse the remote
+  MCP and credential design from `discover`.
 - Replace Loupe's same-tab `postMessage` import with an authenticated ingest
-  client in `extension-suite`, capturing pages, selections, and images. Ingested items store their remote
-  images as tenant assets.
-- On iPhone, start with an iOS Shortcut that posts to the ingest API. iOS
-  Safari has no Web Share Target, and a Safari extension must ship inside an iOS
-  app.
+  client in `extension-suite` that captures pages, selections, and images.
+  Use `defuddle-rs` for article extraction.
+- Run browser connectors in `extension-suite` on the portable source cores
+  from the `extensions` repository (`joshuarli/extensions:EXT-49`). Start
+  with X bookmarks, then ChatGPT. `x-archive-cli` and the bctl appliance stay
+  as the owner's backfill path.
+- Check X's official bookmarks API and its pricing. If personal use is viable,
+  X bookmarks become a server connector.
+- On iPhone, ship an iOS Shortcut that posts to the ingest API.
 
-Exit: X bookmarks arrive on schedule without duplicates, a ChatGPT archive
-imports, and page capture works from desktop and iPhone.
+Exit: X bookmarks arrive while a desktop browser is open, without duplicates,
+and resume after a restart. The Sources screen shows health and the device that
+synced. A ChatGPT archive imports, and page capture works from desktop and
+iPhone.
 
 ## Phase 6: Enrichment and search foundations
 
