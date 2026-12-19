@@ -4789,6 +4789,12 @@ mod tests {
         fs::write(dir.join("Good.md"), "# Good\n").unwrap();
         fs::write(dir.join("Bad.md"), "# Bad\n").unwrap();
         fs::set_permissions(dir.join("Bad.md"), fs::Permissions::from_mode(0o000)).unwrap();
+        // Root ignores file permission bits, so a 0o000 file stays readable
+        // and the skip premise does not hold. CI's dockerized test-ci runs as
+        // root; probe rather than assert a denial the OS cannot enforce here.
+        if fs::read(dir.join("Bad.md")).is_ok() {
+            return;
+        }
         let config = config_for(&dir, dir.join("state"));
         {
             let vault = VaultRuntime::open(0, &config, LogHub::new(crate::logging::LogMode::Off)).unwrap();
