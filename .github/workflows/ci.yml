@@ -29,7 +29,7 @@ jobs:
       TANSU_E2E_SERVER_BINARY: ${{ github.workspace }}/.work/tmp/cargo-target/x86_64-unknown-linux-musl/debug/tansu
       WASM_OPT: ${{ github.workspace }}/.work/tmp/binaryen/bin/wasm-opt
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -38,14 +38,14 @@ jobs:
         env:
           TMPDIR: ${{ github.workspace }}/.work/tmp
 
-      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+      - uses: pnpm/setup@v3.2.0
         with:
           dest: ${{ github.workspace }}/.work/tmp/pnpm
           install: false
         env:
           TMPDIR: ${{ github.workspace }}/.work/tmp
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           repository: joshuarli/defuddle-rs
@@ -86,13 +86,13 @@ jobs:
         run: docker build --platform linux/amd64 -f docker/rust-check.Dockerfile -t tansu-rust-check .
 
       - name: Install pinned kache
-        uses: laputa-systems/buildlib/setup@33193d4e6de02cd035fd4f8aff99b87e2f82eb86 # v0.14.0
+        uses: laputa-systems/buildlib/setup@v0.15.0
         with:
           tools: kache
           lock: .github/tools.lock.json
 
       - id: kache-store
-        uses: laputa-systems/buildlib/kache-restore@33193d4e6de02cd035fd4f8aff99b87e2f82eb86 # v0.14.0
+        uses: laputa-systems/buildlib/kache-restore@v0.15.0
         with:
           target: native
 
@@ -112,7 +112,7 @@ jobs:
           pnpm run build:dev
           make build-e2e-server
 
-      - uses: laputa-systems/buildlib/kache-save@33193d4e6de02cd035fd4f8aff99b87e2f82eb86 # v0.14.0
+      - uses: laputa-systems/buildlib/kache-save@v0.15.0
         with:
           key: ${{ steps.kache-store.outputs.key }}
           cache-hit: ${{ steps.kache-store.outputs.cache-hit }}
