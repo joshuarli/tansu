@@ -2768,7 +2768,7 @@ fn is_unique_violation(error: &rusqlite::Error) -> bool {
         error,
         rusqlite::Error::SqliteFailure(inner, _)
             if inner.code == ErrorCode::ConstraintViolation
-                || inner.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                || inner.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
     )
 }
 
