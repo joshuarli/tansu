@@ -27,7 +27,7 @@ use hyper::service::service_fn;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
 use deser::{Deserialize, Serialize};
 
-use crate::api::{self, decode_path_segment, handle_v2_api, validate_v2_server_instance, v2_api_error_response};
+use crate::api::{self, decode_path_segment, handle_v2_api, validate_v2_epoch, validate_v2_server_instance, v2_api_error_response};
 use crate::api_types::{AppSettings, V2AppSettingsResponse, V2ApiErrorKind};
 use crate::app::App;
 use crate::auth::{
@@ -1442,6 +1442,11 @@ async fn event_response(
         if let Err(error) = validate_v2_server_instance(&state.app, &header_pairs(headers)) {
             return v2_api_error_response(error, &request_id).with_no_store().into_hyper();
         }
+        if let Ok(vault) = state.app.vault_by_id(&vault_id) {
+            if let Err(error) = validate_v2_epoch(vault.epoch(), &header_pairs(headers)) {
+                return v2_api_error_response(error, &request_id).with_no_store().into_hyper();
+            }
+        }
     }
     let Some(source) = &state.services.events else {
         return v2_api_error_response(V2ApiErrorKind::NotImplemented, &request_id)
@@ -2788,6 +2793,7 @@ mod tests {
             auth: None,
         }).unwrap();
         let server_instance_id = app.server_instance_id().to_string();
+        let vault_id = app.v2_bootstrap().vaults[0].vault_id.clone();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let (address, shutdown, server) = spawn_server(
             app,
@@ -2803,7 +2809,7 @@ mod tests {
             let mut stream = TcpStream::connect(address).unwrap();
             write!(
                 stream,
-                "GET /api/v2/vaults/{vault_id}/events HTTP/1.1\r\nHost: localhost\r\nX-Tansu-Server-Instance: {server_instance_id}\r\nConnection: close\r\n\r\n"
+                "GET /api/v2/vaults/{vault_id}/events HTTP/1.1\r\nHost: localhost\r\nX-Tansu-Server-Instance: {server_instance_id}\r\nX-Tansu-Vault-Epoch: earlier\r\nConnection: close\r\n\r\n"
             ).unwrap();
             let mut response = String::new();
             stream.read_to_string(&mut response).unwrap();
@@ -2814,6 +2820,10 @@ mod tests {
         assert!(not_found.starts_with("HTTP/1.1 404"), "{not_found}");
         assert!(not_found.contains("vault_not_found"), "{not_found}");
         assert!(not_found.to_ascii_lowercase().contains("x-tansu-api-version: 2"), "{not_found}");
+
+        let earlier_epoch = send(&vault_id);
+        assert!(earlier_epoch.starts_with("HTTP/1.1 409"), "{earlier_epoch}");
+        assert!(earlier_epoch.contains("epoch_changed"), "{earlier_epoch}");
 
         let internal = send("broken");
         assert!(internal.starts_with("HTTP/1.1 500"), "{internal}");

@@ -296,7 +296,7 @@ fn valid_snapshot_hash(hash: &str) -> bool {
     valid_hash(hash, "blake3-v3:")
 }
 
-fn validate_note_id(note_id: &str) -> Result<()> {
+pub(crate) fn validate_note_id(note_id: &str) -> Result<()> {
     if note_id.is_empty()
         || note_id == "."
         || note_id == ".."

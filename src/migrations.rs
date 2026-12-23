@@ -19,6 +19,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration { version: 2, sql: include_str!("migrations/0002_ingest.sql") },
     Migration { version: 3, sql: include_str!("migrations/0003_search_hunts.sql") },
     Migration { version: 4, sql: include_str!("migrations/0004_sources.sql") },
+    Migration { version: 5, sql: include_str!("migrations/0005_epochs.sql") },
 ];
 
 pub fn apply(conn: &mut Connection) -> Result<()> {

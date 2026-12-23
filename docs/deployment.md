@@ -359,5 +359,22 @@ catalog.
 
 Stop the server and restore the matching settings, vaults, and app data as
 described in [Back up and restore Tansu state](#back-up-and-restore-tansu-state).
-A rollback cannot recover edits made after the backup unless another copy or
-browser-local draft still contains them.
+Copy the files into place while the server is stopped. When it starts on a database
+file that was replaced, Tansu begins a new vault epoch, which tells clients that
+history changed.
+
+A restore that puts the old contents back in the same file, such as reverting a
+volume snapshot, can go unnoticed. After one, run this before you start the server:
+
+```sh
+tansu vault new-epoch
+```
+
+With several vaults, add `--in-vault NAME` and run it for each restored vault.
+
+The server cannot recover edits made after the backup unless another copy or
+browser-local draft still contains them. A client that kept those notes can send
+them back through the
+[recover route](api.md#recovery-after-a-restore). The web app does not do that yet.
+A recovered note has its text, path, and ID, but not its import source or any image
+uploaded after the backup.

@@ -402,6 +402,7 @@ export function decodeV2VaultBootstrap(value: unknown): V2VaultBootstrap {
   const body = record(value, "vault bootstrap");
   return {
     vault: decodeV2VaultMeta(field(body, "vault")),
+    epoch: nonEmptyString(field(body, "epoch"), "epoch"),
     notes: decodeV2NoteMetaArray(field(body, "notes")),
     settings: decodeSettings(field(body, "settings")),
     searchStatus: decodeSearchStatus(field(body, "searchStatus")),
@@ -488,6 +489,10 @@ export function decodeV2ApiErrorResponse(value: unknown): V2ApiErrorResponse {
     case "server_instance_mismatch": {
       decoded["expected"] = nonEmptyString(field(error, "expected"), "expected");
       decoded["received"] = string(field(error, "received"), "received");
+      break;
+    }
+    case "epoch_changed": {
+      decoded["epoch"] = nonEmptyString(field(error, "epoch"), "epoch");
       break;
     }
     case "mutation_id_reuse": {

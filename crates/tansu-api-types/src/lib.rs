@@ -1,4 +1,5 @@
 mod clue;
+mod epoch;
 mod hunt;
 mod ingest;
 mod source;
@@ -8,6 +9,7 @@ use std::ops::RangeInclusive;
 use ts_rs::TS;
 
 pub use clue::{ClueCandidate, ClueRequest, ClueResponse, ClueSource};
+pub use epoch::{RecoverNoteRequest, RecoverNoteResponse, RecoverOutcome, RecoveredState};
 pub use hunt::{HuntOpened, HuntQuery, SearchHunt, SearchHuntResponse};
 pub use ingest::{
     ClaimImportRequest, ClaimImportResponse, ClientInfo, ClientScope, CompleteImportRequest,
@@ -376,6 +378,8 @@ pub struct V2SkippedEntry {
 #[ts(rename_all = "camelCase")]
 pub struct V2VaultBootstrapResponse {
     pub vault: V2VaultMeta,
+    /// Changes when the vault continues from a restored copy.
+    pub epoch: String,
     pub notes: Vec<V2NoteMeta>,
     pub settings: Settings,
     pub search_status: SearchStatus,
@@ -793,6 +797,9 @@ pub enum V2ApiErrorKind {
     ServerInstanceMismatch {
         expected: String,
         received: String,
+    },
+    EpochChanged {
+        epoch: String,
     },
     MutationIdReuse {
         mutation_id: String,

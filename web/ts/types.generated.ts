@@ -29,7 +29,11 @@ export type V2VaultMeta = { vaultId: string, name: string, error: string | null,
 
 export type V2BootstrapResponse = { apiVersion: number, serverInstanceId: string, vaults: Array<V2VaultMeta>, };
 
-export type V2VaultBootstrapResponse = { vault: V2VaultMeta, notes: Array<V2NoteMeta>, settings: Settings, searchStatus: SearchStatus, skippedEntries: Array<V2SkippedEntry>, };
+export type V2VaultBootstrapResponse = { vault: V2VaultMeta, 
+/**
+ * Changes when the vault continues from a restored copy.
+ */
+epoch: string, notes: Array<V2NoteMeta>, settings: Settings, searchStatus: SearchStatus, skippedEntries: Array<V2SkippedEntry>, };
 
 export type V2SkippedEntry = { path: string, error: string, };
 
@@ -151,6 +155,22 @@ export type FinishSourceRequest = { leaseId: string, cursor: string | null, next
 
 export type FailSourceRequest = { leaseId: string, error: string, action: string, retryInMinutes: number, };
 
+export type RecoveredState = { "kind": "live", path: string, content: string, sourceHash: string, } | { "kind": "deleted" };
+
+export type RecoverNoteRequest = { 
+/**
+ * The epoch in which the client read or wrote this copy.
+ */
+epoch: string, 
+/**
+ * The last revision of the note that the client saw in that epoch.
+ */
+revision: number, state: RecoveredState, };
+
+export type RecoverOutcome = "superseded" | "recovered" | "conflict" | "deleted";
+
+export type RecoverNoteResponse = { outcome: RecoverOutcome, };
+
 export type ClueRequest = { fragments: Array<string>, close: Array<string>, dropped: Array<string>, limit: number, };
 
 export type ClueSource = { name: string, url: string | null, capturedAtMs: number | null, };
@@ -169,5 +189,5 @@ export type SearchHuntResponse = { recorded: boolean, };
 
 export type V2ApiErrorResponse = { error: V2ApiErrorKind, };
 
-export type V2ApiErrorKind = { "code": "api_version_unsupported", requestedVersion: number | null, supportedVersion: number, } | { "code": "vault_not_found", vaultId: string, } | { "code": "vault_unavailable", vaultId: string, message: string, } | { "code": "server_instance_mismatch", expected: string, received: string, } | { "code": "mutation_id_reuse", mutationId: string, } | { "code": "path_invalid", reason: PathValidationReason, } | { "code": "path_collision", path: string, } | { "code": "note_not_found", noteId: string, } | { "code": "revision_not_found", noteId: string, revision: number, } | { "code": "conflict_draft_not_found", noteId: string, draftId: number, } | { "code": "asset_not_found", name: string, } | { "code": "import_lease_lost", importId: string, } | { "code": "source_lease_lost", source: string, } | { "code": "save_conflict", current: V2NoteDocument, draft: V2ConflictDraftMeta, } | { "code": "unresolved_note", noteId: string, reason: UnresolvedReason, } | { "code": "pending_materialization", noteId: string, operationId: string, } | { "code": "source_hash_mismatch", expected: string, received: string, } | { "code": "disk_hash_mismatch", expected: string, received: string, } | { "code": "request_too_large", limitBytes: number, } | { "code": "auth_required" } | { "code": "forbidden" } | { "code": "csrf_rejected" } | { "code": "origin_rejected" } | { "code": "rate_limited", retryAfterMs: number, } | { "code": "not_implemented" } | { "code": "bad_request", message: string, } | { "code": "internal", requestId: string, };
+export type V2ApiErrorKind = { "code": "api_version_unsupported", requestedVersion: number | null, supportedVersion: number, } | { "code": "vault_not_found", vaultId: string, } | { "code": "vault_unavailable", vaultId: string, message: string, } | { "code": "server_instance_mismatch", expected: string, received: string, } | { "code": "epoch_changed", epoch: string, } | { "code": "mutation_id_reuse", mutationId: string, } | { "code": "path_invalid", reason: PathValidationReason, } | { "code": "path_collision", path: string, } | { "code": "note_not_found", noteId: string, } | { "code": "revision_not_found", noteId: string, revision: number, } | { "code": "conflict_draft_not_found", noteId: string, draftId: number, } | { "code": "asset_not_found", name: string, } | { "code": "import_lease_lost", importId: string, } | { "code": "source_lease_lost", source: string, } | { "code": "save_conflict", current: V2NoteDocument, draft: V2ConflictDraftMeta, } | { "code": "unresolved_note", noteId: string, reason: UnresolvedReason, } | { "code": "pending_materialization", noteId: string, operationId: string, } | { "code": "source_hash_mismatch", expected: string, received: string, } | { "code": "disk_hash_mismatch", expected: string, received: string, } | { "code": "request_too_large", limitBytes: number, } | { "code": "auth_required" } | { "code": "forbidden" } | { "code": "csrf_rejected" } | { "code": "origin_rejected" } | { "code": "rate_limited", retryAfterMs: number, } | { "code": "not_implemented" } | { "code": "bad_request", message: string, } | { "code": "internal", requestId: string, };
 

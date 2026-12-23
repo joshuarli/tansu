@@ -1,4 +1,5 @@
 mod clues;
+mod epoch;
 mod hunts;
 mod ingest;
 mod sources;
@@ -52,6 +53,7 @@ use tansu_search::{SearchMode, MAX_OVERLAY_BYTES, MAX_OVERLAY_NOTES};
 const EVENT_REPLAY_LIMIT: usize = 512;
 const EVENT_SUBSCRIBER_CAPACITY: usize = 64;
 const SEARCH_QUEUE_CAPACITY: usize = 128;
+const MAX_NAME_ATTEMPTS: u32 = 1000;
 
 fn v2_note_meta(meta: &NoteMeta, disk_hash: &str) -> Result<V2NoteMeta> {
     Ok(V2NoteMeta {
@@ -95,6 +97,7 @@ pub struct VaultRuntime {
     root: PathBuf,
     state_root: PathBuf,
     blob_root: PathBuf,
+    epoch: String,
     catalog: Mutex<Catalog>,
     search: Mutex<SearchIndex>,
     op_lock: Mutex<()>,
@@ -979,7 +982,9 @@ impl VaultRuntime {
         fs::create_dir_all(&config.path)?;
         let owner_lock = VaultOwnerLock::acquire(&config.path)?;
         fs::create_dir_all(&config.state_path)?;
-        let mut catalog = Catalog::open(&config.state_path.join("vault.db"))?;
+        let database = config.state_path.join("vault.db");
+        let mut catalog = Catalog::open(&database)?;
+        let epoch = catalog.enter_epoch(&crate::catalog::epochs::file_identity(&database)?)?;
         let settings = catalog.settings()?;
         let excluded = settings.excluded_folders;
         catalog.clear_unrecoverable_prepared_mutations()?;
@@ -1031,6 +1036,7 @@ impl VaultRuntime {
             root: config.path.clone(),
             state_root: config.state_path.clone(),
             blob_root,
+            epoch,
             catalog: Mutex::new(catalog),
             search: Mutex::new(search),
             op_lock: Mutex::new(()),
@@ -1175,6 +1181,7 @@ impl VaultRuntime {
             .collect::<Result<Vec<_>>>()?;
         Ok(V2VaultBootstrapResponse {
             vault: self.vault_meta(),
+            epoch: self.epoch.clone(),
             notes,
             settings: catalog.settings()?,
             search_status: SearchStatus {
@@ -1835,6 +1842,20 @@ impl VaultRuntime {
         )
     }
 
+    fn free_path(&self, catalog: &Catalog, wanted: &str) -> V2Result<String> {
+        let (stem, extension) = wanted.rsplit_once('.').unwrap_or((wanted, "md"));
+        for attempt in 1..=MAX_NAME_ATTEMPTS {
+            let candidate =
+                if attempt == 1 { wanted.to_string() } else { format!("{stem} {attempt}.{extension}") };
+            let path = normalize_note_path(&candidate)
+                .map_err(|reason| V2VaultError::Api(V2ApiErrorKind::PathInvalid { reason }))?;
+            if self.path_is_free(catalog, &path)? {
+                return Ok(path);
+            }
+        }
+        Err(V2VaultError::Api(V2ApiErrorKind::PathCollision { path: wanted.to_string() }))
+    }
+
     fn path_is_free(&self, catalog: &Catalog, path: &str) -> V2Result<bool> {
         if catalog.note_by_path_key(&path_key(path))?.is_some() {
             return Ok(false);
@@ -1930,12 +1951,20 @@ impl VaultRuntime {
         note_id: &str,
         request: V2RenameNoteRequest,
     ) -> V2Result<V2MutationResponse> {
+        let _op = self.lock_op();
+        self.rename_locked(self.lock_catalog(), note_id, request)
+    }
+
+    fn rename_locked(
+        &self,
+        mut catalog: MutexGuard<'_, Catalog>,
+        note_id: &str,
+        request: V2RenameNoteRequest,
+    ) -> V2Result<V2MutationResponse> {
         validate_mutation_id(&request.mutation_id)?;
         let path = normalize_note_path(&request.path)
             .map_err(|reason| V2VaultError::Api(V2ApiErrorKind::PathInvalid { reason }))?;
         let payload_hash = v2_request_hash("rename", Some(note_id), &request)?;
-        let _op = self.lock_op();
-        let mut catalog = self.lock_catalog();
         if let Some(response) =
             v2_existing_mutation(self, &mut catalog, &request.mutation_id, &payload_hash)?
         {
@@ -2083,10 +2112,18 @@ impl VaultRuntime {
         note_id: &str,
         request: V2DeleteNoteRequest,
     ) -> V2Result<V2MutationResponse> {
+        let _op = self.lock_op();
+        self.delete_locked(self.lock_catalog(), note_id, request)
+    }
+
+    fn delete_locked(
+        &self,
+        mut catalog: MutexGuard<'_, Catalog>,
+        note_id: &str,
+        request: V2DeleteNoteRequest,
+    ) -> V2Result<V2MutationResponse> {
         validate_mutation_id(&request.mutation_id)?;
         let payload_hash = v2_request_hash("delete", Some(note_id), &request)?;
-        let _op = self.lock_op();
-        let mut catalog = self.lock_catalog();
         if let Some(response) =
             v2_existing_mutation(self, &mut catalog, &request.mutation_id, &payload_hash)?
         {
@@ -4062,7 +4099,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn reopenable_vault(files: &[(&str, &[u8])]) -> (ResolvedVault, VaultRuntime) {
+    pub(crate) fn reopenable_vault(files: &[(&str, &[u8])]) -> (ResolvedVault, VaultRuntime) {
         let dir = tempfile::tempdir().unwrap().keep();
         for (path, bytes) in files {
             fs::write(dir.join(path), bytes).unwrap();
@@ -4078,7 +4115,7 @@ pub(crate) mod tests {
         (config, vault)
     }
 
-    fn reopen(config: &ResolvedVault) -> VaultRuntime {
+    pub(crate) fn reopen(config: &ResolvedVault) -> VaultRuntime {
         VaultRuntime::open(0, config, LogHub::new(crate::logging::LogMode::Off)).unwrap()
     }
 
@@ -4982,7 +5019,7 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    fn v2_create(vault: &VaultRuntime, path: &str, content: &str) -> V2NoteMeta {
+    pub(crate) fn v2_create(vault: &VaultRuntime, path: &str, content: &str) -> V2NoteMeta {
         let response = vault
             .v2_create_note(V2CreateNoteRequest {
                 mutation_id: format!("create-{path}"),
@@ -5005,7 +5042,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn v2_save(
+    pub(crate) fn v2_save(
         vault: &VaultRuntime,
         base: &V2NoteMeta,
         mutation_id: &str,
