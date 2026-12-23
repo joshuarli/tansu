@@ -113,7 +113,8 @@ and the MCP server. [API](api.md#client-api) describes the contract. The extensi
 saves the current page or link and imports YouTube videos in the background. A live
 run against the development server made one note with the whole transcript under the
 video's nine chapters in 29 seconds, and an agent saved a link and found a note over
-MCP. Links to ordinary pages that are not open in a tab still have to be imported.
+MCP. Links to ordinary pages are imported too, once the extension may read every
+site.
 
 ### How an import works
 
