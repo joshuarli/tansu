@@ -54,7 +54,7 @@ fn searchable_stored() -> TextOptions {
     let indexing = TextFieldIndexing::default()
         .set_tokenizer("ferrisearch")
         .set_index_option(IndexRecordOption::WithFreqsAndPositions)
-        .set_fieldnorms(false);
+        .set_fieldnorms(true);
     TextOptions::default()
         .set_indexing_options(indexing)
         .set_stored()

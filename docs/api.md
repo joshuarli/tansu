@@ -178,10 +178,14 @@ search still runs. Overlay source is request-scoped and is never written to an
 index, log, or URL. A saved-note overlay that the limits include suppresses the
 canonical hit for that note even when the overlay itself does not match.
 
-All unquoted whitespace-separated terms are required. Quoted multiword phrases
-match ordered adjacency and keep repeated words. Exact and prefix matches rank
-ahead of fuzzy matches; `typo_only` returns fuzzy matches only. Phrases are not
-fuzzy. Terms can match titles, paths, headings, tags, or content. Configured
+A query with several words returns notes that match any of them. Notes that
+match more words, rarer words, or more heavily weighted fields rank higher. A
+word also matches at reduced weight by its stem. A word that no note contains
+matches likely spellings of it. The excerpt and its highlights use the rarer
+words of the query. Quoted multiword phrases are required: they match ordered
+adjacency, keep repeated words, and are not fuzzy. For a single word, exact and
+prefix matches rank ahead of fuzzy matches. `typo_only` returns fuzzy matches
+only. Terms can match titles, paths, headings, tags, or content. Configured
 field weights are read at query time, so settings changes apply without
 reindexing. Recency only reorders hits already selected by field score. Search
 matching and scoring are implemented in `src/search.rs` and

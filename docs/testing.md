@@ -52,6 +52,27 @@ TANSU_UPDATE_BASELINES=1 TANSU_E2E_BROWSER=chromium pnpm run test:browser -t bas
 Review the generated images in the diff. A failing run writes the actual image
 under `.work/tmp/`.
 
+## Search quality
+
+`bench/search-eval.mjs` replays real or simulated hunts against a copy of a
+vault and reports how high the wanted note ranked:
+
+```sh
+tansu search-journal export > .work/tmp/hunts.jsonl
+node bench/search-eval.mjs --vault VAULT --state STATE --hunts .work/tmp/hunts.jsonl \
+  --binary target/debug/tansu --baseline-binary OLD_BINARY --misses
+```
+
+A hunts file holds journal rows, or lines of
+`{"query": "...", "target": "path.md"}`. The script judges a journal row by the
+first query the owner finished typing. It prints the mean reciprocal rank
+(MRR), the share of hunts whose note was in the first 1, 5, and 10 results, and
+request times. With a baseline binary it lists every hunt whose rank changed.
+Tune on one part of the hunts and run the rest once, at the end.
+
+Pass `--state` for journal rows, which name notes by ID. Hunts and vaults are
+private: keep them under `.work/tmp/` and out of commits.
+
 ## Coverage and mutation analysis
 
 Measured 2026-12-12 on base `bdcfffe` to find untested behavior in the critical

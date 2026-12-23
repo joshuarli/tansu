@@ -95,13 +95,13 @@ fn port_matches_the_pinned_reference_candidate_golden() {
     .unwrap();
 
     for (query, expected) in [
-        ("apple", vec![("apple", 46.10177), ("desserts", 3.750022)]),
-        ("tart", vec![("apple", 28.807467), ("desserts", 2.9707336)]),
-        ("quick", vec![("guide", 14.090438), ("typo", 2.9707336)]),
-        ("\"quick brown\"", vec![("guide", 3.1414669), ("typo", 3.1414669)]),
+        ("apple", vec![("apple", 37.685642), ("desserts", 2.8768487)]),
+        ("tart", vec![("apple", 23.94303), ("desserts", 2.3871121)]),
+        ("quick", vec![("guide", 11.051101), ("typo", 2.4522762)]),
+        ("\"quick brown\"", vec![("typo", 2.1045523), ("guide", 1.507464)]),
         ("powd", vec![("powder", 8.8)]),
-        ("pwoder", vec![("typo", 3.750022), ("powder", 0.6)]),
-        ("café", vec![("guide", 3.750022)]),
+        ("pwoder", vec![("typo", 2.9743423), ("powder", 0.6)]),
+        ("café", vec![("guide", 2.5276814)]),
         ("dessert", vec![("desserts", 8.661395), ("apple", 3.0613954)]),
     ] {
         let hits = service.search(query.into(), options, identities.clone()).unwrap();

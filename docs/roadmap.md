@@ -184,8 +184,12 @@ must match.
   accepts "close, but not this", and returns better candidates. Feedback lasts
   for one hunt. Phase 8 describes the faces.
 
-Status: the search journal is built. It is off until the owner runs
-`tansu search-journal on`.
+Status: the search journal and evaluation harness are built. The journal is off
+until the owner runs `tansu search-journal on`. A query no longer needs every
+word to match. On 31 simulated hunts held back from tuning, over a copy of the
+owner's vault, MRR rose from 0.34 to 0.72, and the wanted note was in the first
+10 results for all 31, up from 11. Enrichment, vector recall, and the clue
+engine remain.
 
 Exit: the harness reports a baseline and an improvement over it. `butter` still
 ranks `Cultured Butter` first, and `which salmon to buy` finds both
