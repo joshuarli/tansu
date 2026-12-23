@@ -2,6 +2,7 @@ import { commandItems, paletteEntries, parsePaletteQuery } from "./app/commands.
 import type * as TagFeature from "./app/tag-feature.ts";
 import { keyboardShortcutFor } from "./app/keyboard-shortcuts.ts";
 import type { CommandId, SettingsFormValue, ViewEvent } from "./app/events.ts";
+import { withShownResults } from "./app/search-hunt.ts";
 import { applySettingsForm } from "./app/settings-policy.ts";
 import { DocumentSession, defaultDocumentSessionServices, type DocumentSessionServices, type DocumentSessionState } from "./app/document-session.ts";
 import { dirtySnapshot, DocumentControllers, type ControllerTask } from "./app/document-controller.ts";
@@ -48,7 +49,7 @@ import {
   type Tab,
 } from "./state.ts";
 import { disposeAppView, renderApp, renderAuthGate, renderLoading, renderNoVaultConfigured, syncNoteOutlineFade, updateAppView, updateStatusBar, type ViewActions } from "./view.ts";
-import type { V2BootstrapResponse, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2RevisionDocument, V2RevisionMeta, V2SearchHit, V2SearchOverlay, V2ServerEvent } from "./types.generated.ts";
+import type { HuntOpened, HuntQuery, V2BootstrapResponse, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2RevisionDocument, V2RevisionMeta, V2SearchHit, V2SearchOverlay, V2ServerEvent } from "./types.generated.ts";
 import type { DraftJournalRecord, WorkspaceState } from "./app/workspace-store.ts";
 import type { OutlineHeading } from "./editor/source-navigation.js";
 
@@ -137,6 +138,7 @@ export class TansuApp {
   private workspaceTimer: number | undefined;
   private noticeTimer: number | undefined;
   private disposeTask: Promise<void> | null = null;
+  private hunt: { client: VaultClient; queries: HuntQuery[] } | null = null;
   private searchOverlayRequestSeq = 0;
   private searchOverlayTimer: number | undefined;
   private searchOverlayAbort: AbortController | null = null;
@@ -789,6 +791,7 @@ export class TansuApp {
 
   private render(): void {
     if (this.disposed) return;
+    if (this.state.activeOverlay !== "search" && this.state.activeOverlay !== "command") this.finishHunt(null);
     this.captureActiveEditor();
     const suggestions = this.state.tagSuggestions;
     const current = activeTab(this.state);
@@ -1464,6 +1467,7 @@ export class TansuApp {
       if (request !== this.searchOverlayRequestSeq || this.state.activeOverlay !== "search" ||
         !this.isCurrentVault(serverIdentity, client)) return;
       this.state.searchOverlayHits = response.hits;
+      this.continueHunt(client, query, response.hits);
       this.state.searchOverlayCoverage = response.overlayCoverage;
       this.render();
     } catch (error) {
@@ -1593,6 +1597,7 @@ export class TansuApp {
       if (request !== this.commandSearchSeq || this.state.activeOverlay !== "command" ||
         !this.isCurrentVault(serverIdentity, client)) return;
       this.state.commandHits = response.hits;
+      this.continueHunt(client, query, response.hits);
       this.render();
     } catch (error) {
       if (abort.signal.aborted) return;
@@ -1602,8 +1607,24 @@ export class TansuApp {
     }
   }
 
+  private continueHunt(client: VaultClient, query: string, hits: V2SearchHit[]): void {
+    if (this.state.boot?.settings.searchJournal !== true) return;
+    const queries = this.hunt?.client === client ? this.hunt.queries : [];
+    this.hunt = { client, queries: withShownResults(queries, query, hits, Date.now()) };
+  }
+
+  private finishHunt(opened: HuntOpened | null): void {
+    const hunt = this.hunt;
+    this.hunt = null;
+    if (hunt === null) return;
+    void hunt.client.recordHunt({ queries: hunt.queries, opened })
+      .catch((error) => logClientEvent("warn", "client.search_journal", { error: errorSummary(error) }));
+  }
+
   private async openRecentNote(noteId: ReturnType<typeof toNoteId>): Promise<void> {
+    const atMs = Date.now();
     await this.openNote(noteId);
+    this.finishHunt({ noteId, atMs });
     if (this.state.activeOverlay === "command" || this.state.activeOverlay === "search") {
       this.state.activeOverlay = null;
     }
@@ -1619,6 +1640,7 @@ export class TansuApp {
 
   private async openSearchHit(hit: V2SearchHit): Promise<void> {
     const identity = hit.identity;
+    const atMs = Date.now();
     if (identity.kind === "newLocalDraft") {
       const tab = this.state.tabs.find((candidate) => candidate.kind === "local-draft" && candidate.localDraftId === identity.localId);
       const source = tab === undefined ? null : loadedDraft(tab);
@@ -1658,6 +1680,8 @@ export class TansuApp {
       this.refreshSearchResults();
       return;
     }
+    if (identity.kind === "newLocalDraft") this.hunt = null;
+    else this.finishHunt({ noteId: identity.noteId, atMs });
     if (hit.sourceRange !== null) {
       this.editor?.revealSelection({ anchor: hit.sourceRange.startUtf16, head: hit.sourceRange.endUtf16 });
     }
@@ -2545,7 +2569,10 @@ export class TansuApp {
   }
 
   private executeCommand(id: CommandId): void {
-    if (this.state.activeOverlay === "command") this.state.activeOverlay = null;
+    if (this.state.activeOverlay === "command") {
+      this.state.activeOverlay = null;
+      this.hunt = null;
+    }
     this.render();
     if (["save", "pin", "reopen", "reading", "focus", "source"].includes(id)) this.restoreOverlayReturn();
     switch (id) {

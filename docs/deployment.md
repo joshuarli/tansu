@@ -272,6 +272,23 @@ be able to reach the server, so a server that is only on your tailnet works with
 agents on your devices and not with hosted ones such as ChatGPT. Tansu does not
 support OAuth sign-in for MCP.
 
+## Record the search journal
+
+The search journal records your searches and the notes you open from them, so ranking
+changes can be measured against real use. It is off by default. Run these commands on
+the server host as the user that runs Tansu:
+
+```sh
+tansu search-journal on
+tansu search-journal export > hunts.jsonl
+tansu search-journal clear
+tansu search-journal off
+```
+
+`export` prints one JSON object per search. Turning the journal off keeps what it
+already recorded. With several vaults, add `--in-vault NAME`.
+See [what the journal stores](security.md#search-journal).
+
 ## Back up and restore Tansu state
 
 Stop Tansu and other vault writers before copying state. Back up these items

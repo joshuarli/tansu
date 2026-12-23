@@ -184,6 +184,9 @@ must match.
   accepts "close, but not this", and returns better candidates. Feedback lasts
   for one hunt. Phase 8 describes the faces.
 
+Status: the search journal is built. It is off until the owner runs
+`tansu search-journal on`.
+
 Exit: the harness reports a baseline and an improvement over it. `butter` still
 ranks `Cultured Butter` first, and `which salmon to buy` finds both
 `Broiled Fish` and the imported video. The clue engine completes simulated hunts

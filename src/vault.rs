@@ -1,3 +1,4 @@
+mod hunts;
 mod ingest;
 
 use std::fs::{self, File};

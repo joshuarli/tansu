@@ -158,6 +158,13 @@ deleted, or unresolved `noteId` returns `note_not_found`.
 
 ### Search
 
+`POST .../search/hunts` records one finished search in the opt-in search journal.
+The body is `{ queries: [{ query, atMs, shown }], opened }`, where `shown` lists
+note ids in the order shown and `opened` is `{ noteId, atMs }` or null. A hunt has 1
+to 64 queries, each at most 1,024 bytes with at most 20 shown notes. The response is
+`{ recorded }`. It is false, and nothing is stored, unless the vault's
+`searchJournal` setting is on.
+
 Search is `POST` so dirty source stays out of URLs. A request has a query, mode
 (`default` or `typo_only`), result limit, and optional overlay snapshots.
 Request bounds and matching are enforced in `crates/tansu-search/`. Each

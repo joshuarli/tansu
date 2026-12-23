@@ -72,6 +72,10 @@ fn main() {
     push::<CompleteImportRequest>(&mut output);
     push::<FailImportRequest>(&mut output);
     push::<TagSuggestions>(&mut output);
+    push::<HuntQuery>(&mut output);
+    push::<HuntOpened>(&mut output);
+    push::<SearchHunt>(&mut output);
+    push::<SearchHuntResponse>(&mut output);
     push::<V2ApiErrorResponse>(&mut output);
     push::<V2ApiErrorKind>(&mut output);
 

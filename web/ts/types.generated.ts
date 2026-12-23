@@ -5,7 +5,7 @@ export type NoteEventKind = "baseline" | "create" | "import" | "save" | "rename"
 
 export type NoteEventSource = "user" | "import" | "external" | "repair";
 
-export type Settings = { excludedFolders: Array<string>, searchTitleWeight: number, searchHeadingWeight: number, searchTagWeight: number, searchContentWeight: number, recencyBoost: number, autosaveDelayMs: number, undoStackMax: number, imageWebpQuality: number, };
+export type Settings = { excludedFolders: Array<string>, searchTitleWeight: number, searchHeadingWeight: number, searchTagWeight: number, searchContentWeight: number, recencyBoost: number, autosaveDelayMs: number, undoStackMax: number, imageWebpQuality: number, searchJournal: boolean, };
 
 export type AppVaultSettings = { name: string, path: string, };
 
@@ -126,6 +126,14 @@ export type CompleteImportRequest = { leaseId: string, item: IngestItem, };
 export type FailImportRequest = { leaseId: string, error: string, retryable: boolean, };
 
 export type TagSuggestions = { tags: Array<string>, };
+
+export type HuntQuery = { query: string, atMs: number, shown: Array<string>, };
+
+export type HuntOpened = { noteId: string, atMs: number, };
+
+export type SearchHunt = { queries: Array<HuntQuery>, opened: HuntOpened | null, };
+
+export type SearchHuntResponse = { recorded: boolean, };
 
 export type V2ApiErrorResponse = { error: V2ApiErrorKind, };
 
