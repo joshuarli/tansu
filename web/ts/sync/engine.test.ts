@@ -8,7 +8,7 @@ import { FakeServer, json, meta, soon, until } from "./fake-server.ts";
 import { MemorySyncStore, type SyncStore } from "./store.ts";
 
 async function running(
-  server: FakeServer,
+  server: Pick<FakeServer, "fetch">,
   use: (engine: SyncEngine, end: Promise<SyncEnd>) => Promise<void>,
   wait: () => Promise<void> = soon,
   store: SyncStore = new MemorySyncStore(),
@@ -95,6 +95,27 @@ describe("the sync engine", () => {
       await until(() => server.requests.some((request) => request.includes("/events")));
       expect(failures).toBeLessThan(0);
     });
+  });
+
+  it("delivers a change when every event stream breaks", async () => {
+    const server = new FakeServer((path) =>
+      path.startsWith("/events") ? new Response("<h1>Blocked</h1>", { status: 502 }) : undefined);
+    const slow: typeof fetch = async (input, init) => {
+      if (init?.method === "POST") {
+        await soon();
+        init.signal?.throwIfAborted();
+        const { mutationId } = JSON.parse(String(init.body)) as { mutationId: string };
+        const created = await meta("id-1", 1, "mine");
+        server.notes = [created];
+        return json({ mutationId, outcome: { state: "accepted", result: created } });
+      }
+      return server.fetch(input, init);
+    };
+    await running({ fetch: slow }, async (engine) => {
+      await engine.create("a.md", "mine");
+      await until(() => engine.unsettled().length === 0);
+      expect(engine.note("id-1")?.server.state).toBe("live");
+    }, () => new Promise((resolve) => { setTimeout(resolve, 50); }));
   });
 
   it("reports a retry timer that fails", async () => {

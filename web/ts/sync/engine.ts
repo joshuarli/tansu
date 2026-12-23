@@ -22,6 +22,7 @@ import { type Commit, Draft, type SyncStore } from "./store.js";
 
 const MAX_SENDS = 4;
 const READ_BATCH = 100;
+const FINISH_TIMEOUT_MS = 10_000;
 
 export type SyncEnd = { reason: "stopped" | "signedOut" | "incompatible"; error: unknown };
 
@@ -43,7 +44,8 @@ type Session = {
   client: V2VaultClient;
   signal: AbortSignal;
   fail: (error: unknown) => void;
-  tasks: Set<Promise<void>>;
+  requests: Set<Promise<void>>;
+  rests: Set<Promise<void>>;
 };
 
 /**
@@ -174,7 +176,8 @@ export class SyncEngine {
       client: api.forVault(serverInstanceId, vaultId, bootstrap.epoch),
       signal: scope.signal,
       fail,
-      tasks: new Set(),
+      requests: new Set(),
+      rests: new Set(),
     };
     this.session = session;
     if (signal.aborted) end();
@@ -191,10 +194,20 @@ export class SyncEngine {
       await Promise.race([events, failed]);
     } finally {
       this.session = null;
-      signal.removeEventListener("abort", end);
-      end();
-      await Promise.allSettled(session.tasks);
+      try {
+        await this.finishRequests(session);
+      } finally {
+        signal.removeEventListener("abort", end);
+        end();
+        await Promise.allSettled([...session.requests, ...session.rests]);
+      }
     }
+  }
+
+  /** Changes still reach the server on a network where every event stream breaks. */
+  private async finishRequests({ requests, signal }: Session): Promise<void> {
+    if (requests.size === 0) return;
+    await Promise.race([Promise.allSettled(requests), this.options.wait(FINISH_TIMEOUT_MS, signal)]);
   }
 
   /**
@@ -281,10 +294,10 @@ export class SyncEngine {
       })
       .finally(() => {
         for (const noteId of noteIds) this.busy.delete(noteId);
-        session.tasks.delete(task);
+        session.requests.delete(task);
         this.pump();
       });
-    session.tasks.add(task);
+    session.requests.add(task);
   }
 
   /** Tries the note again after a delay, so that one failing note does not hold up the others. */
@@ -297,10 +310,10 @@ export class SyncEngine {
       .catch(session.fail)
       .finally(() => {
         this.resting.delete(noteId);
-        session.tasks.delete(task);
+        session.rests.delete(task);
         this.pump();
       });
-    session.tasks.add(task);
+    session.rests.add(task);
   }
 
   private async send(session: Session, noteId: string): Promise<void> {
