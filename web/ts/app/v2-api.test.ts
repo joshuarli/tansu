@@ -90,6 +90,7 @@ describe("v2 API client", () => {
     const bootstrap = decodeV2VaultBootstrap({
       vault: { vaultId: "vault-1", name: "Notes", error: null },
       epoch: "epoch-1",
+      eventVersion: 0,
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
@@ -103,6 +104,7 @@ describe("v2 API client", () => {
     const bootstrap = decodeV2VaultBootstrap({
       vault: { vaultId: "vault-1", name: "Notes", error: null },
       epoch: "epoch-1",
+      eventVersion: 0,
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 2 },
@@ -116,6 +118,7 @@ describe("v2 API client", () => {
     const bootstrap = decodeV2VaultBootstrap({
       vault: { vaultId: "vault-1", name: "Notes", error: null },
       epoch: "epoch-1",
+      eventVersion: 0,
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
@@ -219,6 +222,7 @@ describe("v2 API client", () => {
     const bootstrap = {
       vault: { vaultId: "vault-1", name: "Notes", error: null },
       epoch: "epoch-1",
+      eventVersion: 0,
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
@@ -414,6 +418,7 @@ describe("v2 API client", () => {
     await expect(vaultWithResponse({
       vault: { vaultId: "vault-2", name: "Other", error: null },
       epoch: "epoch-1",
+      eventVersion: 0,
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
@@ -512,6 +517,7 @@ describe("v2 API client", () => {
         return jsonResponse({
           vault: { vaultId: "vault-1", name: "Notes", error: null },
           epoch: "epoch-1",
+          eventVersion: 0,
           notes: [],
           settings: settings(),
           searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
@@ -643,6 +649,46 @@ describe("a client bound to an epoch", () => {
     const request = { epoch: "epoch-1", revision: 4, state: { kind: "deleted" as const } };
     await expect(vaultWithResponse({ outcome: "deleted" }).recoverNote("note-1", request)).resolves.toStrictEqual({ outcome: "deleted" });
     await expect(vaultWithResponse({ outcome: "lost" }).recoverNote("note-1", request)).rejects.toBeInstanceOf(V2ProtocolError);
+  });
+});
+
+describe("a server that is not ready", () => {
+  it("retries a 5xx page that a proxy wrote", async () => {
+    const api = createV2ApiClient({ fetch: (async () => new Response("<h1>Bad gateway</h1>", { status: 502 })) as typeof fetch });
+    const error: unknown = await api.bootstrap().catch((error_: unknown) => error_);
+    expect(error).toBeInstanceOf(V2ApiError);
+    expect(isRetryableV2Error(error)).toBeTruthy();
+    const page = createV2ApiClient({ fetch: (async () => new Response("<h1>Sign in</h1>", { status: 200 })) as typeof fetch });
+    await expect(page.bootstrap()).rejects.toBeInstanceOf(V2ProtocolError);
+  });
+
+  it("decodes an unavailable vault", () => {
+    const error = { code: "vault_unavailable", vaultId: "vault-1", message: "The catalog is locked" };
+    expect(decodeV2ApiErrorResponse({ error })).toStrictEqual({ error });
+  });
+});
+
+describe("one event connection", () => {
+  it("delivers each event once, in order, and ends with the connection", async () => {
+    const event = (eventVersion: number, noteId: string) =>
+      `data: ${JSON.stringify({ eventVersion, resyncRequired: false, update: { kind: "noteDeleted", noteId } })}\n\n`;
+    const requests: string[] = [];
+    const api = createV2ApiClient({
+      fetch: (async (url: string) => {
+        requests.push(url);
+        return new Response(event(5, "old") + event(6, "a") + event(6, "a") + event(7, "b"), {
+          headers: responseHeaders("text/event-stream"),
+        });
+      }) as typeof fetch,
+    });
+    const seen: number[] = [];
+    await api.forVault("server-1", "vault-1").readEvents(5, async ({ eventVersion }) => {
+      await Promise.resolve();
+      seen.push(eventVersion);
+    }, new AbortController().signal);
+    expect(seen).toStrictEqual([6, 7]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain("/events?after=5");
   });
 });
 

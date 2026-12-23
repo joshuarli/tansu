@@ -586,6 +586,7 @@ function baseState(): State {
     vaults: [{ vaultId: VAULT_ID, name: "Main", error: null }, { vaultId: vaultId("vault-2"), name: "Work", error: null }],
     vault: { vaultId: VAULT_ID, name: "Main", error: null },
     epoch: "epoch-1",
+    eventVersion: 0,
     notes,
     settings: settings(),
     searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },

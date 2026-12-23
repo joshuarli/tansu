@@ -299,9 +299,10 @@ and do not decrease across restarts within one vault epoch. Reconnect
 with `after` set to the last event ID. The URL's `after` value takes precedence
 over `Last-Event-ID`. The server replays retained events or sends
 `resyncRequired: true`; clients then fetch the vault bootstrap
-and notes again. Each event also has a typed update. Resync status is derived
-from the update variant, so a normal event cannot serialize with
-`resyncRequired: true`.
+and notes again. The bootstrap's `eventVersion` is the last event that its note
+list includes, so a client that starts from the bootstrap reads events after it.
+Each event also has a typed update. Resync status is derived from the update
+variant, so a normal event cannot serialize with `resyncRequired: true`.
 `vaultChanged` carries metadata only for notes added or changed by import
 reconciliation; removed notes arrive as `noteDeleted`. Clients merge the
 changed metadata and remove only the IDs named by `noteDeleted`. If an event

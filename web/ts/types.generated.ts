@@ -33,7 +33,11 @@ export type V2VaultBootstrapResponse = { vault: V2VaultMeta,
 /**
  * Changes when the vault continues from a restored copy.
  */
-epoch: string, notes: Array<V2NoteMeta>, settings: Settings, searchStatus: SearchStatus, skippedEntries: Array<V2SkippedEntry>, };
+epoch: string, 
+/**
+ * The last event that `notes` includes. Later changes are in the event stream after it.
+ */
+eventVersion: number, notes: Array<V2NoteMeta>, settings: Settings, searchStatus: SearchStatus, skippedEntries: Array<V2SkippedEntry>, };
 
 export type V2SkippedEntry = { path: string, error: string, };
 

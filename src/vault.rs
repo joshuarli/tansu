@@ -1212,6 +1212,7 @@ impl VaultRuntime {
         Ok(V2VaultBootstrapResponse {
             vault: self.vault_meta(),
             epoch: self.epoch.clone(),
+            event_version: catalog.latest_vault_event_version()?,
             notes,
             settings: catalog.settings()?,
             search_status: SearchStatus {

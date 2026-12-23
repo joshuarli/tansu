@@ -380,6 +380,9 @@ pub struct V2VaultBootstrapResponse {
     pub vault: V2VaultMeta,
     /// Changes when the vault continues from a restored copy.
     pub epoch: String,
+    /// The last event that `notes` includes. Later changes are in the event stream after it.
+    #[ts(type = "number")]
+    pub event_version: u64,
     pub notes: Vec<V2NoteMeta>,
     pub settings: Settings,
     pub search_status: SearchStatus,
