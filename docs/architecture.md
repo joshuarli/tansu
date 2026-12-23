@@ -89,6 +89,21 @@ recheck and file replacement are not an atomic compare-and-swap. A process that
 writes the file between those steps, or through an open descriptor, can race
 Tansu. Use one writer per vault when that race matters.
 
+## Vault epochs
+
+A restore from backup rewinds a catalog's revisions and event versions, so the same
+number can name two different states. Each catalog therefore records an epoch and the
+identity (inode and creation time) of its database file. When a vault opens and the
+identity differs, the server begins a new epoch and records each note's revision,
+hash, and path as the base of the epoch that ended. A copied or moved database also
+begins an epoch, which costs clients one comparison and changes no notes.
+
+The base is what makes recovery safe. A client's copy with a later revision than the
+base is a write the restore lost, and the base text is the common ancestor for
+merging it. After each recovery the base moves to the recovered copy, so an older
+copy from another client is superseded. See
+[Recovery after a restore](api.md#recovery-after-a-restore).
+
 ## Imports from clients
 
 The server fetches no web pages. A saved link waits in the vault catalog until the

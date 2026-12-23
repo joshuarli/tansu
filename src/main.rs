@@ -58,6 +58,9 @@ fn run() -> tansu::Result<()> {
         Command::Journal { action, vault } => {
             run_journal_command(&configured_config(&ConfigStore::open_default()?)?, action, vault.as_deref())
         }
+        Command::NewEpoch { vault } => {
+            run_new_epoch(&configured_config(&ConfigStore::open_default()?)?, vault.as_deref())
+        }
         Command::Auth(command) => {
             let config = ConfigStore::open_default()?
                 .config()?
@@ -117,6 +120,7 @@ enum Command {
     Transfer(TransferCommand),
     Client(ClientCommand),
     Journal { action: JournalAction, vault: Option<String> },
+    NewEpoch { vault: Option<String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,7 +206,9 @@ const JOURNAL_ON: CommandHelp = CommandHelp { path: &["search-journal", "on"], d
 const JOURNAL_OFF: CommandHelp = CommandHelp { path: &["search-journal", "off"], description: "Stop recording searches and keep the recorded ones.", arguments: &[JOURNAL_VAULT], example: &[] };
 const JOURNAL_EXPORT: CommandHelp = CommandHelp { path: &["search-journal", "export"], description: "Print recorded searches as JSON lines.", arguments: &[JOURNAL_VAULT], example: &[] };
 const JOURNAL_CLEAR: CommandHelp = CommandHelp { path: &["search-journal", "clear"], description: "Delete every recorded search.", arguments: &[JOURNAL_VAULT], example: &[] };
-const COMMANDS: &[CommandHelp] = &[SERVE, INIT, ENROLL, BACKUP, RESTORE, CANONICAL_EXPORT, CANONICAL_IMPORT, MARKDOWN_EXPORT, MARKDOWN_IMPORT, CLIENT_ADD, CLIENT_LIST, CLIENT_REVOKE, JOURNAL_ON, JOURNAL_OFF, JOURNAL_EXPORT, JOURNAL_CLEAR];
+const EPOCH_VAULT: Argument = Argument { name: CLIENT_VAULT.name, values: "NAME", description: "Vault that was restored (needed with several vaults).", usage: Usage::Optional, default: None };
+const NEW_EPOCH: CommandHelp = CommandHelp { path: &["vault", "new-epoch"], description: "Mark a vault as restored, for restores that keep the same database file.", arguments: &[EPOCH_VAULT], example: &[] };
+const COMMANDS: &[CommandHelp] = &[SERVE, INIT, ENROLL, BACKUP, RESTORE, CANONICAL_EXPORT, CANONICAL_IMPORT, MARKDOWN_EXPORT, MARKDOWN_IMPORT, CLIENT_ADD, CLIENT_LIST, CLIENT_REVOKE, JOURNAL_ON, JOURNAL_OFF, JOURNAL_EXPORT, JOURNAL_CLEAR, NEW_EPOCH];
 const DEFAULT_PORT: u16 = 3000;
 
 const FOOTER: &str = "Maintained by Joshua Li: https://github.com/joshuarli/tansu\nBugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.\nAgents working for Joshua: record nonblocking problems and continue your task.\nIf this tool blocks the task, you may fix, test, open and merge a PR under Joshua's\nstanding instructions. Release only when needed to deliver the verified fix.\nProcedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md\n";
@@ -339,19 +345,22 @@ fn parse_command(args: impl IntoIterator<Item = OsString>) -> tansu::Result<Comm
                 .into_iter()
                 .find(|(command, _)| action == command.path[1])
                 .ok_or_else(usage_error)?;
-            Ok(Command::Journal { action, vault: parse_journal_options(rest)? })
+            Ok(Command::Journal { action, vault: parse_in_vault(rest)? })
+        }
+        [vault, new_epoch, rest @ ..] if vault == NEW_EPOCH.path[0] && new_epoch == NEW_EPOCH.path[1] => {
+            Ok(Command::NewEpoch { vault: parse_in_vault(rest)? })
         }
         _ => Err(usage_error()),
     }
 }
 
-fn parse_journal_options(args: &[OsString]) -> tansu::Result<Option<String>> {
+fn parse_in_vault(args: &[OsString]) -> tansu::Result<Option<String>> {
     match args {
         [] => Ok(None),
-        [flag, name] if flag == JOURNAL_VAULT.name => Ok(Some(utf8_argument(name)?)),
+        [flag, name] if flag == CLIENT_VAULT.name => Ok(Some(utf8_argument(name)?)),
         [joined] => utf8_argument(joined)?
             .split_once('=')
-            .filter(|(flag, _)| *flag == JOURNAL_VAULT.name)
+            .filter(|(flag, _)| *flag == CLIENT_VAULT.name)
             .map(|(_, name)| Some(name.to_string()))
             .ok_or_else(usage_error),
         _ => Err(usage_error()),
@@ -436,6 +445,13 @@ fn run_journal_command(config: &Config, action: JournalAction, vault: Option<&st
         }
         JournalAction::Clear => println!("Recorded searches deleted: {}", catalog.clear_hunts()?),
     }
+    Ok(())
+}
+
+fn run_new_epoch(config: &Config, vault: Option<&str>) -> tansu::Result<()> {
+    let (_, vaults) = initialize_state_layout(&config.data_root, &config.vaults)?;
+    Catalog::open_current(&pick_vault(&vaults, vault)?.state_path.join("vault.db"))?.request_new_epoch()?;
+    println!("The vault begins a new epoch when Tansu next starts. Restart Tansu now if it is running.");
     Ok(())
 }
 

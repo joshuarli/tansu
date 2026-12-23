@@ -89,6 +89,7 @@ describe("v2 API client", () => {
   it("decodes a vault bootstrap without server-side workspace state", () => {
     const bootstrap = decodeV2VaultBootstrap({
       vault: { vaultId: "vault-1", name: "Notes", error: null },
+      epoch: "epoch-1",
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
@@ -101,6 +102,7 @@ describe("v2 API client", () => {
   it("decodes the count of notes left out of the search index", () => {
     const bootstrap = decodeV2VaultBootstrap({
       vault: { vaultId: "vault-1", name: "Notes", error: null },
+      epoch: "epoch-1",
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 2 },
@@ -113,6 +115,7 @@ describe("v2 API client", () => {
   it("decodes skipped unreadable entries", () => {
     const bootstrap = decodeV2VaultBootstrap({
       vault: { vaultId: "vault-1", name: "Notes", error: null },
+      epoch: "epoch-1",
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
@@ -215,6 +218,7 @@ describe("v2 API client", () => {
   it("requires only current fields in vault bootstrap responses", () => {
     const bootstrap = {
       vault: { vaultId: "vault-1", name: "Notes", error: null },
+      epoch: "epoch-1",
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
@@ -263,6 +267,7 @@ describe("v2 API client", () => {
       { code: "api_version_unsupported", requestedVersion: null, supportedVersion: 2 },
       { code: "vault_not_found", vaultId: "vault-1" },
       { code: "server_instance_mismatch", expected: "server-1", received: "server-2" },
+      { code: "epoch_changed", epoch: "epoch-2" },
       { code: "mutation_id_reuse", mutationId: "mutation-1" },
       { code: "path_invalid", reason: "traversal" },
       { code: "path_collision", path: "note.md" },
@@ -406,6 +411,7 @@ describe("v2 API client", () => {
   it("rejects response identities and mutation ids that do not match the request", async () => {
     await expect(vaultWithResponse({
       vault: { vaultId: "vault-2", name: "Other", error: null },
+      epoch: "epoch-1",
       notes: [],
       settings: settings(),
       searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },
@@ -503,6 +509,7 @@ describe("v2 API client", () => {
       if (path.endsWith("/bootstrap")) {
         return jsonResponse({
           vault: { vaultId: "vault-1", name: "Notes", error: null },
+          epoch: "epoch-1",
           notes: [],
           settings: settings(),
           searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 0 },

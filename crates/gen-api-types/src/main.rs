@@ -84,6 +84,10 @@ fn main() {
     push::<SourceLease>(&mut output);
     push::<FinishSourceRequest>(&mut output);
     push::<FailSourceRequest>(&mut output);
+    push::<RecoveredState>(&mut output);
+    push::<RecoverNoteRequest>(&mut output);
+    push::<RecoverOutcome>(&mut output);
+    push::<RecoverNoteResponse>(&mut output);
     push::<ClueRequest>(&mut output);
     push::<ClueSource>(&mut output);
     push::<ClueCandidate>(&mut output);

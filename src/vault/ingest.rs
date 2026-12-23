@@ -12,11 +12,9 @@ use crate::api_types::{
 use crate::catalog::clients::ApiClient;
 use crate::catalog::imports::{ImportUrl, InvalidLink, LeaseStatus};
 use crate::catalog::{ProvenanceRow, generate_note_id, now_ms};
-use crate::paths::normalize_note_path;
 
 const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILE_NAME_BYTES: usize = 120;
-const MAX_NAME_ATTEMPTS: u32 = 1000;
 const MAX_ERROR_CHARS: usize = 500;
 const MAX_CLAIM_HOSTS: usize = 64;
 const MAX_KNOWN_ITEMS: usize = 100;
@@ -44,7 +42,7 @@ impl VaultRuntime {
         let mutation_id = generate_note_id();
         let Some(known) = catalog.imported_note(&item.source, &item.external_id)? else {
             let note_id = generate_note_id();
-            let path = self.free_import_path(&catalog, &item.title)?;
+            let path = self.free_path(&catalog, &format!("imports/{}.md", file_name(&item.title)))?;
             let response = self.create_locked(
                 catalog,
                 CreateIntent {
@@ -122,23 +120,6 @@ impl VaultRuntime {
             }
         }
         Ok(known)
-    }
-
-    fn free_import_path(&self, catalog: &crate::catalog::Catalog, title: &str) -> V2Result<String> {
-        let name = file_name(title);
-        for attempt in 1..=MAX_NAME_ATTEMPTS {
-            let candidate = if attempt == 1 {
-                format!("imports/{name}.md")
-            } else {
-                format!("imports/{name} {attempt}.md")
-            };
-            let path = normalize_note_path(&candidate)
-                .map_err(|reason| V2VaultError::Api(V2ApiErrorKind::PathInvalid { reason }))?;
-            if self.path_is_free(catalog, &path)? {
-                return Ok(path);
-            }
-        }
-        Err(V2VaultError::Api(V2ApiErrorKind::PathCollision { path: format!("imports/{name}.md") }))
     }
 
     pub fn save_link(&self, url: &str) -> V2Result<ImportRecord> {

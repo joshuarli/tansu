@@ -2,7 +2,7 @@ pub(crate) mod client;
 mod mcp;
 
 use crate::api_types::{
-    ClueRequest, SaveLinkRequest, SearchHunt, V2ApiErrorKind, V2ApiErrorResponse,
+    ClueRequest, RecoverNoteRequest, RecoverNoteResponse, SaveLinkRequest, SearchHunt, V2ApiErrorKind, V2ApiErrorResponse,
     V2CreateNoteRequest, V2DeleteNoteRequest, V2RenameNoteRequest, V2RestoreConflictRequest,
     V2RestoreRevisionRequest, V2SaveNoteDeltaRequest, V2SaveNoteRequest, V2SearchRequest,
     V2SettingsRequest,
@@ -147,6 +147,7 @@ fn v2_api_error_status(error: &V2ApiErrorKind) -> u16 {
         | V2ApiErrorKind::SourceHashMismatch { .. }
         | V2ApiErrorKind::BadRequest { .. } => 400,
         V2ApiErrorKind::ServerInstanceMismatch { .. }
+        | V2ApiErrorKind::EpochChanged { .. }
         | V2ApiErrorKind::ApiVersionUnsupported { .. }
         | V2ApiErrorKind::MutationIdReuse { .. }
         | V2ApiErrorKind::ImportLeaseLost { .. }
@@ -199,6 +200,17 @@ pub(crate) fn validate_v2_server_instance(
     })
 }
 
+pub(crate) fn validate_v2_epoch(
+    epoch: &str,
+    headers: &[(String, String)],
+) -> std::result::Result<(), V2ApiErrorKind> {
+    let mut received = headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("x-tansu-vault-epoch"));
+    if received.all(|(_, value)| value == epoch) {
+        return Ok(());
+    }
+    Err(V2ApiErrorKind::EpochChanged { epoch: epoch.to_string() })
+}
+
 fn dispatch_v2_api(app: &App, request: &HttpRequest) -> std::result::Result<HttpResponse, V2VaultError> {
     let path = request.path.split_once('?').map_or(request.path.as_str(), |(path, _)| path);
     if path == "/api/v2/health" {
@@ -232,6 +244,9 @@ fn dispatch_v2_api(app: &App, request: &HttpRequest) -> std::result::Result<Http
         .map_err(V2VaultError::Api)?;
     let parts = decoded_parts.iter().map(String::as_str).collect::<Vec<_>>();
     let method = request.method.as_str();
+    if !matches!(parts.as_slice(), ["bootstrap"] | ["notes", _, "recover"]) {
+        validate_v2_epoch(vault.epoch(), &request.headers).map_err(V2VaultError::Api)?;
+    }
     match (method, parts.as_slice()) {
         ("GET", ["bootstrap"]) => v2_json(200, &vault.v2_vault_bootstrap()?, "vault bootstrap"),
         ("GET", ["notes"]) => v2_json(200, &vault.v2_notes()?, "note list"),
@@ -257,6 +272,12 @@ fn dispatch_v2_api(app: &App, request: &HttpRequest) -> std::result::Result<Http
         ("POST", ["notes", note_id, "rename"]) => {
             let body = parse_v2_body::<V2RenameNoteRequest>(&request.body)?;
             v2_json(200, &vault.v2_rename_note(note_id, body)?, "renamed note")
+        }
+        ("POST", ["notes", note_id, "recover"]) => {
+            let body = parse_v2_body::<RecoverNoteRequest>(&request.body)?;
+            let started = Instant::now();
+            let outcome = record_operation("note.recover", started, |_| Vec::new(), vault.recover_note(note_id, &body))?;
+            v2_json(200, &RecoverNoteResponse { outcome }, "recovered note")
         }
         ("DELETE", ["notes", note_id]) => {
             let body = parse_v2_body::<V2DeleteNoteRequest>(&request.body)?;
@@ -606,6 +627,63 @@ mod tests {
         );
         assert_eq!(route_gap.status(), 501);
         assert!(String::from_utf8_lossy(route_gap.body()).contains("not_implemented"));
+    }
+
+    #[test]
+    fn v2_routes_refuse_an_earlier_epoch_until_the_client_recovers() {
+        let fixture = app_fixture(&[("One", &[("one.md", "# One\n")])]);
+        let (server_id, vault_id, earlier) = {
+            let app = fixture.app();
+            let vault_id = app.v2_bootstrap().vaults[0].vault_id.clone();
+            let epoch = app.vault_by_id(&vault_id).unwrap().epoch().to_string();
+            (app.server_instance_id().to_string(), vault_id, epoch)
+        };
+        let (_, resolved) =
+            crate::config::initialize_state_layout(&fixture.config.data_root, &fixture.config.vaults).unwrap();
+        let mut catalog = crate::catalog::Catalog::open_current(&resolved[0].state_path.join("vault.db")).unwrap();
+        catalog.request_new_epoch().unwrap();
+        drop(catalog);
+        let app = fixture.app();
+        let send = |method: &str, route: &str, epochs: &[&str], body: &[u8]| {
+            let headers: Vec<_> =
+                epochs.iter().map(|epoch| ("X-Tansu-Vault-Epoch".to_string(), (*epoch).to_string())).collect();
+            let path = format!("/api/v2/vaults/{vault_id}/{route}");
+            handle_v2_api(&app, &v2_request(method, &path, Some(&server_id), body, &headers), "req")
+        };
+
+        let bootstrap = send("GET", "bootstrap", &[&earlier], &[]);
+        assert_eq!(bootstrap.status(), 200);
+        let bootstrap: crate::api_types::V2VaultBootstrapResponse = deser_json::from_slice(bootstrap.body()).unwrap();
+        let current = bootstrap.epoch.as_str();
+        assert_ne!(current, earlier);
+
+        assert_eq!(send("GET", "notes", &[], &[]).status(), 200);
+        assert_eq!(send("GET", "notes", &[current], &[]).status(), 200);
+        for epochs in [&[earlier.as_str()][..], &[current, &earlier]] {
+            let refused = send("GET", "notes", epochs, &[]);
+            assert_eq!(refused.status(), 409);
+            let body = String::from_utf8_lossy(refused.body());
+            assert!(body.contains("epoch_changed") && body.contains(current), "{body}");
+        }
+
+        let content = "# Held by one client\n";
+        let recover = |epoch: &str, source_hash: &str| {
+            let body = deser_value::value!({
+                "epoch": epoch,
+                "revision": 7,
+                "state": { "kind": "live", "path": "held.md", "content": content, "sourceHash": source_hash }
+            });
+            send("POST", "notes/held-note/recover", &[], deser_json::to_string(&body).unwrap().as_bytes())
+        };
+        let source_hash = tansu_note_core::source_hash(content);
+        assert_eq!(recover(current, &source_hash).status(), 400);
+        assert_eq!(recover(&earlier, "blake3-v3:wrong").status(), 400);
+        for outcome in ["recovered", "superseded"] {
+            let recovered = recover(&earlier, &source_hash);
+            assert_eq!(recovered.status(), 200);
+            assert!(String::from_utf8_lossy(recovered.body()).contains(outcome));
+        }
+        assert_eq!(app.vault_by_id(&vault_id).unwrap().v2_open_note("held-note").unwrap().content, content);
     }
 
     #[test]

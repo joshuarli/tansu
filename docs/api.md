@@ -33,6 +33,15 @@ run before bootstrap and do not require that header. A client keys notes by
 `(serverInstanceId, vaultId, noteId)` and private browser state by that tuple
 plus its workspace ID.
 
+The vault bootstrap also returns the vault's `epoch`, an opaque value that changes
+when the server starts on a restored catalog. Revisions and event versions compare
+only within one epoch. A client that keeps notes between sessions sends
+`X-Tansu-Vault-Epoch: <epoch>` with vault requests and the event stream. If the
+epoch has changed, the server answers `409 epoch_changed` with the current one
+before it reads or writes anything. The bootstrap and recover routes ignore the
+header, and a request without it is not checked. The client then
+[recovers its notes](#recovery-after-a-restore).
+
 All vault routes use `/api/v2/vaults/:vaultId`. There is no active-vault index
 header. Authenticated deployments require a session for bootstrap and vault
 routes. `GET /api/v2/health` is public. In authenticated mode it still validates
@@ -157,6 +166,46 @@ Markdown after the asset write completes. Asset reads pass that name as the
 `name` query parameter and resolve it through the catalog to blob bytes (a
 mirror-only file is read through and registered on first access).
 
+### Recovery after a restore
+
+A restored catalog no longer has the writes accepted after the backup, but a client
+may still hold them. When a client finds that the epoch changed, it fetches the
+bootstrap and sends each note that differs to
+`POST .../notes/:noteId/recover`:
+
+```json
+{
+  "epoch": "<the epoch the client read the note in>",
+  "revision": 12,
+  "state": {
+    "kind": "live",
+    "path": "note.md",
+    "content": "# Title\n\nbody\n",
+    "sourceHash": "blake3-v3:..."
+  }
+}
+```
+
+`revision` is the last one the client read. For a note that was deleted, send
+`{ "kind": "deleted" }` with the last revision read before the deletion. Clients can
+recover the same notes in any order and repeat a request safely. The response is
+`{ "outcome": ... }`:
+
+- `superseded`: the server already has this text or a later one, so nothing changed.
+- `recovered`: the text is in the vault again. If the note was also edited after the
+  restore, the two edits were merged. A note the backup does not have returns with
+  its own ID. A note deleted after the restore returns as a new note.
+- `conflict`: the edits clash, so the note is unchanged and the client's text is a
+  conflict draft.
+- `deleted`: the note is deleted. A note edited after the restore is kept, with the
+  outcome `superseded`.
+
+A lost rename is repeated only if the note still has the path it had in the backup
+and the new path is free. The server remembers the last eight epochs of a vault. For
+an epoch it does not know, revisions cannot be compared, so text that is not in the
+note's history always becomes a conflict draft, and nothing is deleted. A request for
+the current epoch fails with `400 bad_request`.
+
 ### Previews
 
 `GET .../notes/:noteId/preview` returns `{ noteId, preview }`: the note body
@@ -237,7 +286,7 @@ notes.
 ### Events
 
 SSE IDs are monotonically increasing `eventVersion` values scoped to a vault
-and do not decrease across restarts with the same server identity. Reconnect
+and do not decrease across restarts within one vault epoch. Reconnect
 with `after` set to the last event ID. The URL's `after` value takes precedence
 over `Last-Event-ID`. The server replays retained events or sends
 `resyncRequired: true`; clients then fetch the vault bootstrap
