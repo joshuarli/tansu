@@ -185,6 +185,31 @@ fn a_token_works_only_on_client_routes_within_its_scopes_until_it_is_revoked() {
 }
 
 #[test]
+fn an_uploaded_image_is_stored_once_for_its_bytes() {
+    let server = Server::start();
+    let importer = format!("Bearer {}", server.add_client("extension", "import"));
+    let agent = format!("Bearer {}", server.add_client("agent", "save,read"));
+    let upload = |bearer: &str, kind: &str, body: &str| {
+        let headers = [("Authorization", bearer), ("Content-Type", kind)];
+        server.send("POST", "/api/v2/client/images", &headers, body)
+    };
+
+    let (status, first) = upload(&importer, "image/webp", "picture");
+    assert_eq!(status, 201, "{first}");
+    assert_eq!(upload(&importer, "image/webp", "picture"), (201, first.clone()));
+    let first: Value = deser_json::from_str(&first).unwrap();
+    let name = text(&first["name"]);
+    assert_eq!(text(&first["markdown"]), format!("![[{name}]]"));
+    assert_eq!(std::fs::read(server.root.path().join("notes").join(&name)).unwrap(), b"picture");
+    let (_, second) = upload(&importer, "image/webp", "another picture");
+    assert!(!second.contains(&name));
+
+    assert_eq!(upload(&agent, "image/webp", "picture").0, 403);
+    assert_eq!(upload(&importer, "image/png", "picture").0, 400);
+    assert_eq!(upload(&importer, "image/webp", "").0, 400);
+}
+
+#[test]
 fn a_server_fault_is_not_reported_as_a_bad_token() {
     let server = Server::start();
     let token = stdout(server.cli(&["client", "add", "agent", "--in-vault=Notes", "--scopes=read"])).trim().to_string();

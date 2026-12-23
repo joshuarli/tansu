@@ -48,8 +48,8 @@ compilation with `wasm-unsafe-eval` for the pasted-image encoder. JavaScript
 
 The browser extension and agents authenticate with a bearer token instead of a
 session. Each token belongs to one client in one vault and carries scopes: `save`
-queues links, `import` claims links and uploads notes, and `read` searches and opens
-notes. No scope can edit or delete a note you changed, change settings, or manage
+queues links, `import` claims links and uploads notes and images, and `read` searches
+and opens notes. No scope can edit or delete a note you changed, change settings, or manage
 clients. Only the local `tansu client` command creates and revokes tokens. A revoked
 token stops working on its next request.
 

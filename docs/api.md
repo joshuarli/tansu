@@ -248,6 +248,7 @@ one.
 | --- | --- | --- |
 | `GET /client` | any | Name, scopes, and vault of this token |
 | `POST /client/items` | `import` | Import 1 to 100 items |
+| `POST /client/images` | `import` | Store one WebP image for a later item |
 | `POST /client/imports` | `save` | Save a link to import later |
 | `POST /client/imports/claim` | `import` | Take the next pending link for the given hosts |
 | `POST /client/imports/:id/complete` | `import` | Upload the item for a claimed link |
@@ -272,6 +273,11 @@ saved items come back `unchanged`.
 | `keptEdited` | You edited the note, so the import left it alone |
 | `deleted` | You deleted the note, so the import did not bring it back |
 | `rejected` | The item is invalid, with a `message` |
+
+To import pictures, send each one first as an `image/webp` body to
+`POST /client/images`. The `201` answer holds the `markdown` that embeds it in an
+item. The same bytes always give the same `name`, so an item with pictures stays
+`unchanged` when you send it again.
 
 A restore from a canonical export does not record which notes are unedited, so later
 imports treat every restored note as edited.

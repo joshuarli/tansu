@@ -287,11 +287,7 @@ fn dispatch_v2_api(app: &App, request: &HttpRequest) -> std::result::Result<Http
             v2_json(200, &results, "search results")
         }
         ("POST", ["images"]) => {
-            if request_header(request, "content-type")?.as_deref() != Some("image/webp") {
-                return Err(V2VaultError::Api(V2ApiErrorKind::BadRequest {
-                    message: "image upload requires Content-Type: image/webp".to_string(),
-                }));
-            }
+            require_webp(request)?;
             let mutation_id = request_header(request, "x-tansu-mutation-id")?.ok_or_else(|| {
                 V2VaultError::Api(V2ApiErrorKind::BadRequest {
                     message: "missing X-Tansu-Mutation-Id".to_string(),
@@ -366,6 +362,15 @@ pub(crate) fn decode_path_segment(value: &str) -> std::result::Result<String, V2
         });
     }
     Ok(decoded)
+}
+
+fn require_webp(request: &HttpRequest) -> std::result::Result<(), V2VaultError> {
+    if request_header(request, "content-type")?.as_deref() == Some("image/webp") {
+        return Ok(());
+    }
+    Err(V2VaultError::Api(V2ApiErrorKind::BadRequest {
+        message: "image upload requires Content-Type: image/webp".to_string(),
+    }))
 }
 
 fn request_header(request: &HttpRequest, name: &str) -> std::result::Result<Option<String>, V2VaultError> {

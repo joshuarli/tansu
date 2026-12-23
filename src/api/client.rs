@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{mcp, parse_v2_body, record_operation, respond, v2_json};
+use super::{mcp, parse_v2_body, record_operation, require_webp, respond, v2_json};
 use crate::api_types::{
     ClaimImportRequest, ClaimImportResponse, ClientInfo, ClientScope, CompleteImportRequest,
     FailImportRequest, IngestOutcome, IngestRequest, IngestResponse, SaveLinkRequest,
@@ -80,6 +80,12 @@ fn dispatch(session: &ClientSession, request: &HttpRequest) -> Result<HttpRespon
             let results = body.items.iter().map(|item| vault.ingest_item(item)).collect();
             let results = record_operation("import.ingest", started, |results: &Vec<IngestOutcome>| outcome_counts(results), results)?;
             v2_json(200, &IngestResponse { results }, "ingest results")
+        }
+        ("POST", ["images"]) => {
+            session.require(ClientScope::Import)?;
+            require_webp(request)?;
+            let mutation_id = format!("client-image-{}", tansu_note_core::disk_hash(&request.body));
+            v2_json(201, &vault.v2_upload_image(&mutation_id, &request.body)?, "uploaded image")
         }
         ("POST", ["imports"]) => {
             session.require(ClientScope::Save)?;

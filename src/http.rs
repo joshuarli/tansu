@@ -903,7 +903,7 @@ async fn handle_client_request(
         Ok(body) => body,
         Err(error) => return body_error_response(error, &headers, state.limits).with_no_store().into_hyper(),
     };
-    let request = HttpRequest { method: parts.method.to_string(), path, headers: Vec::new(), body };
+    let request = HttpRequest { method: parts.method.to_string(), path, headers: header_pairs(&headers), body };
     let app = state.app.clone();
     let started = Instant::now();
     let worker_request_id = request_id.clone();
