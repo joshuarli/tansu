@@ -371,7 +371,7 @@ export class SyncEngine {
       for (const [noteId, { event, texts }] of answers) {
         const note = draft.get(noteId);
         if (note === undefined || (request !== undefined && !isSending(note, request))) continue;
-        if (event.kind === "read" && (note.base?.revision ?? 0) > event.version.revision) continue;
+        if (event.kind === "read" && isOlder(event.version, note)) continue;
         draft.apply(note, event, ...texts);
       }
     });
@@ -441,6 +441,11 @@ function writtenIds({ put, removed }: Commit): string[] {
 function receiveVersion(draft: Draft, note: Note, version: ServerVersion) {
   if (note.server.state === "live" && note.server.version.revision >= version.revision) return;
   draft.apply(note, { kind: "serverChanged", version });
+}
+
+/** Compares with the listed version, because a base can keep its revision from an earlier epoch. */
+function isOlder(version: ServerVersion, { server }: Note): boolean {
+  return server.state === "live" && server.version.revision > version.revision;
 }
 
 function hasSameVersion(note: Note, earlier: Note | undefined): boolean {

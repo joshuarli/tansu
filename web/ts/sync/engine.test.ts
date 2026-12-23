@@ -151,6 +151,25 @@ describe("the sync engine", () => {
     }, soon, store);
   });
 
+  it("reads a note whose restored version has a lower revision than the lost one", async () => {
+    const store = new MemorySyncStore();
+    let text = "lost";
+    const server = new FakeServer((path) => {
+      if (path === "/notes/n1/recover") return json({ outcome: "conflict" });
+      if (path !== "/notes/contents") return undefined;
+      return json({ documents: [{ meta: server.notes[0], content: text }], unavailable: [] });
+    });
+    server.notes = [await meta("n1", 5, text)];
+    await running(server, (engine) => until(() => engine.note("n1")?.base?.revision === 5), soon, store);
+    text = "restored";
+    server.epoch = "epoch-2";
+    server.notes = [await meta("n1", 2, text)];
+    await running(server, async (engine) => {
+      await until(() => engine.epoch === "epoch-2" && engine.unsettled().length === 0);
+      await expect(engine.text("n1")).resolves.toBe("restored");
+    }, soon, store);
+  });
+
   it("stops when the session has ended", async () => {
     const server = new FakeServer(() => json({ error: { code: "auth_required" } }, 401));
     await running(server, async (_engine, end) => {
