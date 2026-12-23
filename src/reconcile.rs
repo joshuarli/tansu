@@ -578,6 +578,7 @@ fn insert_unresolved(
         kind: NoteEventKind::Baseline,
         source: NoteEventSource::External,
         unresolved: Some(effective),
+        ingested_from: None,
     })?;
     if let Some((source, disk_bytes)) = content.filter(|(source, _)| !source.is_empty()) {
         history::write_snapshot_bytes(
@@ -631,6 +632,7 @@ fn insert_live_discovered_file(
             kind: NoteEventKind::Baseline,
             source: NoteEventSource::External,
             unresolved: None,
+            ingested_from: None,
         },
     )?;
     Ok(())

@@ -44,6 +44,27 @@ App responses restrict scripts to same-origin files and permit WebAssembly
 compilation with `wasm-unsafe-eval` for the pasted-image encoder. JavaScript
 `eval` is not permitted.
 
+## API clients
+
+The browser extension and agents authenticate with a bearer token instead of a
+session. Each token belongs to one client in one vault and carries scopes: `save`
+queues links, `import` claims links and uploads notes, and `read` searches and opens
+notes. No scope can edit or delete a note you changed, change settings, or manage
+clients. Only the local `tansu client` command creates and revokes tokens. A revoked
+token stops working on its next request.
+
+The token holds 256 random bits. The catalog stores only its BLAKE3 hash and
+compares hashes in constant time. The server checks `Host` and the token before it
+reads the request body. Client routes ignore cookies and `Origin` and send no CORS
+headers, so a web page cannot use your session through them. An extension reaches
+them with its host permission.
+
+Imported text comes from web pages and is untrusted. The MCP server tells agents to
+treat note content as data, but an agent with `read` can still be misled by a
+hostile page you saved. Give an agent only the scopes it needs. Tokens do not
+expire. Anyone who holds one can use it from any device that reaches the server
+until you revoke it.
+
 ## Extension import
 
 The page-side import receiver adds no server endpoint and no CORS access. It

@@ -1,5 +1,8 @@
+pub(crate) mod client;
+mod mcp;
+
 use crate::api_types::{
-    V2ApiErrorKind, V2ApiErrorResponse,
+    SaveLinkRequest, V2ApiErrorKind, V2ApiErrorResponse,
     V2CreateNoteRequest, V2DeleteNoteRequest, V2RenameNoteRequest, V2RestoreConflictRequest,
     V2RestoreRevisionRequest, V2SaveNoteDeltaRequest, V2SaveNoteRequest, V2SearchRequest,
     V2SettingsRequest,
@@ -22,8 +25,16 @@ struct HealthResponse {
 }
 
 pub fn handle_v2_api(app: &App, request: &HttpRequest, request_id: &str) -> HttpResponse {
+    respond(request, request_id, || dispatch_v2_api(app, request))
+}
+
+fn respond(
+    request: &HttpRequest,
+    request_id: &str,
+    dispatch: impl FnOnce() -> std::result::Result<HttpResponse, V2VaultError>,
+) -> HttpResponse {
     let started = Instant::now();
-    let response = match dispatch_v2_api(app, request) {
+    let response = match dispatch() {
         Ok(response) => response,
         Err(error) => v2_vault_error_response(error, request_id),
     };
@@ -45,7 +56,24 @@ fn http_operation(request: &HttpRequest) -> &'static str {
     if path == "/api/v2/bootstrap" {
         return "http.bootstrap";
     }
+    if let Some(route) = path.strip_prefix(client::PATH) {
+        return match route {
+            "/items" => "http.client.items",
+            "/imports" => "http.client.imports.save",
+            "/imports/claim" => "http.client.imports.claim",
+            "/mcp" => "http.client.mcp",
+            _ if route.ends_with("/complete") => "http.client.imports.complete",
+            _ if route.ends_with("/fail") => "http.client.imports.fail",
+            _ => "http.client",
+        };
+    }
     if path.starts_with("/api/v2/vaults/") {
+        if path.ends_with("/imports") {
+            return "http.vaults.imports";
+        }
+        if method == "GET" && path.ends_with("/tag-suggestions") {
+            return "http.vaults.notes.suggest_tags";
+        }
         if method == "POST" && path.ends_with("/search") {
             return "http.vaults.search";
         }
@@ -107,6 +135,7 @@ fn v2_api_error_status(error: &V2ApiErrorKind) -> u16 {
         V2ApiErrorKind::ServerInstanceMismatch { .. }
         | V2ApiErrorKind::ApiVersionUnsupported { .. }
         | V2ApiErrorKind::MutationIdReuse { .. }
+        | V2ApiErrorKind::ImportLeaseLost { .. }
         | V2ApiErrorKind::PathCollision { .. }
         | V2ApiErrorKind::SaveConflict { .. }
         | V2ApiErrorKind::UnresolvedNote { .. }
@@ -237,6 +266,14 @@ fn dispatch_v2_api(app: &App, request: &HttpRequest) -> std::result::Result<Http
         ("POST", ["notes", note_id, "conflicts", draft_id, "restore"]) => {
             let body = parse_v2_body::<V2RestoreConflictRequest>(&request.body)?;
             v2_json(200, &vault.v2_restore_conflict(note_id, parse_v2_id(draft_id)?, body)?, "restored conflict")
+        }
+        ("GET", ["notes", note_id, "tag-suggestions"]) => {
+            v2_json(200, &vault.suggest_tags(note_id)?, "tag suggestions")
+        }
+        ("GET", ["imports"]) => v2_json(200, &vault.recent_imports()?, "import list"),
+        ("POST", ["imports"]) => {
+            let body = parse_v2_body::<SaveLinkRequest>(&request.body)?;
+            v2_json(200, &vault.save_link(&body.url)?, "saved link")
         }
         ("GET", ["settings"]) => v2_json(200, &vault.v2_settings()?, "settings"),
         ("PUT", ["settings"]) => {

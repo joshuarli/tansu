@@ -16,6 +16,7 @@ impl Migration {
 
 const MIGRATIONS: &[Migration] = &[
     Migration { version: 1, sql: include_str!("migrations/0001_baseline.sql") },
+    Migration { version: 2, sql: include_str!("migrations/0002_ingest.sql") },
 ];
 
 pub fn apply(conn: &mut Connection) -> Result<()> {

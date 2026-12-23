@@ -57,6 +57,21 @@ fn main() {
     push::<V2SearchResponse>(&mut output);
     push::<V2ServerEventUpdate>(&mut output);
     push::<V2ServerEvent>(&mut output);
+    push::<ClientScope>(&mut output);
+    push::<ClientInfo>(&mut output);
+    push::<IngestItem>(&mut output);
+    push::<IngestRequest>(&mut output);
+    push::<IngestOutcome>(&mut output);
+    push::<IngestResponse>(&mut output);
+    push::<SaveLinkRequest>(&mut output);
+    push::<ImportState>(&mut output);
+    push::<ImportRecord>(&mut output);
+    push::<ClaimImportRequest>(&mut output);
+    push::<ImportClaim>(&mut output);
+    push::<ClaimImportResponse>(&mut output);
+    push::<CompleteImportRequest>(&mut output);
+    push::<FailImportRequest>(&mut output);
+    push::<TagSuggestions>(&mut output);
     push::<V2ApiErrorResponse>(&mut output);
     push::<V2ApiErrorKind>(&mut output);
 

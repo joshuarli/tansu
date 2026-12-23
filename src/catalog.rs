@@ -1,3 +1,6 @@
+pub mod clients;
+pub mod imports;
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -149,6 +152,15 @@ pub struct InsertNote<'a> {
     pub kind: NoteEventKind,
     pub source: NoteEventSource,
     pub unresolved: Option<UnresolvedReason>,
+    pub ingested_from: Option<&'a ProvenanceRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedNote {
+    pub note_id: String,
+    pub path: String,
+    pub deleted: bool,
+    pub imported_hash: Option<String>,
 }
 
 impl Catalog {
@@ -167,6 +179,37 @@ impl Catalog {
         )?;
         crate::migrations::apply(&mut conn)?;
         Ok(Self { conn })
+    }
+
+    pub fn open_current(path: &std::path::Path) -> Result<Self> {
+        if !path.is_file() {
+            return Err(Error::BadRequest(
+                "vault catalog does not exist; start the Tansu server once to create it".to_string(),
+            ));
+        }
+        let conn = Connection::open(path)?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;")?;
+        crate::migrations::require_current(&conn)?;
+        Ok(Self { conn })
+    }
+
+    pub fn imported_note(&self, source: &str, external_id: &str) -> Result<Option<ImportedNote>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT note_id, path, tombstoned, imported_hash FROM notes
+                 WHERE provenance_source=?1 AND provenance_external_id=?2 ORDER BY tombstoned LIMIT 1",
+                params![source, external_id],
+                |row| {
+                    Ok(ImportedNote {
+                        note_id: row.get(0)?,
+                        path: row.get(1)?,
+                        deleted: row.get(2)?,
+                        imported_hash: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     pub fn insert_note(&mut self, note: InsertNote<'_>) -> Result<String> {
@@ -331,8 +374,8 @@ impl Catalog {
         let seq = current.meta.seq + 1;
         let now = now_ms();
         tx.execute(
-            "UPDATE notes SET title=?2, tags_json=?3, seq=?4, content_hash=?5, visible_hash=?6, updated_at_ms=?7, tombstoned=0, unresolved_reason=NULL WHERE note_id=?1",
-            params![note_id, title, deser_json::to_string(&tags)?, seq, source_hash, visible_hash_before_materialization, now],
+            "UPDATE notes SET title=?2, tags_json=?3, seq=?4, content_hash=?5, visible_hash=?6, updated_at_ms=?7, tombstoned=0, unresolved_reason=NULL, imported_hash=CASE WHEN ?8 THEN ?5 ELSE imported_hash END WHERE note_id=?1",
+            params![note_id, title, deser_json::to_string(&tags)?, seq, source_hash, visible_hash_before_materialization, now, matches!(source, NoteEventSource::Import)],
         )?;
         tx.execute(
             "INSERT INTO note_events(note_id, seq, kind, source, path, content_hash, created_at_ms) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -1207,6 +1250,18 @@ fn insert_note_tx(tx: &Transaction<'_>, note_id: &str, note: InsertNote<'_>) -> 
             unresolved
         ],
     )?;
+    if let Some(provenance) = note.ingested_from {
+        tx.execute(
+            "UPDATE notes SET provenance_source=?2, provenance_external_id=?3, provenance_captured_at_ms=?4, provenance_original_url=?5, imported_hash=content_hash WHERE note_id=?1",
+            params![
+                note_id,
+                provenance.source,
+                provenance.external_id,
+                provenance.captured_at_ms,
+                provenance.original_url
+            ],
+        )?;
+    }
     tx.execute(
         "INSERT INTO note_events(note_id, seq, kind, source, path, content_hash, created_at_ms) VALUES(?1, 1, ?2, ?3, ?4, ?5, ?6)",
         params![
@@ -1475,6 +1530,7 @@ mod tests {
                 kind: NoteEventKind::Baseline,
                 source: NoteEventSource::External,
                 unresolved: None,
+                ingested_from: None,
             })
             .unwrap();
         catalog
@@ -1491,6 +1547,7 @@ mod tests {
                 kind: NoteEventKind::Create,
                 source: NoteEventSource::User,
                 unresolved: None,
+                ingested_from: None,
             })
             .unwrap();
     }
@@ -1524,6 +1581,7 @@ mod tests {
                 kind: NoteEventKind::Create,
                 source: NoteEventSource::User,
                 unresolved: None,
+                ingested_from: None,
             })
             .unwrap();
         (dir, catalog, note_id)

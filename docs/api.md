@@ -5,7 +5,8 @@ Rust DTOs in `crates/tansu-api-types/src/lib.rs` are the source of truth. Genera
 The transport accepts HTTP/1 and cleartext HTTP/2 prior knowledge; it
 does not support h2c upgrades.
 
-Browser extension import uses no HTTP endpoint. See [extension import](extension-import.md).
+Tools other than the web app use the [client API](#client-api). Loupe does not use it
+yet. See [extension import](extension-import.md).
 
 ## Service health
 
@@ -48,8 +49,11 @@ and response DTOs are in [API types](../crates/tansu-api-types/src/lib.rs).
 
 Tag suggestions use the existing vault-scoped search route and canonical note
 metadata. Choosing a suggestion edits tags frontmatter in the browser; the
-normal note save carries that change. There is no tag-suggestion endpoint or
-separate metadata write.
+normal note save carries that change. There is no separate metadata write.
+`GET .../notes/:noteId/tag-suggestions` returns up to five tags the vault already
+uses that the note mentions but does not have, as `{ tags }`. Title mentions rank
+before body mentions. The server computes the list for each request and never
+applies a tag.
 
 Bootstrap includes each vault's name and nullable `error`. A vault that failed
 to open remains listed with its error; its routes return `503 vault_unavailable`.
@@ -228,6 +232,75 @@ session cookie.
 `GET /api/v2/auth/session` returns `authenticated`, `verifiedAt`, and
 `expiresAt` for the current session. It is available before bootstrap so the
 app can determine whether to show login.
+
+### Client API
+
+The client API lives under `/api/v2/client`. The browser extension uses it to
+import, and agents use it to save links and search. A client sends
+`Authorization: Bearer TOKEN`. The token names its vault, so client routes take no
+`vaultId` and no `X-Tansu-Server-Instance`. They ignore cookies, and no other route
+accepts a bearer token. A missing, wrong, or revoked token gets `auth_required`.
+A token without the route's scope gets `forbidden`.
+[Deployment](deployment.md#connect-an-extension-or-an-agent) shows how to create
+one.
+
+| Route | Scope | Purpose |
+| --- | --- | --- |
+| `GET /client` | any | Name, scopes, and vault of this token |
+| `POST /client/items` | `import` | Import 1 to 100 items |
+| `POST /client/imports` | `save` | Save a link to import later |
+| `POST /client/imports/claim` | `import` | Take the next pending link for the given hosts |
+| `POST /client/imports/:id/complete` | `import` | Upload the item for a claimed link |
+| `POST /client/imports/:id/fail` | `import` | Report that a claimed link could not be fetched |
+| `POST /client/mcp` | per tool | [MCP](#mcp) |
+
+#### Items
+
+Every item becomes its own note at `imports/<title>.md`, with a number added when
+that path is taken. `source` and `externalId` together identify the item, so the same
+video reached through two links is one item. `markdown` is at most 8 MiB and is
+stored as sent. Each item gets its own result, and one rejected item does not stop
+the others:
+
+| Result | Meaning |
+| --- | --- |
+| `created` | A new note holds the item |
+| `updated` | The source changed and you had not edited the note |
+| `unchanged` | The note already holds this content |
+| `keptEdited` | You edited the note, so the import left it alone |
+| `deleted` | You deleted the note, so the import did not bring it back |
+| `rejected` | The item is invalid, with a `message` |
+
+A restore from a canonical export does not record which notes are unedited, so later
+imports treat every restored note as edited.
+
+#### Saved links
+
+Saving a link records a pending import and returns it. Saving the same link again
+returns the existing record, and retries it when it had failed. The fragment is
+dropped before links are compared. The web app uses `GET` and
+`POST /api/v2/vaults/:vaultId/imports` for the 100 most recent imports and for
+saving a link.
+
+A claim holds a link for five minutes under a `leaseId`. When the client dies, the
+lease expires and another client can claim the link. Completing or failing an
+import with a lease that is no longer held returns `409 import_lease_lost`.
+Completing the same lease twice returns the first result. A retryable failure waits
+1, 4, 16, then 64 minutes. After five attempts, or a failure that is not retryable,
+the import is `failed` and keeps its error.
+
+#### MCP
+
+`POST /client/mcp` is a stateless MCP Streamable HTTP endpoint for protocol versions
+`2025-06-18` and `2025-11-25`. It answers each request with JSON and opens no
+stream. `tools/list` shows only the tools the token's scopes allow.
+
+| Tool | Scope | Purpose |
+| --- | --- | --- |
+| `search_notes` | `read` | Search the vault |
+| `get_note` | `read` | Read one note as Markdown |
+| `save_link` | `save` | Save a link to import |
+| `get_import` | `save` | Check a saved link |
 
 ### Errors
 

@@ -105,13 +105,20 @@ write, snapshot, and conflict contracts in [API](api.md) hold, with tests.
 
 Prove the whole import path with one source, YouTube.
 
+### Status
+
+In progress since 2026-12-23. The server side works: catalog migrations, scoped
+client tokens, safe repeated imports, the pending-import queue, tag suggestions,
+and the MCP server. [API](api.md#client-api) describes the contract. The extension
+work and the live run remain.
+
 ### How an import works
 
 1. You save a link from the extension, the web app, or an agent.
 2. The server records a pending import.
 3. The extension claims it, fetches the page with your browser session, and
    uploads the content with its provenance and a dedup key.
-4. The server creates one note, then queues enrichment.
+4. The server creates one note.
 
 The extension also starts imports itself, from the page you are on or on a
 schedule. The ingest API is the only way in, and each source is a module inside
@@ -130,8 +137,8 @@ cookies.
   scoped to each client and can be revoked.
 - Keep repeated imports safe. Importing an item again creates no duplicate,
   never overwrites your edits, and never brings back a note you deleted.
-- Add a job queue with leases for pending imports and enrichment, so a second
-  runner is safe and a runner that dies loses its job to another.
+- Add a queue with leases for pending imports, so a second runner is safe and a
+  runner that dies loses its job to another.
 - Connect `extension-suite` to the ingest API and import YouTube videos with the
   existing `youtube-transcript-core`.
 - Store the transcript word for word, organized by the video's own chapters with
@@ -166,7 +173,7 @@ must match.
   memory. Real hunts are the primary measure, because simulated memories do not
   fail the way human ones do.
 - Let a strong note match when some query words are missing or wrong.
-- Run enrichment as derived state on the phase 2 job queue: entities, distinctive
+- Run enrichment as derived state on a queue with leases, like the phase 2 imports: entities, distinctive
   phrases, image captions and OCR text, embeddings, and an authored-or-clipped
   label from edit history, paste origin, and source. A failed enrichment never
   rejects a write.

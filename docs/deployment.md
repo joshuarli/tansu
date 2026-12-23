@@ -100,7 +100,7 @@ A deploy replaces only the release directory and the OpenRC/conf files. It
 never replaces `/var/lib/tansu` (settings, data, vault, auth state), the
 host's Tailscale identity, or the Stats agent installation. A rollback
 reuses the retained release and the existing data; it does not downgrade the
-data schema, so restore a backup if an older binary cannot open newer state.
+data schema. See [Roll back a release](#roll-back-a-release).
 
 The server's readiness URL is `GET /api/v2/health`; it reports the active
 release. A failed validation leaves the previous release and data untouched.
@@ -229,6 +229,28 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work alpine:edge \
   sh scripts/auth-recovery-drill.sh /work/.work/dist/x86_64-unknown-linux-musl/tansu
 ```
 
+## Connect an extension or an agent
+
+Each client gets its own token, so you can revoke one without touching the others.
+Run the command on the server host as the user that runs Tansu. The server can
+keep running, but it must have started once on the current release:
+
+```sh
+tansu client add extension --scopes save,import
+tansu client add agent --scopes save,read
+```
+
+The command prints the token once. With several vaults, add `--in-vault NAME`.
+`tansu client list` shows every client without its token, and
+`tansu client revoke CLIENT_ID` stops one at once. The
+[client API](api.md#client-api) lists what each scope allows.
+
+Point an MCP client that can send headers at
+`https://HOST/api/v2/client/mcp` with `Authorization: Bearer TOKEN`. The client must
+be able to reach the server, so a server that is only on your tailnet works with
+agents on your devices and not with hosted ones such as ChatGPT. Tansu does not
+support OAuth sign-in for MCP.
+
 ## Back up and restore Tansu state
 
 Stop Tansu and other vault writers before copying state. Back up these items
@@ -274,11 +296,13 @@ against the digests recorded when it was installed, switches
 restarts both OpenRC services and probes for the release.
 The release that was active is retained, so a second rollback can return to it.
 
-A rollback runs the older binary against the current data. Tansu may update its
-SQLite schema when a newer release opens app data, and it does not guarantee
-that a newer catalog can be opened by an older binary. Back up and restore the
-data if the schema needs to move backwards; the release rollback alone does not
-downgrade persistent state.
+A rollback runs the older binary against the current data. Tansu applies pending
+catalog migrations when it starts. There are no down migrations, and a release
+refuses a catalog whose schema is newer than it supports. The files in
+`src/migrations/` show whether a release changes the schema. Before you deploy one
+that does, back up the data. To roll back past it, restore that backup too.
+Releases before migrations existed do not check the schema and can open a newer
+catalog.
 
 ### Restore from a backup
 

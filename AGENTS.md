@@ -42,6 +42,7 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 - `make test`: TypeScript unit and Rust workspace tests; cold 701.79s, warm 71.71s (busy host).
 - `make lint`: generated types, TypeScript lint, and Rust clippy for x86_64 Linux musl; cold 718.42s (busy host).
 - `make test-e2e-chromium` / `make test-e2e-webkit`: browser integration; use one worker.
+- Client API, MCP and `tansu client`, end to end: `tests/client_api.rs`; import rules: `src/vault/ingest.rs` tests.
 - CLI flags, help, usage and settings or auth runtime error exits: `tests/cli_help.rs`; serving startup failures: none.
 - HTTP API and JSON wire formats: `src/api.rs` route tests; authentication and origin: `src/http.rs` tests.
 - Markdown, note identity, snapshots and conflicts: `src/vault.rs` tests; file and asset paths: `src/paths.rs` tests.
