@@ -11,24 +11,26 @@ describe("search metrics", () => {
 
   it("hunts come from journal exports or simulated query and target pairs", () => {
     const journal = { queries: [{ query: "salmon", atMs: 1, shown: [] }], opened: { noteId: "n1", atMs: 2 } };
-    const text = [journal, { ...journal, opened: null }, { query: "that fish", target: "fish.md" }]
+    const gone = { ...journal, opened: { noteId: "deleted", atMs: 2 } };
+    const text = [journal, { ...journal, opened: null }, gone, { query: "that fish", target: "fish.md" }]
       .map((hunt) => JSON.stringify(hunt))
       .join("\n");
-    expect(parseHunts(text)).toStrictEqual([
-      { query: "salmon", target: { noteId: "n1" } },
-      { query: "that fish", target: { path: "fish.md" } },
+    expect(parseHunts(text, new Map([["n1", "Salmon.md"]]))).toStrictEqual([
+      { query: "salmon", target: "Salmon.md" },
+      { query: "that fish", target: "fish.md" },
     ]);
-    expect(() => parseHunts('{"query":"no target"}')).toThrow("hunt 1");
+    expect(() => parseHunts('{"query":"no target"}', new Map())).toThrow("hunt 1");
+    expect(() => parseHunts(JSON.stringify(journal), new Map())).toThrow("--catalog");
   });
 
   it("ranks start at one and a missing note scores nothing", () => {
     const hits = [
-      { identity: { kind: "canonical", noteId: "a" }, path: "a.md" },
-      { identity: { kind: "canonical", noteId: "b" }, path: "b.md" },
+      { path: "a.md" },
+      { path: "b.md" },
     ];
-    expect(rankOf(hits, { path: "b.md" })).toBe(2);
-    expect(rankOf(hits, { noteId: "a" })).toBe(1);
-    expect(rankOf(hits, { noteId: "c" })).toBeNull();
+    expect(rankOf(hits, "b.md")).toBe(2);
+    expect(rankOf(hits, "a.md")).toBe(1);
+    expect(rankOf(hits, "c.md")).toBeNull();
     expect(summarize([1, 2, null, 7], [4, 1, 3, 2])).toStrictEqual({
       hunts: 4,
       mrr: (1 + 1 / 2 + 1 / 7) / 4,

@@ -272,6 +272,13 @@ fn the_search_journal_records_hunts_only_while_it_is_on() {
     assert_eq!(record(&hunt), (200, value!({ "recorded": false })));
     journal("on");
     assert_eq!(record(&hunt), (200, value!({ "recorded": true })));
+    let vault = path.strip_suffix("/search/hunts").unwrap();
+    let (_, opened) = web("GET", &format!("{vault}/bootstrap"), &instance, &value!({}));
+    let mut stale = opened["settings"].clone();
+    stale["searchJournal"] = value!(false);
+    let save = value!({ "mutationId": "stale-tab", "settings": stale });
+    let (status, saved) = web("PUT", &format!("{vault}/settings"), &instance, &save);
+    assert_eq!((status, saved["settings"]["searchJournal"].as_bool()), (200, Some(true)), "{saved:?}");
     let query = |text: &str| value!({ "query": text, "atMs": 1, "shown": [] });
     for refused in [
         value!({ "queries": [], "opened": null }),

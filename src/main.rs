@@ -329,13 +329,16 @@ fn parse_command(args: impl IntoIterator<Item = OsString>) -> tansu::Result<Comm
             Ok(Command::Client(ClientCommand::Revoke { client_id: utf8_argument(client_id)? }))
         }
         [journal, action, rest @ ..] if journal == JOURNAL_ON.path[0] => {
-            let action = match action.to_str() {
-                Some("on") => JournalAction::On,
-                Some("off") => JournalAction::Off,
-                Some("export") => JournalAction::Export,
-                Some("clear") => JournalAction::Clear,
-                _ => return Err(usage_error()),
-            };
+            let actions = [
+                (JOURNAL_ON, JournalAction::On),
+                (JOURNAL_OFF, JournalAction::Off),
+                (JOURNAL_EXPORT, JournalAction::Export),
+                (JOURNAL_CLEAR, JournalAction::Clear),
+            ];
+            let (_, action) = actions
+                .into_iter()
+                .find(|(command, _)| action == command.path[1])
+                .ok_or_else(usage_error)?;
             Ok(Command::Journal { action, vault: parse_journal_options(rest)? })
         }
         _ => Err(usage_error()),

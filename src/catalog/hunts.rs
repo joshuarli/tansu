@@ -18,6 +18,16 @@ impl Catalog {
         Ok(())
     }
 
+    pub fn save_settings_keeping_journal(&mut self, settings: ValidatedSettings) -> Result<ValidatedSettings> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let settings = settings.with_search_journal(self.settings()?.search_journal);
+        self.write_settings(&settings)?;
+        tx.commit()?;
+        self.set_search_dirty(true, false)?;
+        self.advance_sync()?;
+        Ok(settings)
+    }
+
     pub fn record_hunt(&mut self, hunt: &SearchHunt) -> Result<()> {
         let hunt = deser_json::to_string(hunt)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

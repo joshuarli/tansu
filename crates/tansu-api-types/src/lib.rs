@@ -141,6 +141,12 @@ impl ValidatedSettings {
     pub fn into_settings(self) -> Settings {
         self.0
     }
+
+    #[must_use]
+    pub fn with_search_journal(mut self, enabled: bool) -> Self {
+        self.0.search_journal = enabled;
+        self
+    }
 }
 
 impl TryFrom<Settings> for ValidatedSettings {

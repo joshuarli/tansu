@@ -1,15 +1,18 @@
-export function parseHunts(text) {
+export function parseHunts(text, notePaths) {
   return text
     .split("\n")
     .filter((line) => line.trim() !== "")
     .map((line, index) => {
       const hunt = JSON.parse(line);
       if (typeof hunt.query === "string" && typeof hunt.target === "string") {
-        return { query: hunt.query, target: { path: hunt.target } };
+        return { query: hunt.query, target: hunt.target };
       }
-      if (Array.isArray(hunt.queries) && hunt.queries.length > 0) {
-        if (hunt.opened === null) return null;
-        return { query: firstAttempt(hunt.queries.map((item) => item.query)), target: { noteId: hunt.opened.noteId } };
+      if (Array.isArray(hunt.queries) && hunt.queries.length > 0 && hunt.opened !== undefined) {
+        if (hunt.opened !== null && notePaths.size === 0) {
+          throw new Error(`hunt ${index + 1} names its note by id: pass --catalog`);
+        }
+        const target = notePaths.get(hunt.opened?.noteId);
+        return target === undefined ? null : { query: firstAttempt(hunt.queries.map((item) => item.query)), target };
       }
       throw new Error(`hunt ${index + 1} is neither a journal entry nor {"query", "target"}`);
     })
@@ -22,9 +25,7 @@ export function firstAttempt(queries) {
 }
 
 export function rankOf(hits, target) {
-  const index = hits.findIndex((hit) =>
-    target.noteId === undefined ? hit.path === target.path : hit.identity.noteId === target.noteId,
-  );
+  const index = hits.findIndex((hit) => hit.path === target);
   return index === -1 ? null : index + 1;
 }
 

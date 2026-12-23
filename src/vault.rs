@@ -1292,7 +1292,7 @@ impl VaultRuntime {
         })?;
         let excluded_folders_changed =
             catalog.settings()?.excluded_folders != settings.as_settings().excluded_folders;
-        catalog.save_settings(&settings)?;
+        let settings = catalog.save_settings_keeping_journal(settings)?;
         let response = V2SettingsResponse {
             mutation_id: request.mutation_id.clone(),
             settings: settings.into_settings(),

@@ -59,7 +59,7 @@ vault and reports how high the wanted note ranked:
 
 ```sh
 tansu search-journal export > .work/tmp/hunts.jsonl
-node bench/search-eval.mjs --vault VAULT --state STATE --hunts .work/tmp/hunts.jsonl \
+node bench/search-eval.mjs --vault VAULT --catalog STATE/vault.db --hunts .work/tmp/hunts.jsonl \
   --binary target/debug/tansu --baseline-binary OLD_BINARY --misses
 ```
 
@@ -70,8 +70,8 @@ first query the owner finished typing. It prints the mean reciprocal rank
 request times. With a baseline binary it lists every hunt whose rank changed.
 Tune on one part of the hunts and run the rest once, at the end.
 
-Pass `--state` for journal rows, which name notes by ID. Hunts and vaults are
-private: keep them under `.work/tmp/` and out of commits.
+Journal rows name notes by ID, so they need `--catalog`, the catalog of the vault
+they came from. Rows whose note is gone are skipped. Hunts and vaults are private: keep them under `.work/tmp/` and out of commits.
 
 ## Coverage and mutation analysis
 

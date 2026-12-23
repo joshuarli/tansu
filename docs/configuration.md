@@ -25,7 +25,8 @@ App-wide settings contain registered vault names and paths, plus optional
 authentication settings. Per-vault settings live in each vault's SQLite
 catalog and include excluded folders, search weights, autosave delay, undo
 history size, image quality, and `searchJournal`. The search journal is off by
-default; turn it on with `tansu search-journal on`. Server limits are in `crates/tansu-api-types/src/lib.rs`; the
+default. Only `tansu search-journal on` and `off` change it: a settings write over
+HTTP keeps the stored value, so a stale tab cannot switch it. Server limits are in `crates/tansu-api-types/src/lib.rs`; the
 client policy is in `web/ts/app/settings-policy.ts`, and
 `web/ts/app/settings-policy.test.ts` checks that their ranges agree. Invalid
 settings are rejected before persistence by both HTTP and Rust callers.
