@@ -26,6 +26,7 @@ pub mod http;
 pub mod embedded_assets;
 pub mod links;
 pub mod logging;
+pub mod migrations;
 pub mod paths;
 pub mod reconcile;
 pub mod search;
