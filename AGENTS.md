@@ -9,7 +9,7 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 
 - Each tenant belongs to one person. Tansu has no sharing, teams, or multi-member tenants.
 - `noteId` is durable identity. `path` is mutable metadata.
-- Every accepted content-changing write has a full recoverable snapshot. Stale saves preserve canonical content and create conflict drafts.
+- Every accepted content-changing write has a full recoverable snapshot. A stale save merges only when its request asks for it and the two edits do not touch the same text. Every other stale save preserves canonical content and creates a conflict draft.
 - Search is derived state. Indexing failures cannot reject accepted writes.
 - External file changes import at startup and at per-note write boundaries; there is no watcher. Search and SSE freshness never roll back accepted writes.
 - V1 frontmatter support is tags-only. Markdown files contain no hidden Tansu IDs.
@@ -45,6 +45,7 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 - CLI flags, help, usage and settings or auth runtime error exits: `tests/cli_help.rs`; serving startup failures: none.
 - HTTP API and JSON wire formats: `src/api.rs` route tests; authentication and origin: `src/http.rs` tests.
 - Markdown, note identity, snapshots and conflicts: `src/vault.rs` tests; file and asset paths: `src/paths.rs` tests.
+- Merge of concurrent edits: `crates/tansu-note-core/src/merge.rs` tests and the Lean proof (`make test-formal`).
 - Search query and indexing: `crates/tansu-search/src/search.rs` tests; index failure isolation: `src/vault.rs` tests.
 - Editor behavior: `web/ts/editor/tests/`; Loupe reader: `extension-loupe/test/` and `make test-loupe-browser`; saving from the browser: `joshuarli/extensions`.
 - Configuration and history formats: `src/config.rs` and `src/history.rs` tests; complete format compatibility: none.

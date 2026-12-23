@@ -130,6 +130,16 @@ Content-Type: application/json
 }
 ```
 
+A save or delta save may send `"merge": true`. When its precondition is stale,
+the server then merges the submitted text with the current note, using the
+snapshot named by `baseSourceHash` as the common base. Edits that do not touch
+the same or adjoining text are combined and the outcome is `accepted`. The
+returned `sourceHash` then differs from the submitted one, and the client reads
+the note to get the merged text. The server also keeps a snapshot of the
+submitted text, so the client can use that hash as `baseSourceHash` for its next
+save. Edits that clash, or a base the server does not hold, give `conflict` as
+without the flag.
+
 Note create, save, delta, rename, delete, and restore responses use
 `V2MutationResponse`. Its `outcome` is a discriminated union:
 `accepted` includes the resulting note metadata when applicable;

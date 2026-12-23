@@ -457,6 +457,9 @@ pub struct V2SaveNoteRequest {
     pub precondition: V2NotePrecondition,
     pub content: String,
     pub source_hash: String,
+    #[deser(default, skip_serializing_if = is_false)]
+    #[ts(as = "Option<bool>", optional)]
+    pub merge: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -468,6 +471,13 @@ pub struct V2SaveNoteDeltaRequest {
     pub precondition: V2NotePrecondition,
     pub source_hash: String,
     pub edits: Vec<TextEdit>,
+    #[deser(default, skip_serializing_if = is_false)]
+    #[ts(as = "Option<bool>", optional)]
+    pub merge: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

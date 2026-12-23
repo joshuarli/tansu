@@ -44,7 +44,7 @@ use crate::search::{SearchIndex, dirty_note_snapshot};
 use crate::tags::parse_markdown;
 use crate::{Error, Result};
 use tansu_note_core::{
-    MutationIdError, NoteState, NoteUnavailable, PreconditionMismatch, SaveVerdict, SourceDocument,
+    MutationIdError, NoteState, NoteUnavailable, PreconditionMismatch, SavePlan, SaveVerdict, SourceDocument,
     SourceNotLf, SubmittedSource, SubmittedSourceError, plan_save, validate_mutation_id,
 };
 use tansu_search::{SearchMode, MAX_OVERLAY_BYTES, MAX_OVERLAY_NOTES};
@@ -73,6 +73,7 @@ struct SaveIntent<'a> {
     mutation_id: &'a str,
     precondition: &'a V2NotePrecondition,
     submitted: &'a SubmittedSource,
+    merge: bool,
     payload_hash: &'a str,
     kind: &'a str,
     source: NoteEventSource,
@@ -1476,6 +1477,7 @@ impl VaultRuntime {
             &request.mutation_id,
             &request.precondition,
             &submitted,
+            request.merge,
             &payload_hash,
             "save",
         )
@@ -1511,6 +1513,7 @@ impl VaultRuntime {
             &request.mutation_id,
             &request.precondition,
             &submitted,
+            request.merge,
             &payload_hash,
             "save_delta",
         )
@@ -1547,6 +1550,7 @@ impl VaultRuntime {
             &request.mutation_id,
             &request.precondition,
             &SubmittedSource::from_stored(&content),
+            false,
             &payload_hash,
             "restore_revision",
         )
@@ -1587,6 +1591,7 @@ impl VaultRuntime {
             &request.mutation_id,
             &request.precondition,
             &SubmittedSource::from_stored(&content),
+            false,
             &payload_hash,
             "restore_conflict",
         )
@@ -1598,6 +1603,7 @@ impl VaultRuntime {
         mutation_id: &str,
         precondition: &V2NotePrecondition,
         submitted: &SubmittedSource,
+        merge: bool,
         payload_hash: &str,
         kind: &str,
     ) -> V2Result<V2MutationResponse> {
@@ -1608,7 +1614,7 @@ impl VaultRuntime {
         }
         self.save_locked(
             catalog,
-            SaveIntent { note_id, mutation_id, precondition, submitted, payload_hash, kind, source: NoteEventSource::User },
+            SaveIntent { note_id, mutation_id, precondition, submitted, merge, payload_hash, kind, source: NoteEventSource::User },
         )
     }
 
@@ -1617,7 +1623,7 @@ impl VaultRuntime {
         mut catalog: MutexGuard<'_, Catalog>,
         intent: SaveIntent<'_>,
     ) -> V2Result<V2MutationResponse> {
-        let SaveIntent { note_id, mutation_id, precondition, submitted, payload_hash, kind, source } = intent;
+        let SaveIntent { note_id, mutation_id, precondition, submitted, merge, payload_hash, kind, source } = intent;
         self.v2_reconcile_note_before_write(&mut catalog, note_id)?;
         let mut row = v2_live_note_row(&catalog, note_id)?;
         let mut on_disk = v2_read_source_document(&self.root, note_id, &row.meta)?;
@@ -1626,9 +1632,18 @@ impl VaultRuntime {
             row = v2_live_note_row(&catalog, note_id)?;
             on_disk = v2_read_source_document(&self.root, note_id, &row.meta)?;
         }
-        let plan = plan_save(row.recorded(), &on_disk, precondition, submitted)?;
-        let submitted_hash = submitted.source_hash();
-        let content = submitted.content();
+        let mut plan = plan_save(row.recorded(), &on_disk, precondition, submitted)?;
+        let merged = if merge && plan.verdict == SaveVerdict::Conflict {
+            self.merge_stale_save(note_id, &on_disk, precondition, submitted, &plan)?
+        } else {
+            None
+        };
+        if let Some(merged) = &merged {
+            plan = plan_save(row.recorded(), &on_disk, &row.precondition(), merged)?;
+        }
+        let accepted = merged.as_ref().unwrap_or(submitted);
+        let accepted_hash = accepted.source_hash();
+        let content = accepted.content();
         let candidate_disk_bytes = plan.candidate_disk_bytes;
         let candidate_disk_hash = plan.candidate_disk_hash;
         let current = row.meta.clone();
@@ -1640,7 +1655,7 @@ impl VaultRuntime {
             path: Some(&current.path),
             old_path: None,
             expected_disk_hash: Some(&row.visible_hash),
-            source_hash: Some(submitted_hash),
+            source_hash: Some(accepted_hash),
             disk_hash: Some(&candidate_disk_hash),
         })?;
         match plan.verdict {
@@ -1651,7 +1666,7 @@ impl VaultRuntime {
                     mutation_id,
                     precondition.base_revision,
                     &precondition.base_source_hash,
-                    content,
+                    submitted.content(),
                     &current,
                     &row.visible_hash,
                 );
@@ -1672,7 +1687,7 @@ impl VaultRuntime {
         history::write_snapshot_bytes(
             &self.state_root,
             note_id,
-            &submitted_hash,
+            accepted_hash,
             &candidate_disk_bytes,
         )?;
         let current_check = read_visible_bytes(&self.root, &current.path)?;
@@ -1692,7 +1707,7 @@ impl VaultRuntime {
                 path: Some(&latest.meta.path),
                 old_path: None,
                 expected_disk_hash: Some(&latest.visible_hash),
-                source_hash: Some(submitted_hash),
+                source_hash: Some(accepted_hash),
                 disk_hash: Some(&candidate_disk_hash),
             })?;
             return self.v2_record_conflict(
@@ -1701,7 +1716,7 @@ impl VaultRuntime {
                 mutation_id,
                 precondition.base_revision,
                 &precondition.base_source_hash,
-                content,
+                submitted.content(),
                 &latest.meta,
                 &latest.visible_hash,
             );
@@ -1714,7 +1729,7 @@ impl VaultRuntime {
             note_id,
             &parsed.title,
             &parsed.tags,
-            submitted_hash,
+            accepted_hash,
             &row.visible_hash,
             if kind == "restore_conflict" {
                 NoteEventKind::ConflictRecovery
@@ -1747,10 +1762,38 @@ impl VaultRuntime {
             self.broadcast_v2_event(version, update)?;
         }
         self.enqueue_search(SearchJob::Upsert(accepted_meta.clone(), content.to_string()));
-        self.log_note_mutation("save_v2", &accepted_meta, Some(content.len()));
+        self.log_note_mutation(
+            if merged.is_some() { "merge_v2" } else { "save_v2" },
+            &accepted_meta,
+            Some(content.len()),
+        );
         #[cfg(test)]
         crate::failure_point::check(crate::failure_point::FailurePoint::ResponseReady)?;
         Ok(response)
+    }
+
+    fn merge_stale_save(
+        &self,
+        note_id: &str,
+        on_disk: &SourceDocument,
+        precondition: &V2NotePrecondition,
+        submitted: &SubmittedSource,
+        plan: &SavePlan,
+    ) -> V2Result<Option<SubmittedSource>> {
+        let base = match history::read_snapshot(&self.state_root, note_id, &precondition.base_source_hash) {
+            Ok(base) => base,
+            Err(_) => return Ok(None),
+        };
+        let Some(merged) = tansu_note_core::merge_sources(&base, submitted.content(), &on_disk.source) else {
+            return Ok(None);
+        };
+        history::write_snapshot_bytes(
+            &self.state_root,
+            note_id,
+            submitted.source_hash(),
+            &plan.candidate_disk_bytes,
+        )?;
+        Ok(Some(SubmittedSource::from_stored(&merged)))
     }
 
     pub fn v2_create_note(
@@ -3349,6 +3392,7 @@ pub(crate) mod tests {
             precondition: base.clone(),
             content: content.to_string(),
             source_hash: tansu_note_core::source_hash(content),
+            merge: false,
         };
         let current_event_version = {
             vault
@@ -3379,6 +3423,7 @@ pub(crate) mod tests {
             precondition: base.clone(),
             content: "different".to_string(),
             source_hash: tansu_note_core::source_hash("different"),
+            merge: false,
         };
         assert!(matches!(
             vault.v2_save_note(&meta.note_id, reused),
@@ -3391,6 +3436,7 @@ pub(crate) mod tests {
             precondition: base,
             content: stale_content.to_string(),
             source_hash: tansu_note_core::source_hash(stale_content),
+            merge: false,
         };
         let conflict = vault.v2_save_note(&meta.note_id, stale.clone()).unwrap();
         assert!(matches!(conflict.outcome, V2MutationOutcome::Conflict { .. }));
@@ -3436,6 +3482,7 @@ pub(crate) mod tests {
                     },
                     content: changed.to_string(),
                     source_hash: tansu_note_core::source_hash(changed),
+                    merge: false,
                 },
             )
             .unwrap();
@@ -3506,6 +3553,7 @@ pub(crate) mod tests {
                     precondition: base.clone(),
                     content: accepted_content.to_string(),
                     source_hash: tansu_note_core::source_hash(accepted_content),
+                    merge: false,
                 },
             )
             .unwrap();
@@ -3518,6 +3566,7 @@ pub(crate) mod tests {
                     precondition: base,
                     content: draft_content.to_string(),
                     source_hash: tansu_note_core::source_hash(draft_content),
+                    merge: false,
                 },
             )
             .unwrap();
@@ -3804,6 +3853,7 @@ pub(crate) mod tests {
                 },
                 content: content.to_string(),
                 source_hash: tansu_note_core::source_hash(content),
+                merge: false,
             };
 
             failure_point::inject(point);
@@ -4043,6 +4093,7 @@ pub(crate) mod tests {
             precondition: precondition_of(&base),
             content: content.to_string(),
             source_hash: tansu_note_core::source_hash(content),
+            merge: false,
         };
         failure_point::inject(FailurePoint::VisibleFileStorageFull);
         let response = vault.v2_save_note(note_id, request.clone()).unwrap();
@@ -4962,8 +5013,157 @@ pub(crate) mod tests {
                 precondition: v2_precondition(base),
                 content: content.to_string(),
                 source_hash: tansu_note_core::source_hash(content),
+                merge: false,
             },
         )
+    }
+
+    fn merging_save(base: &V2NoteMeta, mutation_id: &str, content: &str) -> V2SaveNoteRequest {
+        V2SaveNoteRequest {
+            mutation_id: mutation_id.to_string(),
+            precondition: v2_precondition(base),
+            content: content.to_string(),
+            source_hash: tansu_note_core::source_hash(content),
+            merge: true,
+        }
+    }
+
+    const MERGE_BASE: &str = "# A\n\none\n\ntwo\n";
+    const MERGE_THEIRS: &str = "# A\n\none here\n\ntwo\n";
+    const MERGE_OURS: &str = "# A\n\none\n\ntwo there\n";
+    const MERGE_BOTH: &str = "# A\n\none here\n\ntwo there\n";
+
+    #[test]
+    fn a_merging_save_combines_separate_edits_and_repeats_its_answer() {
+        let vault = test_vault();
+        let base = v2_create(&vault, "M.md", MERGE_BASE);
+        v2_save(&vault, &base, "theirs", MERGE_THEIRS).unwrap();
+
+        let request = merging_save(&base, "ours", MERGE_OURS);
+        let saved = vault.v2_save_note(&base.note_id, request.clone()).unwrap();
+        let V2MutationOutcome::Accepted { result: Some(meta) } = &saved.outcome else {
+            panic!("expected a merged save: {saved:?}");
+        };
+        assert_eq!(meta.source_hash, tansu_note_core::source_hash(MERGE_BOTH));
+        assert_eq!(meta.revision, base.revision + 2);
+        assert_eq!(vault.v2_open_note(&base.note_id).unwrap().content, MERGE_BOTH);
+        assert_eq!(fs::read_to_string(vault.root.join("M.md")).unwrap(), MERGE_BOTH);
+
+        let repeated = vault.v2_save_note(&base.note_id, request).unwrap();
+        assert_eq!(
+            deser_value::to_value(&saved).unwrap(),
+            deser_value::to_value(&repeated).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_merged_submission_is_the_base_of_the_next_save() {
+        let vault = test_vault();
+        let base = v2_create(&vault, "M.md", MERGE_BASE);
+        v2_save(&vault, &base, "theirs", MERGE_THEIRS).unwrap();
+        vault
+            .v2_save_note(&base.note_id, merging_save(&base, "ours", MERGE_OURS))
+            .unwrap();
+
+        let mut submitted = base.clone();
+        submitted.source_hash = tansu_note_core::source_hash(MERGE_OURS);
+        let next = "# A\n\none\n\ntwo there, twice\n";
+        let saved = vault
+            .v2_save_note(&base.note_id, merging_save(&submitted, "ours-2", next))
+            .unwrap();
+        assert!(matches!(saved.outcome, V2MutationOutcome::Accepted { .. }), "{saved:?}");
+        assert_eq!(
+            vault.v2_open_note(&base.note_id).unwrap().content,
+            "# A\n\none here\n\ntwo there, twice\n"
+        );
+    }
+
+    #[test]
+    fn a_merging_save_includes_an_edit_made_outside_tansu() {
+        let vault = test_vault();
+        let base = v2_create(&vault, "M.md", MERGE_BASE);
+        fs::write(vault.root.join("M.md"), MERGE_THEIRS.replace('\n', "\r\n")).unwrap();
+
+        vault
+            .v2_save_note(&base.note_id, merging_save(&base, "ours", MERGE_OURS))
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(vault.root.join("M.md")).unwrap(),
+            MERGE_BOTH.replace('\n', "\r\n")
+        );
+    }
+
+    #[test]
+    fn a_stale_save_that_cannot_merge_keeps_the_submitted_text_as_a_draft() {
+        let overlapping = "# A\n\none there\n\ntwo\n";
+        let unknown_base = tansu_note_core::source_hash("never stored");
+        for (merge, content, base_hash) in [
+            (true, overlapping, None),
+            (false, MERGE_OURS, None),
+            (true, MERGE_OURS, Some(unknown_base)),
+        ] {
+            let vault = test_vault();
+            let mut base = v2_create(&vault, "M.md", MERGE_BASE);
+            v2_save(&vault, &base, "theirs", MERGE_THEIRS).unwrap();
+            if let Some(hash) = base_hash {
+                base.source_hash = hash;
+            }
+            let mut request = merging_save(&base, "ours", content);
+            request.merge = merge;
+            let response = vault.v2_save_note(&base.note_id, request).unwrap();
+            let V2MutationOutcome::Conflict { current, draft } = response.outcome else {
+                panic!("expected a conflict: {response:?}");
+            };
+            assert_eq!(current.content, MERGE_THEIRS);
+            assert_eq!(
+                history::read_conflict_draft(&vault.state_root, &base.note_id, draft.draft_id, &draft.source_hash)
+                    .unwrap(),
+                content
+            );
+            assert_eq!(vault.v2_open_note(&base.note_id).unwrap().content, MERGE_THEIRS);
+        }
+    }
+
+    #[test]
+    fn a_merging_save_applies_once_after_a_failure_at_any_step() {
+        use crate::failure_point::{self, FailurePoint};
+        for point in [
+            FailurePoint::IntentCommitted,
+            FailurePoint::SnapshotWritePermissionDenied,
+            FailurePoint::SnapshotWritten,
+            FailurePoint::CatalogTransitionCommitted,
+            FailurePoint::VisibleFileStorageFull,
+            FailurePoint::VisibleFileReplaced,
+            FailurePoint::DirectorySynced,
+            FailurePoint::CompletionCommitted,
+            FailurePoint::ResponseReady,
+        ] {
+            let (config, vault) = reopenable_vault(&[("M.md", MERGE_BASE.as_bytes())]);
+            let base = vault.v2_notes().unwrap().remove(0);
+            v2_save(&vault, &base, "theirs", MERGE_THEIRS).unwrap();
+            let request = merging_save(&base, "ours", MERGE_OURS);
+
+            failure_point::inject(point);
+            let _ = vault.v2_save_note(&base.note_id, request.clone());
+            assert!(!failure_point::is_armed(), "{point:?} was not reached");
+            drop(vault);
+
+            let vault = reopen(&config);
+            let retried = vault.v2_save_note(&base.note_id, request).unwrap();
+            assert!(matches!(retried.outcome, V2MutationOutcome::Accepted { .. }), "{point:?}");
+            let current = vault.v2_open_note(&base.note_id).unwrap();
+            assert_eq!(current.content, MERGE_BOTH, "{point:?}");
+            assert_eq!(current.meta.revision, base.revision + 2, "{point:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_without_the_merge_flag_keeps_its_stored_payload_hash() {
+        let vault = test_vault();
+        let base = v2_create(&vault, "M.md", MERGE_BASE);
+        let mut request = merging_save(&base, "ours", MERGE_OURS);
+        request.merge = false;
+        assert!(!deser_json::to_string(&request).unwrap().contains("merge"));
     }
 
     fn v2_delta(base: &V2NoteMeta, mutation_id: &str, text: &str, result: &str) -> V2SaveNoteDeltaRequest {
@@ -4976,6 +5176,7 @@ pub(crate) mod tests {
                 end: TextPosition { line: 2, character: 4 },
                 text: text.to_string(),
             }],
+            merge: false,
         }
     }
 

@@ -45,9 +45,9 @@ export type V2NotePrecondition = { baseRevision: number, baseSourceHash: string,
 
 export type V2CreateNoteRequest = { mutationId: string, path: string, content: string, sourceHash: string, };
 
-export type V2SaveNoteRequest = { mutationId: string, precondition: V2NotePrecondition, content: string, sourceHash: string, };
+export type V2SaveNoteRequest = { mutationId: string, precondition: V2NotePrecondition, content: string, sourceHash: string, merge?: boolean, };
 
-export type V2SaveNoteDeltaRequest = { mutationId: string, precondition: V2NotePrecondition, sourceHash: string, edits: Array<TextEdit>, };
+export type V2SaveNoteDeltaRequest = { mutationId: string, precondition: V2NotePrecondition, sourceHash: string, edits: Array<TextEdit>, merge?: boolean, };
 
 export type V2RenameNoteRequest = { mutationId: string, precondition: V2NotePrecondition, path: string, };
 

@@ -95,12 +95,9 @@ impl VaultRuntime {
             SaveIntent {
                 note_id: &note_id,
                 mutation_id: &mutation_id,
-                precondition: &V2NotePrecondition {
-                    base_revision: row.meta.seq,
-                    base_source_hash: row.meta.content_hash.clone(),
-                    base_disk_hash: row.visible_hash.clone(),
-                },
+                precondition: &row.precondition(),
                 submitted: &submitted,
+                merge: false,
                 payload_hash: incoming,
                 kind: "save",
                 source: NoteEventSource::Import,
@@ -345,6 +342,7 @@ mod tests {
                     precondition: precondition(vault, note_id),
                     content: content.to_string(),
                     source_hash: tansu_note_core::source_hash(content),
+                    merge: false,
                 },
             )
             .unwrap();
