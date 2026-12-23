@@ -49,7 +49,7 @@ import {
   type Tab,
 } from "./state.ts";
 import { disposeAppView, renderApp, renderAuthGate, renderLoading, renderNoVaultConfigured, syncNoteOutlineFade, updateAppView, updateStatusBar, type ViewActions } from "./view.ts";
-import type { HuntOpened, HuntQuery, V2BootstrapResponse, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2RevisionDocument, V2RevisionMeta, V2SearchHit, V2SearchOverlay, V2ServerEvent } from "./types.generated.ts";
+import type { HuntOpened, HuntQuery, V2BootstrapResponse, V2MutationOutcome, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2RevisionDocument, V2RevisionMeta, V2SearchHit, V2SearchOverlay, V2ServerEvent } from "./types.generated.ts";
 import type { DraftJournalRecord, WorkspaceState } from "./app/workspace-store.ts";
 import type { OutlineHeading } from "./editor/source-navigation.js";
 
@@ -102,6 +102,7 @@ function markdownPreview(source: string): string {
 }
 
 type VaultClient = ReturnType<AppServices["api"]["forVault"]>;
+type ConflictOutcome = Extract<V2MutationOutcome, { state: "conflict" }>;
 type MutationTarget = { identity: ServerIdentity; client: VaultClient; tab: SavedTab; session: DocumentSession };
 
 export class TansuApp {
@@ -127,6 +128,7 @@ export class TansuApp {
   private editorCaptureTimer: number | undefined;
   private readonly inFlightActions = new Set<Promise<unknown>>();
   private readonly pendingRenames = new Set<NoteId>();
+  private readonly unresolvedConflicts = new Map<NoteId, ConflictOutcome>();
   private readonly onNoteTitleCommit = (request: { title: string; intent: "rename" | "submit" }): Promise<boolean> => this.commitActiveNoteTitle(request);
   private readonly assetScope = new Map<string, string>();
   private assetScopeRevision = 0;
@@ -290,6 +292,7 @@ export class TansuApp {
     this.identity = nextIdentity;
     this.vaultClient = nextClient;
     this.notePreviews.clear();
+    this.unresolvedConflicts.clear();
     this.state.boot = { ...vaultBootstrap, serverInstanceId: global.serverInstanceId, vaults: global.vaults };
     this.state.authRequired = false;
     this.state.notes = new Map(vaultBootstrap.notes.map((meta) => [meta.noteId, meta]));
@@ -712,8 +715,52 @@ export class TansuApp {
           }
         })());
       },
-      onError: (error) => logClientEvent("warn", "client.events", { error: errorSummary(error) }),
+      onError: (error) => {
+        if (generation !== this.bootGeneration || !this.isCurrentVault(identity, client)) return;
+        if (error instanceof V2ApiError && error.kind?.code === "auth_required") {
+          this.runAsync(this.lockForAuthentication(), "Local recovery storage failed", false);
+          return;
+        }
+        logClientEvent("warn", "client.events", { error: errorSummary(error) });
+      },
+      onConflict: (outcome) => {
+        if (generation !== this.bootGeneration || !this.isCurrentVault(identity, client)) return;
+        const id = toNoteId(outcome.current.meta.noteId);
+        this.unresolvedConflicts.set(id, outcome);
+        const tab = tabById(this.state, id);
+        if (tab === undefined) this.notify(`"${outcome.current.meta.title}" has a conflict to resolve`);
+        else this.showUnresolvedConflict(tab);
+      },
+      onProblem: (note, problem) => {
+        if (generation !== this.bootGeneration || !this.isCurrentVault(identity, client)) return;
+        logClientEvent("warn", "client.sync", { problem });
+        this.notify(`The server refused the change to "${note.title}": ${problem.replaceAll("_", " ")}`);
+      },
+      onRestart: () => {
+        if (generation !== this.bootGeneration || !this.isCurrentVault(identity, client)) return;
+        this.runAsync(this.boot(identity.vaultId), "Load failed", false);
+      },
     });
+  }
+
+  /** A conflict that sync found has no save waiting for it, so the tab learns of it here. */
+  private showUnresolvedConflict(tab: SavedTab): void {
+    const outcome = this.unresolvedConflicts.get(tab.noteId);
+    const { session } = tab;
+    if (outcome === undefined || session === null || session.reconcileMutationConflict(outcome) !== "conflict") return;
+    this.adoptConflict(tab, outcome);
+    this.render();
+  }
+
+  private adoptConflict(tab: SavedTab, outcome: ConflictOutcome): void {
+    tab.doc = outcome.current;
+    tab.conflict = true;
+    this.state.notes.set(tab.noteId, outcome.current.meta);
+    this.cacheDocument(outcome.current);
+    if (this.state.conflictDraft?.draft.noteId === tab.noteId &&
+      this.state.conflictDraft.draft.draftId !== outcome.draft.draftId) {
+      this.state.conflictDraft = null;
+    }
   }
 
   private async applyServerEvent(event: V2ServerEvent): Promise<void> {
@@ -732,7 +779,13 @@ export class TansuApp {
       }
     } else if (event.update.kind === "noteDeleted") {
       const deletedNoteId = event.update.noteId;
+      const tab = tabById(this.state, deletedNoteId);
+      if (tab !== undefined && this.state.notes.has(deletedNoteId) && !await this.savedBeforeClosing(tab)) {
+        this.notify(`"${tab.title}" was deleted, but its tab has text that was not saved`);
+        return;
+      }
       this.state.notes.delete(deletedNoteId);
+      this.unresolvedConflicts.delete(toNoteId(deletedNoteId));
       this.state.recent = this.state.recent.filter((item) => item !== deletedNoteId);
       this.evictNonRecentPreviews();
       await this.deleteCachedBodies({ ...this.identity!, noteId: noteId(deletedNoteId) });
@@ -742,6 +795,13 @@ export class TansuApp {
     }
     if (event.update.kind !== "searchChanged") this.notePreviews.clear();
     this.render();
+  }
+
+  /** Saving over a deleted note makes a new note, so text typed during the deletion survives it. */
+  private async savedBeforeClosing(tab: SavedTab): Promise<boolean> {
+    this.captureActiveEditor();
+    if (tab.session !== null && tabIsDirty(tab)) await tab.session.save();
+    return !tabIsDirty(tab);
   }
 
   private async reconcileTab(tab: SavedTab): Promise<void> {
@@ -1150,7 +1210,10 @@ export class TansuApp {
         if (authenticationTask !== null) await authenticationTask;
         return;
       }
-      task.deliver(() => this.render());
+      task.deliver(() => {
+        this.showUnresolvedConflict(tab);
+        this.render();
+      });
     } finally {
       task.finish();
     }
@@ -2186,7 +2249,9 @@ export class TansuApp {
     const status = session?.state;
     if (tab?.kind !== "saved" || session === null || status?.status !== "conflict") return;
     await this.documents.for(tab.noteId).track(session.saveConflictMerge());
-    if (session.state.status === "clean" && this.state.conflictDraft?.draft.noteId === tab.noteId) {
+    if (session.state.status !== "clean") return;
+    this.unresolvedConflicts.delete(tab.noteId);
+    if (this.state.conflictDraft?.draft.noteId === tab.noteId) {
       this.state.conflictDraft = null;
       this.render();
     }
@@ -2235,20 +2300,14 @@ export class TansuApp {
         }
       }
       session.applyAcceptedMutation(document, expectedLocalRevision);
+      this.unresolvedConflicts.delete(tab.noteId);
       if (!tabIsCurrent()) return;
       this.state.notes.set(tab.noteId, document.meta);
       this.cacheDocument(document);
     } else if (response.outcome.state === "conflict") {
       session.reconcileMutationConflict(response.outcome);
       if (!this.isCurrentTab(tab, identity, client) || tab.session !== session) return;
-      tab.doc = response.outcome.current;
-      tab.conflict = true;
-      this.state.notes.set(tab.noteId, response.outcome.current.meta);
-      this.cacheDocument(response.outcome.current);
-      if (this.state.conflictDraft?.draft.noteId === tab.noteId &&
-        this.state.conflictDraft.draft.draftId !== response.outcome.draft.draftId) {
-        this.state.conflictDraft = null;
-      }
+      this.adoptConflict(tab, response.outcome);
     }
     this.render();
   }

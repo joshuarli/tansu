@@ -34,6 +34,7 @@ import type {
   V2ConflictDraftDocument,
   RecoverNoteRequest,
   V2CreateNoteRequest,
+  V2MutationOutcome,
   V2MutationResponse,
   V2NoteDocument,
   V2NoteMeta,
@@ -54,6 +55,7 @@ const DEFAULT_VAULT = "vault-1";
 const WORKSPACE_ID = workspaceId("workspace-1");
 
 type TestClient = ReturnType<typeof createTestClient>;
+type ConflictOutcome = Extract<V2MutationOutcome, { state: "conflict" }>;
 
 const clients = new Map<string, TestClient>();
 let workspaceSeeds = Promise.resolve();
@@ -174,6 +176,92 @@ describe("v2 desktop shell", () => {
       root.querySelector<HTMLButtonElement>(".palette-note-row")!.click();
       await until(() => root.querySelector(".command-panel") === null);
       expect(client.recordHunt).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("changes that sync finds", () => {
+    const note = noteMeta("note-1", "one.md", "One");
+    const newer = noteMeta(note.noteId, note.path, note.title, [], 2, HASH_B);
+    const found: ConflictOutcome = {
+      state: "conflict",
+      current: documentFor(newer, "# From the server\n"),
+      draft: conflictDraft(note.noteId),
+    };
+    const deleted = { eventVersion: 1, resyncRequired: false, update: { kind: "noteDeleted" as const, noteId: note.noteId } };
+    const openTab = () => workspaceSeed([
+      { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: null, sourceMode: false },
+    ], note.noteId);
+
+    it("shows a conflict in the note's open tab", async () => {
+      const client = configureVault([note], openTab());
+      const { app, root } = mountApp();
+      await app.boot();
+      client.eventHandlers!.onConflict!(found);
+      await until(() => root.querySelector(".conflict-banner") !== null);
+      expect(root.querySelector(".tab-conflict")).not.toBeNull();
+    });
+
+    it("announces a conflict in a closed note and shows it when the note opens", async () => {
+      useFakeTimers();
+      const other = noteMeta("other", "other.md", "Other");
+      const client = configureVault([note, other], workspaceSeed([
+        { noteId: other.noteId, title: other.title, path: other.path, cursorOffset: null, sourceMode: false },
+      ], other.noteId));
+      client.search.mockResolvedValue(searchResponse([searchHit(note)]));
+      const { app, root } = mountApp();
+      await app.boot();
+      client.eventHandlers!.onConflict!(found);
+      await until(() => root.querySelector(".toast")?.textContent?.includes('"One" has a conflict to resolve') === true);
+      await runCommand(root, "search");
+      const input = root.querySelector<HTMLInputElement>(".command-input")!;
+      input.value = "one";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(60);
+      await until(() => root.querySelector(".search-panel .search-result-row") !== null);
+      root.querySelector<HTMLButtonElement>(".search-panel .search-result-row")!.click();
+      await until(() => root.querySelector(".conflict-banner") !== null);
+      expect(root.querySelector(".tab-conflict")).not.toBeNull();
+    });
+
+    it("saves unsaved text before it closes the tab of a deleted note", async () => {
+      const client = configureVault([note], openTab());
+      const { app, root } = mountApp();
+      await app.boot();
+      editorMock.instances[0]!.simulateEdit("# Typed during the deletion\n");
+      client.eventHandlers!.onEvent(deleted);
+      await until(() => root.querySelector(".tab") === null);
+      expect(client.saveNote.mock.calls.map(([, request]) => request.content)).toStrictEqual(["# Typed during the deletion\n"]);
+    });
+
+    it("keeps the tab of a deleted note whose text cannot be saved", async () => {
+      const client = configureVault([note], openTab());
+      client.saveNote.mockRejectedValue(new V2ApiError("Refused", 400, { code: "bad_request", message: "refused" }));
+      const { app, root } = mountApp();
+      await app.boot();
+      editorMock.instances[0]!.simulateEdit("# Typed during the deletion\n");
+      client.eventHandlers!.onEvent(deleted);
+      await until(() => root.querySelector(".toast")?.textContent?.includes("text that was not saved") === true);
+      expect(root.querySelector('.tab[title="One"]')).not.toBeNull();
+      expect(editorMock.instances[0]!.getSnapshot()?.source).toBe("# Typed during the deletion\n");
+    });
+
+    it("loads the vault again after it was restored from a backup", async () => {
+      const client = configureVault([note], openTab());
+      const { app } = mountApp();
+      await app.boot();
+      expect(client.bootstrap).toHaveBeenCalledTimes(1);
+      client.eventHandlers!.onRestart!();
+      await until(() => client.connectEvents.mock.calls.length === 2);
+      expect(client.bootstrap).toHaveBeenCalledTimes(2);
+    });
+
+    it("locks the shell when the event stream reports an expired session", async () => {
+      const client = configureVault([note], openTab());
+      const { app, root } = mountApp();
+      await app.boot();
+      client.eventHandlers!.onError!(new V2ApiError("Authentication required", 401, { code: "auth_required" }));
+      await until(() => root.querySelector(".auth-gate") !== null);
+      expect(root.querySelector(".editor-mount")).toBeNull();
     });
   });
 

@@ -20,6 +20,7 @@ import {
 import type { WorkspaceWriteGate } from "./workspace-ownership.ts";
 import type { WorkspaceId } from "./identity.ts";
 import { enrollPasskey, loginWithPasskey } from "./passkeys.ts";
+import { createLocalApi } from "../sync/local-api.ts";
 import { createV2ApiClient, type V2ApiClient } from "./v2-api.ts";
 
 export type AppServices = {
@@ -59,7 +60,7 @@ function gateWrite<Args extends unknown[]>(
   return (...args) => gate.run(() => write(...args), false);
 }
 
-const api = createV2ApiClient();
+const api = createLocalApi(createV2ApiClient());
 
 export const defaultServices: AppServices = {
   api,
