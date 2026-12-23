@@ -110,7 +110,11 @@ Prove the whole import path with one source, YouTube.
 In progress since 2026-12-23. The server side works: catalog migrations, scoped
 client tokens, safe repeated imports, the pending-import queue, tag suggestions,
 and the MCP server. [API](api.md#client-api) describes the contract. The extension
-work and the live run remain.
+saves the current page or link and imports YouTube videos in the background. A live
+run against the development server made one note with the whole transcript under the
+video's nine chapters in 29 seconds, and an agent saved a link and found a note over
+MCP. Links to ordinary pages are imported too, once the extension may read every
+site.
 
 ### How an import works
 
@@ -214,8 +218,8 @@ Not adopted, because each changed MRR by less than one hunt's worth:
 
 Entities and an authored-or-clipped label are not built, because nothing reads them
 yet. Try vector recall and hub demotion again when the journal holds a few hundred real hunts. Image captions and
-text recognition wait for the owner to decide where images may be processed. The
-imported salmon video still has to be checked against the exit.
+text recognition wait for the owner to decide where images may be processed.
+`which salmon to buy` finds the imported salmon video on the development server.
 
 Exit: the harness reports a baseline and an improvement over it. `butter` still
 ranks `Cultured Butter` first, and `which salmon to buy` finds both
@@ -224,23 +228,32 @@ through the API, and no write path depends on enrichment.
 
 ## Phase 4: More sources
 
+### Status
+
+The importers for Apple Notes, X bookmarks, and ChatGPT conversations are built and
+tested against recorded data. None has run on the owner's accounts yet. The owner
+starts each one: Apple Notes needs a macOS permission prompt, and the extension
+imports X and ChatGPT only after they are turned on.
+
+### Sources
+
 Bring the rest of the owner's material in, in this order:
 
-1. **Apple Notes**, once. It is not a website, so it enters as an exported file
-   through the web app. The export method is not chosen yet.
+1. **Apple Notes**, once. It is not a website, so `pnpm dl apple-notes` in the
+   `extensions` repository copies it from the Notes app on a Mac.
 2. **X bookmarks**, on a schedule.
 3. **ChatGPT conversations**, on a schedule.
-4. **Photos**, compressed on import.
+4. **Photos**, compressed on import. The web app compresses each image you add to a
+   note. Choosing many photos at once needs a screen, so it belongs to phase 8.
 
-X and ChatGPT reuse the parsers in the `extensions` repository, which first need
-a transport that runs in the extension's worker (`joshuarli/extensions:EXT-49`).
-`x-archive-cli` and the bctl appliance stay as the owner's backfill path.
+X and ChatGPT run in the extension's worker with the parsers from the `extensions`
+repository. `x-archive-cli` and the bctl appliance stay as the owner's backfill path.
 
 ### Scheduling
 
 1. For each tenant and source, the server stores a cursor, the last success
    time, a health status, and the next due time.
-2. The extension wakes on `chrome.alarms` and when you visit the source site.
+2. The extension wakes on `chrome.alarms`, every minute.
    It asks the server which sources are due, fetches with your session, and
    uploads items in small batches.
 3. A routine poll stops at the first page that is already archived, so it
