@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::api_types::{
     ConflictDraftMeta, NoteEventKind, NoteEventSource, NoteMeta, RevisionMeta,
-    SearchStatus, Settings, UnresolvedReason, V2SkippedEntry, ValidatedSettings,
+    SearchStatus, Settings, UnresolvedReason, V2NotePrecondition, V2SkippedEntry, ValidatedSettings,
 };
 use crate::{Error, Result};
 use tansu_note_core::{NoteState, RecordedNote};
@@ -83,6 +83,14 @@ impl NoteRow {
             revision: self.meta.seq,
             source_hash: &self.meta.content_hash,
             disk_hash: &self.visible_hash,
+        }
+    }
+
+    pub fn precondition(&self) -> V2NotePrecondition {
+        V2NotePrecondition {
+            base_revision: self.meta.seq,
+            base_source_hash: self.meta.content_hash.clone(),
+            base_disk_hash: self.visible_hash.clone(),
         }
     }
 }

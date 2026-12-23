@@ -129,6 +129,9 @@ test-sqlite-static: web-build
 	TMPDIR="$(CURDIR)/.work/tmp" scripts/build-sqlite-static.sh "$(SQLITE_STATIC_DIR)"
 	TMPDIR="$(CURDIR)/.work/tmp" CARGO_TARGET_DIR="$(CURDIR)/.work/target-sqlite-static" SQLITE3_STATIC=1 SQLITE3_LIB_DIR="$(SQLITE_STATIC_DIR)/lib" SQLITE3_INCLUDE_DIR="$(SQLITE_STATIC_DIR)/include" LIBSQLITE3_SYS_USE_PKG_CONFIG=0 cargo test --locked --lib auth::tests
 
+test-formal:
+	cd formal && lake build --wfail
+
 auth-recovery-drill:
 	mkdir -p "$(CURDIR)/.work/tmp"
 	TMPDIR="$(CURDIR)/.work/tmp" scripts/auth-recovery-drill.sh "$(AUTH_DRILL_BIN)"
@@ -182,7 +185,7 @@ bench-full: setup
 	TMPDIR="$(CURDIR)/.work/tmp" node bench/integrated-bench.mjs --browser=chromium,webkit --warmups=5 --runs=20
 	$(PERF_GATE_AFTER)
 
-.PHONY: auth-recovery-drill bench bench-full build-e2e-server build-linux-musl-aarch64 build-linux-musl-docker build-linux-musl-x86_64 dev dev-config dev-serve check lint loupe notes setup test-loupe-browser types types-check types-generated ts test test-ci test-e2e-chromium test-e2e-webkit update-e2e-baselines-linux test-rs test-sqlite-static test-acceptance web-build publish-mynpm
+.PHONY: auth-recovery-drill bench bench-full build-e2e-server build-linux-musl-aarch64 build-linux-musl-docker build-linux-musl-x86_64 dev dev-config dev-serve check lint loupe notes setup test-loupe-browser types types-check types-generated ts test test-ci test-e2e-chromium test-e2e-webkit update-e2e-baselines-linux test-formal test-rs test-sqlite-static test-acceptance web-build publish-mynpm
 
 # Publish the TS dependency closure to our private npm registry as well.
 STUFF ?= stuff

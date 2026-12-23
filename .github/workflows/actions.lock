@@ -6,6 +6,7 @@ workflows:
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
         - 'laputa-systems/buildlib@v0.16.1'
+        - 'leanprover/lean-action@v1.7.1'
         - 'pnpm/setup@v3.2.0'
     '.github/workflows/lint.yml':
         - 'actions/checkout@v7.0.1'
@@ -15,6 +16,11 @@ dependencies:
     'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9':
         ref: 'v6.1.0'
         commit: 'sha1-55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
+        owner_id: 44036562
+        repo_id: 215566462
+    'actions/cache@caa296126883cff596d87d8935842f9db880ef25':
+        ref: 'v5.1.0'
+        commit: 'sha1-caa296126883cff596d87d8935842f9db880ef25'
         owner_id: 44036562
         repo_id: 215566462
     'actions/checkout@v7.0.1':
@@ -29,6 +35,13 @@ dependencies:
         repo_id: 1455604523
         uses:
             - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
+    'leanprover/lean-action@v1.7.1':
+        ref: 'v1.7.1'
+        commit: 'sha1-ba3fdfe5c4476c925da13bf11a005ddb47e47aee'
+        owner_id: 7233018
+        repo_id: 795738301
+        uses:
+            - 'actions/cache@caa296126883cff596d87d8935842f9db880ef25'
     'pnpm/setup@v3.2.0':
         ref: 'v3.2.0'
         commit: 'sha1-731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1'

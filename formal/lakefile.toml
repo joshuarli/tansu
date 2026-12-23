@@ -1,0 +1,5 @@
+name = "tansuFormal"
+defaultTargets = ["TansuFormal"]
+
+[[lean_lib]]
+name = "TansuFormal"

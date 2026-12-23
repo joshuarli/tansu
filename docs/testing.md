@@ -52,6 +52,15 @@ TANSU_UPDATE_BASELINES=1 TANSU_E2E_BROWSER=chromium pnpm run test:browser -t bas
 Review the generated images in the diff. A failing run writes the actual image
 under `.work/tmp/`.
 
+## Proofs
+
+`make test-formal` checks the Lean proofs under `formal/` and needs
+[elan](https://github.com/leanprover/elan) on `PATH`. `TansuFormal/Merge.lean` models how the server
+combines two edits of one note. It proves that a merge keeps every change of both sides and adds none,
+that it is refused exactly when two different changes overlap or adjoin, and that the order of the two
+sides does not matter. The diff that finds the changes is outside the model. The tests in
+`crates/tansu-note-core/src/merge.rs` cover it with random edits.
+
 ## Search quality
 
 `bench/search-eval.mjs` replays real or simulated hunts against a copy of a

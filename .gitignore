@@ -10,6 +10,7 @@ web/dist/
 bindings
 .env
 coverage/
+formal/.lake/
 .dev/
 bench/results/
 tests/fixtures/test-vaults/vault-one/z-images/*
