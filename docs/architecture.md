@@ -66,7 +66,8 @@ The repair resolves each kind against the visible bytes:
 | save, save delta, restore | other valid UTF-8 | external edit recorded; candidate kept as a conflict draft; `conflict` |
 | save, save delta, restore | invalid UTF-8 | note unresolved |
 | create | candidate or missing | candidate written; `accepted` |
-| create | other bytes | note unresolved; reconciliation imports the file as a separate note |
+| create | other valid UTF-8 | external edit recorded; candidate kept as a conflict draft; `conflict` |
+| create | invalid UTF-8 | note unresolved |
 | rename | destination free or candidate | move finished; an externally edited source file stays; `accepted` |
 | rename | destination occupied and source intact, or source edited and destination free | catalog path reverted to the source |
 | rename | destination occupied and source not intact | note unresolved |
@@ -74,10 +75,10 @@ The repair resolves each kind against the visible bytes:
 | delete | other bytes | file kept; `accepted`; reconciliation imports it as a new note |
 
 The conflict outcome commits the external-edit revision, the draft, the mutation
-state, and the vault event in one catalog transaction, and its draft is based on
-the content revision before the accepted save. The unresolved and
-reverted-rename outcomes delete the mutation record with the note change, so a
-replay runs as a new request and fails with `unresolved_note` or
+state, and the vault event in one catalog transaction. The draft is based on the
+content revision before the accepted save, or on the created revision for a
+create. The unresolved and reverted-rename outcomes delete the mutation record with
+the note change, so a replay runs as a new request and fails with `unresolved_note` or
 `path_collision`. Pending recovery writes a missing visible file from its snapshot.
 
 Create, save, import, restore, delete, rename, and conflict recovery all keep
@@ -103,6 +104,30 @@ base is a write the restore lost, and the base text is the common ancestor for
 merging it. After each recovery the base moves to the recovered copy, so an older
 copy from another client is superseded. See
 [Recovery after a restore](api.md#recovery-after-a-restore).
+
+## Sync engine
+
+`web/ts/sync/` keeps a local copy of a vault in the browser. The web app does not use
+it yet. An edit is stored locally first, and the engine sends it when it can reach the
+server.
+
+- `note.ts` holds the rules as a pure function from a note and an event to its next
+  state. It does no I/O, so the model check runs the same code as the browser.
+- `store.ts` names the durable state. Notes and the texts they refer to change in one
+  transaction.
+- `engine.ts` runs a session: it reads the vault's note list, applies events after it,
+  sends waiting changes, and reads missing texts.
+
+A request is stored with its mutation ID before it is sent, and repeated unchanged
+until the server answers it. The server keeps mutation outcomes, so a repeated request
+cannot apply twice. A save asks the server to merge. When the server refuses, the
+engine shows the server's text, and the submitted text stays in a conflict draft on the
+server. An edit of a note that was deleted elsewhere continues as a new note.
+
+Every session starts from a complete note list, because startup reconciliation can
+change notes without a retained event. When the vault's epoch has changed, the engine
+sends the versions it holds to the [recovery route](api.md#recovery-after-a-restore)
+before anything else.
 
 ## Imports from clients
 

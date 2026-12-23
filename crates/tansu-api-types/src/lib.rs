@@ -380,6 +380,9 @@ pub struct V2VaultBootstrapResponse {
     pub vault: V2VaultMeta,
     /// Changes when the vault continues from a restored copy.
     pub epoch: String,
+    /// The last event that `notes` includes. Later changes are in the event stream after it.
+    #[ts(type = "number")]
+    pub event_version: u64,
     pub notes: Vec<V2NoteMeta>,
     pub settings: Settings,
     pub search_status: SearchStatus,
@@ -447,9 +450,30 @@ pub struct V2NotePrecondition {
 #[deser(deny_unknown_fields)]
 pub struct V2CreateNoteRequest {
     pub mutation_id: String,
+    /// 32 lowercase hexadecimal digits chosen by the client. The server chooses one when it is absent.
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[ts(optional)]
+    pub note_id: Option<String>,
     pub path: String,
     pub content: String,
     pub source_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[deser(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+#[deser(deny_unknown_fields)]
+pub struct ReadNotesRequest {
+    pub note_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[deser(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct ReadNotesResponse {
+    pub documents: Vec<V2NoteDocument>,
+    /// Notes that cannot be read. Opening one alone returns the reason.
+    pub unavailable: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -813,6 +837,9 @@ pub enum V2ApiErrorKind {
     NoteNotFound {
         note_id: String,
     },
+    NoteIdTaken {
+        note_id: String,
+    },
     RevisionNotFound {
         note_id: String,
         #[ts(type = "number")]
@@ -851,6 +878,12 @@ pub enum V2ApiErrorKind {
     DiskHashMismatch {
         expected: String,
         received: String,
+    },
+    RevisionMismatch {
+        #[ts(type = "number")]
+        expected: i64,
+        #[ts(type = "number")]
+        received: i64,
     },
     RequestTooLarge {
         limit_bytes: u32,

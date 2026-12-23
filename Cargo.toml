@@ -7,6 +7,10 @@ edition = "2024"
 members = ["crates/*"]
 exclude = ["vendor/tantivy"]
 
+[features]
+# Test builds only: the server ends itself at a step named in TANSU_FAILURE_POINT_FILE.
+failure-points = []
+
 [dependencies]
 async-channel = { package = "laputa-async-channel", version = "0.3" }
 async-executor = { package = "laputa-async-executor", version = "0.3" }

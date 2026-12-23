@@ -10,6 +10,9 @@ The main targets are in the root `Makefile`:
 | `make test-e2e-webkit` | Browser end-to-end tests in Playwright WebKit |
 | `make test-acceptance` | Save, recovery, and browser behavior against the real server |
 | `make test-loupe-browser` | Loupe reader UI tests in Playwright Chromium |
+| `make test-sync` | Sync engine against a real server that crashes and is restored |
+| `make test-sync-model` | Exhaustive check of the sync rules, with the large scenarios |
+| `make test-formal` | Lean proofs |
 
 `make test` installs the locked frontend dependencies before building and
 running tests. Install the Rust toolchain and the Node and pnpm versions named
@@ -60,6 +63,22 @@ combines two edits of one note. It proves that a merge keeps every change of bot
 that it is refused exactly when two different changes overlap or adjoin, and that the order of the two
 sides does not matter. The diff that finds the changes is outside the model. The tests in
 `crates/tansu-note-core/src/merge.rs` cover it with random edits.
+
+## Sync
+
+`web/ts/sync/model.test.ts` checks the sync rules of `note.ts` against a model of the server. It
+visits every order in which two devices can edit, send, receive, and lose messages within a small
+budget of actions. In each state it checks that no write is lost, and that both devices show what the
+server holds once traffic stops. The unit tests run the small scenarios. `make test-sync-model` adds
+the large ones, which take several minutes.
+
+`make test-sync` builds a server with the `failure-points` feature and runs three devices against it
+for 90 random steps per seed. The steps edit, create, rename, and delete notes, cut connections, lose
+requests and responses, kill the server at the points in `src/failure_point.rs`, change its clock,
+change files behind its back, and restore an older backup. Each edit adds a marker, so a marker that
+ends up in no note and no conflict draft is a lost write. A failure prints the seed's steps. Choose
+seeds with `make test-sync TANSU_SYNC_SEEDS=1-200`. A seed fixes the steps but not the timing, so a
+failure can need several runs to return. CI runs seeds 1 to 20.
 
 ## Search quality
 

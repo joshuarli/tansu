@@ -4,19 +4,26 @@ Tansu is moving from a self-hosted, single-owner Markdown app to a hosted
 personal knowledge base. Its promise: collect freely from many sources, then
 recover the right item from whatever fragments you remember.
 
-Tansu becomes useful to its owner first, then opens to other people. Phases 2 to
-7 can be built and tested without visual review. Phase 8 holds the UI work that
-needs it. Bounded follow-ups are in [TODO.md](../TODO.md). Add a **Status**
-section here when a phase starts.
+Tansu becomes useful to its owner first, then opens to other people. The rest of
+the work runs in this order, which differs from the phase numbers:
+
+1. Phase 5, the sync engine.
+2. The parts of phase 7 that protect the owner's own notes: restore drills,
+   history pruning, and search speed at ten times the vault's size.
+3. Phase 8, the recall UI, with the owner at a screen.
+4. Phase 6 and the rest of phase 7, which open Tansu to other people.
+
+Only phase 8 needs visual review. Bounded follow-ups are in [TODO.md](../TODO.md).
+Add a **Status** section here when a phase starts.
 
 Native mobile clients and packaged desktop apps are out of scope. Tansu is a
 web app.
 
 ## Decisions
 
-The owner settled 1 to 9 on 2026-12-14, and 10 and 11 on 2026-12-23. Topic docs
-and `AGENTS.md` change when the phase that implements each decision lands,
-except the single-person rule, which holds now.
+The owner settled 1 to 9 on 2026-12-14, and 10, 11, and the order above on
+2026-12-23. Topic docs and `AGENTS.md` change when the phase that implements each
+decision lands, except the single-person rule, which holds now.
 
 1. **One person per tenant, permanently.** Tansu is for personal notes. It has
    no sharing, teams, or multi-member tenants, and no phase adds them. The hosted
@@ -341,6 +348,9 @@ Serve many users safely.
 - Enforce quotas for storage, item count, and ingest rate. Model plans and
   their limits against a mock billing provider. Support account export and
   account deletion.
+- Review tenant isolation and privacy before anyone but the owner joins. The
+  service holds the encryption keys, so an operator could read a tenant's notes.
+  The review decides what users are told about that.
 
 Exit: handlers cannot reach another tenant, by construction. A conformance
 test runs two tenants that reuse the same note IDs and paths, and neither sees
@@ -348,7 +358,8 @@ the other's data.
 
 ## Phase 7: Operations
 
-Run it as a service.
+Run it as a service. Restore drills, history pruning, and the larger search gate
+come before phase 8. The rest waits until other people join.
 
 - Run on the owner's hosts through `iac`, adding hosts as tenants grow.
 - Back up each tenant with point-in-time restore, and run a restore drill on a
@@ -377,8 +388,8 @@ You open Tansu on a phone, remember fragments, and recognize the item within a
 few taps. Tansu helps you remember instead of asking you to recall.
 
 The clue engine from phase 3 supplies the candidates. This phase needs the owner
-at a screen to review it, so it comes last. It also covers the Sources screen,
-animation and visual design, and voice input through a transcription service.
+at a screen to review it. It also covers the Sources screen, animation and visual
+design, and voice input through a transcription service.
 Hex is a candidate, but its SDK needs a native helper, so it cannot run in
 Safari directly.
 

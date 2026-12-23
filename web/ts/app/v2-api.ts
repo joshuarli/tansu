@@ -1,7 +1,15 @@
 import type {
+  NoteEventKind,
+  NoteEventSource,
+  PathValidationReason,
+  ReadNotesResponse,
+  RecoverNoteRequest,
+  RecoverNoteResponse,
+  RecoverOutcome,
   SearchHunt,
   SearchHuntResponse,
   Settings,
+  UnresolvedReason,
   V2ApiErrorKind,
   V2ApiErrorResponse,
   V2BootstrapResponse,
@@ -9,6 +17,7 @@ import type {
   V2CreateNoteRequest,
   V2DeleteNoteRequest,
   V2ImageUploadResponse,
+  V2MutationOutcome,
   V2MutationResponse,
   V2NoteDocument,
   V2NoteMeta,
@@ -22,6 +31,7 @@ import type {
   V2SearchRequest,
   V2SearchResponse,
   V2ServerEvent,
+  V2ServerEventUpdate,
   V2SettingsRequest,
   V2SettingsResponse,
   V2SkippedEntry,
@@ -75,6 +85,9 @@ export type V2EventSubscription = {
 export type V2VaultClient = {
   bootstrap: (signal?: AbortSignal) => Promise<V2VaultBootstrap>;
   openNote: (id: string, signal?: AbortSignal) => Promise<V2NoteDocument>;
+  /** Returns as many documents as fit in one response; ask again for the notes left out. */
+  readNotes: (ids: readonly string[], signal?: AbortSignal) => Promise<ReadNotesResponse>;
+  recoverNote: (id: string, request: RecoverNoteRequest, signal?: AbortSignal) => Promise<RecoverNoteResponse>;
   createNote: (request: V2CreateNoteRequest, signal?: AbortSignal) => Promise<V2MutationResponse>;
   saveNote: (id: string, request: V2SaveNoteRequest, signal?: AbortSignal) => Promise<V2MutationResponse>;
   renameNote: (
@@ -109,12 +122,19 @@ export type V2VaultClient = {
   uploadImage: (mutationId: string, image: Blob, signal?: AbortSignal) => Promise<V2ImageUploadResponse>;
   loadAsset: (name: string, signal?: AbortSignal) => Promise<Blob>;
   connectEvents: (afterEventVersion: number, handlers: V2EventHandlers) => V2EventSubscription;
+  /** Reads events from one connection until it closes. It does not reconnect. */
+  readEvents: (
+    afterEventVersion: number,
+    onEvent: (event: V2ServerEvent) => void | Promise<void>,
+    signal: AbortSignal,
+  ) => Promise<void>;
 };
 
 export type V2ApiClient = {
   auth: V2AuthClient;
   bootstrap: (signal?: AbortSignal) => Promise<V2BootstrapResponse>;
-  forVault: (serverInstanceId: string, vaultId: string) => V2VaultClient;
+  /** With an epoch, requests fail with `epoch_changed` once the vault enters another one. */
+  forVault: (serverInstanceId: string, vaultId: string, epoch?: string) => V2VaultClient;
 };
 
 export type V2AuthCeremony = {
@@ -221,13 +241,17 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
       },
     },
     bootstrap: (signal) => getJson(request, "/api/v2/bootstrap", decodeV2Bootstrap, undefined, signal),
-    forVault(serverId, vault) {
+    forVault(serverId, vault, epoch) {
       const identity: ServerIdentity = {
         serverInstanceId: toServerInstanceId(serverId),
         vaultId: toVaultId(vault),
       };
       const vaultPath = `/api/v2/vaults/${encodeURIComponent(identity.vaultId)}`;
-      const headers = () => new Headers({ "X-Tansu-Server-Instance": identity.serverInstanceId });
+      const headers = () =>
+        new Headers({
+          "X-Tansu-Server-Instance": identity.serverInstanceId,
+          ...(epoch === undefined ? {} : { "X-Tansu-Vault-Epoch": epoch }),
+        });
       const get = <T>(path: string, decode: Decoder<T>, signal?: AbortSignal) =>
         getJson(request, `${vaultPath}${path}`, decode, headers(), signal);
       const send = <T>(
@@ -271,6 +295,15 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
           assertNoteId(note.meta, id);
           return note;
         },
+        readNotes: async (ids, signal) => {
+          const result = await send("/notes/contents", "POST", { noteIds: ids }, decodeReadNotesResponse, signal);
+          for (const { meta } of result.documents) {
+            if (!ids.includes(meta.noteId)) throw new V2ProtocolError("The server returned a note that was not requested");
+          }
+          return result;
+        },
+        recoverNote: (id, body, signal) =>
+          send(`${notePath(id)}/recover`, "POST", body, decodeRecoverNoteResponse, signal),
         createNote: async (body, signal) => {
           const result = await send("/notes", "POST", body, decodeV2MutationResponse, signal);
           assertMutationId(result, body.mutationId);
@@ -373,7 +406,7 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
             `${vaultPath}/assets?name=${encodeURIComponent(nonEmptyString(name, "asset name"))}`,
             options,
           );
-          checkResponseHeaders(response.headers);
+          checkResponseHeaders(response);
           if (!response.ok) {
             await throwHttpError(response);
           }
@@ -381,6 +414,8 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
         },
         connectEvents: (after, handlers) =>
           connectEvents(request, wait, vaultPath, headers(), identity.vaultId, after, handlers),
+        readEvents: (after, onEvent, signal) =>
+          readEvents(request, vaultPath, headers(), after, onEvent, signal),
       } satisfies V2VaultClient;
     },
   };
@@ -403,6 +438,7 @@ export function decodeV2VaultBootstrap(value: unknown): V2VaultBootstrap {
   return {
     vault: decodeV2VaultMeta(field(body, "vault")),
     epoch: nonEmptyString(field(body, "epoch"), "epoch"),
+    eventVersion: integer(field(body, "eventVersion"), "eventVersion"),
     notes: decodeV2NoteMetaArray(field(body, "notes")),
     settings: decodeSettings(field(body, "settings")),
     searchStatus: decodeSearchStatus(field(body, "searchStatus")),
@@ -451,28 +487,54 @@ export function decodeV2NoteDocument(value: unknown): V2NoteDocument {
   return { meta: decodeV2NoteMeta(field(body, "meta")), content: string(field(body, "content"), "content") };
 }
 
+function decodeReadNotesResponse(value: unknown): ReadNotesResponse {
+  const body = record(value, "note documents");
+  return {
+    documents: array(field(body, "documents"), "documents").map(decodeV2NoteDocument),
+    unavailable: array(field(body, "unavailable"), "unavailable").map((id) => nonEmptyString(id, "noteId")),
+  };
+}
+
+function decodeRecoverNoteResponse(value: unknown): RecoverNoteResponse {
+  const body = record(value, "recovery response");
+  return { outcome: oneOf<RecoverOutcome>(field(body, "outcome"), "outcome", { superseded: true, recovered: true, conflict: true, deleted: true }) };
+}
+
 export function decodeV2MutationResponse(value: unknown): V2MutationResponse {
   const body = record(value, "mutation response");
   const outcome = record(field(body, "outcome"), "mutation outcome");
-  const state = string(field(outcome, "state"), "mutation outcome state");
-  const decoded = state === "accepted"
-    ? { state, result: field(outcome, "result") === null ? null : decodeV2NoteMeta(field(outcome, "result")) }
-    : state === "pendingMaterialization"
-    ? { state, operationId: nonEmptyString(field(outcome, "operationId"), "operationId") }
-    : state === "conflict"
-    ? {
-      state,
-      current: decodeV2NoteDocument(field(outcome, "current")),
-      draft: decodeV2ConflictDraftMeta(field(outcome, "draft")),
+  const state = string(field(outcome, "state"), "mutation outcome state") as V2MutationOutcome["state"];
+  let decoded: V2MutationOutcome;
+  switch (state) {
+    case "accepted": {
+      const result = field(outcome, "result");
+      decoded = { state, result: result === null ? null : decodeV2NoteMeta(result) };
+      break;
     }
-    : fail<V2MutationResponse>("Unknown mutation outcome state");
-  return { mutationId: mutationId(field(body, "mutationId")), outcome: decoded } as V2MutationResponse;
+    case "pendingMaterialization": {
+      decoded = { state, operationId: nonEmptyString(field(outcome, "operationId"), "operationId") };
+      break;
+    }
+    case "conflict": {
+      decoded = {
+        state,
+        current: decodeV2NoteDocument(field(outcome, "current")),
+        draft: decodeV2ConflictDraftMeta(field(outcome, "draft")),
+      };
+      break;
+    }
+    default: {
+      state satisfies never;
+      return fail("Unknown mutation outcome state");
+    }
+  }
+  return { mutationId: mutationId(field(body, "mutationId")), outcome: decoded };
 }
 
 export function decodeV2ApiErrorResponse(value: unknown): V2ApiErrorResponse {
   const body = record(value, "API error response");
   const error = record(field(body, "error"), "API error");
-  const code = string(field(error, "code"), "API error code");
+  const code = string(field(error, "code"), "API error code") as V2ApiErrorKind["code"];
   const decoded: Record<string, unknown> = { code };
   switch (code) {
     case "api_version_unsupported": {
@@ -484,6 +546,15 @@ export function decodeV2ApiErrorResponse(value: unknown): V2ApiErrorResponse {
     }
     case "vault_not_found": {
       decoded["vaultId"] = nonEmptyString(field(error, "vaultId"), "vaultId");
+      break;
+    }
+    case "vault_unavailable": {
+      decoded["vaultId"] = nonEmptyString(field(error, "vaultId"), "vaultId");
+      decoded["message"] = string(field(error, "message"), "message");
+      break;
+    }
+    case "source_lease_lost": {
+      decoded["source"] = nonEmptyString(field(error, "source"), "source");
       break;
     }
     case "server_instance_mismatch": {
@@ -500,14 +571,22 @@ export function decodeV2ApiErrorResponse(value: unknown): V2ApiErrorResponse {
       break;
     }
     case "path_invalid": {
-      decoded["reason"] = oneOf(field(error, "reason"), "reason", ["empty", "absolute", "traversal", "dot_tansu", "not_markdown", "nested_vault"]);
+      decoded["reason"] = oneOf<PathValidationReason>(field(error, "reason"), "reason", {
+        empty: true,
+        absolute: true,
+        traversal: true,
+        dot_tansu: true,
+        not_markdown: true,
+        nested_vault: true,
+      });
       break;
     }
     case "path_collision": {
       decoded["path"] = string(field(error, "path"), "path");
       break;
     }
-    case "note_not_found": {
+    case "note_not_found":
+    case "note_id_taken": {
       decoded["noteId"] = nonEmptyString(field(error, "noteId"), "noteId");
       break;
     }
@@ -536,7 +615,13 @@ export function decodeV2ApiErrorResponse(value: unknown): V2ApiErrorResponse {
     }
     case "unresolved_note": {
       decoded["noteId"] = nonEmptyString(field(error, "noteId"), "noteId");
-      decoded["reason"] = oneOf(field(error, "reason"), "reason", ["case_fold_collision", "invalid_utf8", "missing_snapshot", "corrupt_snapshot", "file_catalog_mismatch"]);
+      decoded["reason"] = oneOf<UnresolvedReason>(field(error, "reason"), "reason", {
+        case_fold_collision: true,
+        invalid_utf8: true,
+        missing_snapshot: true,
+        corrupt_snapshot: true,
+        file_catalog_mismatch: true,
+      });
       break;
     }
     case "pending_materialization": {
@@ -552,6 +637,11 @@ export function decodeV2ApiErrorResponse(value: unknown): V2ApiErrorResponse {
     case "disk_hash_mismatch": {
       decoded["expected"] = hash(field(error, "expected"), "expected", "disk");
       decoded["received"] = hash(field(error, "received"), "received", "disk");
+      break;
+    }
+    case "revision_mismatch": {
+      decoded["expected"] = integer(field(error, "expected"), "expected");
+      decoded["received"] = integer(field(error, "received"), "received");
       break;
     }
     case "request_too_large": {
@@ -578,6 +668,7 @@ export function decodeV2ApiErrorResponse(value: unknown): V2ApiErrorResponse {
       break;
     }
     default: {
+      code satisfies never;
       return fail("Unknown API error code");
     }
   }
@@ -587,8 +678,8 @@ export function decodeV2ApiErrorResponse(value: unknown): V2ApiErrorResponse {
 export function decodeV2ServerEvent(value: unknown): V2ServerEvent {
   const body = record(value, "server event");
   const update = record(field(body, "update"), "server event update");
-  const kind = string(field(update, "kind"), "server event update kind");
-  let decoded: V2ServerEvent["update"];
+  const kind = string(field(update, "kind"), "server event update kind") as V2ServerEventUpdate["kind"];
+  let decoded: V2ServerEventUpdate;
   switch (kind) {
     case "ready": {
       decoded = { kind };
@@ -615,6 +706,7 @@ export function decodeV2ServerEvent(value: unknown): V2ServerEvent {
       break;
     }
     default: {
+      kind satisfies never;
       return fail("Unknown server event update");
     }
   }
@@ -671,11 +763,12 @@ function readCsrfCookie(): string | null {
 }
 
 async function decodeResponse<T>(response: Response, decode: Decoder<T>): Promise<T> {
-  checkResponseHeaders(response.headers);
+  checkResponseHeaders(response);
   let body: unknown;
   try {
     body = await response.json();
   } catch (error) {
+    if (isRetryableV2Error(error)) throw error;
     throw new V2ProtocolError(`Response body is not valid JSON: ${String(error)}`);
   }
   if (!response.ok) {
@@ -690,10 +783,12 @@ async function decodeResponse<T>(response: Response, decode: Decoder<T>): Promis
   return decode(body);
 }
 
-function checkResponseHeaders(headers: Headers): void {
+function checkResponseHeaders({ headers, status }: Response): void {
   const version = headers.get("X-Tansu-Api-Version");
   const buildId = headers.get("X-Tansu-Build-Id");
   if (version !== "2" || buildId === null || buildId.length === 0) {
+    // A proxy answers with its own 5xx page while the server restarts.
+    if (status >= 500) throw new V2ApiError(`The server is unavailable (HTTP ${status})`, status, null);
     throw new V2ProtocolError("Response is missing the v2 API version or build identity");
   }
 }
@@ -736,8 +831,24 @@ function decodeV2RevisionMeta(value: unknown): V2RevisionMeta {
   return {
     revision: positiveSafeInteger(field(body, "revision"), "revision"),
     noteId: nonEmptyString(field(body, "noteId"), "noteId"),
-    kind: oneOf(field(body, "kind"), "kind", ["baseline", "create", "import", "save", "rename", "delete", "external_edit", "external_rename", "external_delete", "conflict_recovery"]),
-    source: oneOf(field(body, "source"), "source", ["user", "import", "external", "repair"]),
+    kind: oneOf<NoteEventKind>(field(body, "kind"), "kind", {
+      baseline: true,
+      create: true,
+      import: true,
+      save: true,
+      rename: true,
+      delete: true,
+      external_edit: true,
+      external_rename: true,
+      external_delete: true,
+      conflict_recovery: true,
+    }),
+    source: oneOf<NoteEventSource>(field(body, "source"), "source", {
+      user: true,
+      import: true,
+      external: true,
+      repair: true,
+    }),
     sourceHash: field(body, "sourceHash") === null
       ? null
       : hash(field(body, "sourceHash"), "sourceHash", "source"),
@@ -914,47 +1025,26 @@ function connectEvents(
   void (async () => {
     while (!closed) {
       try {
-        const headers = new Headers(baseHeaders);
-        headers.set("Accept", "text/event-stream");
-        const response = await fetcher(
-          `${vaultPath}/events?after=${encodeURIComponent(String(cursor))}`,
-          { headers, signal: controller.signal },
-        );
-        checkResponseHeaders(response.headers);
-        if (!response.ok) {
-          await throwHttpError(response);
-        }
-        if (response.body === null) {
-          throw new V2ProtocolError("SSE response has no body");
-        }
-        attempt = 0;
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        while (!closed) {
-          const chunk = await reader.read();
-          if (chunk.done) {
-            break;
-          }
-          buffer += decoder.decode(chunk.value, { stream: true });
-          const messages = takeSseMessages(buffer);
-          buffer = messages.remainder;
-          for (const data of messages.data) {
-            const event = decodeV2EventStreamMessage(data);
-            if (event.eventVersion <= cursor) {
-              continue;
-            }
+        await readEvents(
+          fetcher,
+          vaultPath,
+          baseHeaders,
+          cursor,
+          async (event) => {
             if (event.resyncRequired) {
               await handlers.onResync(
                 await fetchVaultSnapshot(fetcher, vaultPath, baseHeaders, expectedVaultId, event.eventVersion),
               );
-            }
-            if (!event.resyncRequired) {
+            } else {
               handlers.onEvent(event);
             }
             cursor = event.eventVersion;
-          }
-        }
+          },
+          controller.signal,
+          () => {
+            attempt = 0;
+          },
+        );
         if (!closed) {
           attempt += 1;
           await wait(reconnectDelay(attempt), controller.signal);
@@ -981,6 +1071,44 @@ function connectEvents(
     }
   })();
   return { close: stop };
+}
+
+async function readEvents(
+  fetcher: typeof fetch,
+  vaultPath: string,
+  baseHeaders: HeadersInit,
+  after: number,
+  onEvent: (event: V2ServerEvent) => void | Promise<void>,
+  signal: AbortSignal,
+  onOpen?: () => void,
+): Promise<void> {
+  let cursor = after;
+  const headers = new Headers(baseHeaders);
+  headers.set("Accept", "text/event-stream");
+  const response = await fetcher(`${vaultPath}/events?after=${encodeURIComponent(String(cursor))}`, {
+    headers,
+    signal,
+  });
+  checkResponseHeaders(response);
+  if (!response.ok) await throwHttpError(response);
+  if (response.body === null) throw new V2ProtocolError("SSE response has no body");
+  onOpen?.();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (!signal.aborted) {
+    const chunk = await reader.read();
+    if (chunk.done) return;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    const messages = takeSseMessages(buffer);
+    buffer = messages.remainder;
+    for (const data of messages.data) {
+      const event = decodeV2EventStreamMessage(data);
+      if (event.eventVersion <= cursor) continue;
+      await onEvent(event);
+      cursor = event.eventVersion;
+    }
+  }
 }
 
 async function fetchVaultSnapshot(
@@ -1166,11 +1294,11 @@ function finiteNumber(value: unknown, name: string, min = -Infinity, max = Infin
   return value;
 }
 
-function oneOf<const Values extends readonly string[]>(value: unknown, name: string, values: Values): Values[number] {
-  if (typeof value !== "string" || !values.includes(value)) {
+function oneOf<Value extends string>(value: unknown, name: string, values: Record<Value, true>): Value {
+  if (typeof value !== "string" || !Object.hasOwn(values, value)) {
     throw new V2ProtocolError(`${name} has an unknown value`);
   }
-  return value as Values[number];
+  return value as Value;
 }
 
 function fail<T>(message: string): T {

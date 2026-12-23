@@ -354,7 +354,6 @@ impl Catalog {
                 now_ms()
             ],
         )?;
-        #[cfg(test)]
         crate::failure_point::check(crate::failure_point::FailurePoint::IntentCommitted)?;
         Ok(())
     }
@@ -401,7 +400,6 @@ impl Catalog {
             return Err(Error::Internal(format!("mutation intent {mutation_id} was not prepared")));
         }
         tx.commit()?;
-        #[cfg(test)]
         crate::failure_point::check(crate::failure_point::FailurePoint::CatalogTransitionCommitted)?;
         self.note_row_by_id(note_id)?
             .map(|row| row.meta)
@@ -426,7 +424,6 @@ impl Catalog {
             return Err(Error::Internal(format!("mutation intent {mutation_id} was not prepared")));
         }
         tx.commit()?;
-        #[cfg(test)]
         crate::failure_point::check(crate::failure_point::FailurePoint::CatalogTransitionCommitted)?;
         Ok(())
     }
@@ -462,7 +459,6 @@ impl Catalog {
             return Err(Error::Internal(format!("mutation intent {mutation_id} was not prepared")));
         }
         tx.commit()?;
-        #[cfg(test)]
         crate::failure_point::check(crate::failure_point::FailurePoint::CatalogTransitionCommitted)?;
         self.note_row_by_id(note_id)?
             .map(|row| row.meta)
@@ -497,7 +493,6 @@ impl Catalog {
             return Err(Error::Internal(format!("mutation intent {mutation_id} was not prepared")));
         }
         tx.commit()?;
-        #[cfg(test)]
         crate::failure_point::check(crate::failure_point::FailurePoint::CatalogTransitionCommitted)?;
         self.note_row_by_id(note_id)?
             .map(|row| row.meta)
@@ -576,7 +571,6 @@ impl Catalog {
             None
         };
         tx.commit()?;
-        #[cfg(test)]
         crate::failure_point::check(crate::failure_point::FailurePoint::CompletionCommitted)?;
         Ok(event_version.map(|version| version as u64))
     }
@@ -1457,12 +1451,13 @@ fn append_vault_event_tx(
 }
 
 pub fn now_ms() -> i64 {
-    SystemTime::now()
+    let now: i64 = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .try_into()
-        .unwrap_or(i64::MAX)
+        .unwrap_or(i64::MAX);
+    now.saturating_add(crate::failure_point::clock_offset_ms())
 }
 
 pub fn generate_note_id() -> String {

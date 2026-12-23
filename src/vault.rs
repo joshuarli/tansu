@@ -28,7 +28,7 @@ use crate::api_types::{
     V2ConflictDraftDocument, V2SettingsRequest, V2SettingsResponse, V2ImageUploadResponse,
     V2SaveNoteDeltaRequest,
     V2SaveNoteRequest, V2ServerEvent, V2ServerEventUpdate, V2VaultBootstrapResponse,
-    V2VaultMeta, UnresolvedReason, V2NotePreview, V2SkippedEntry,
+    V2VaultMeta, UnresolvedReason, V2NotePreview, V2SkippedEntry, ReadNotesResponse,
 };
 use crate::catalog::{Catalog, InsertNote, MutationIntent, MutationRecord, NoteRow, ProvenanceRow, now_ms};
 use crate::config::ResolvedVault;
@@ -54,6 +54,8 @@ const EVENT_REPLAY_LIMIT: usize = 512;
 const EVENT_SUBSCRIBER_CAPACITY: usize = 64;
 const SEARCH_QUEUE_CAPACITY: usize = 128;
 const MAX_NAME_ATTEMPTS: u32 = 1000;
+const READ_NOTES_MAX: usize = 100;
+const READ_NOTES_BYTES: usize = 8 * 1024 * 1024;
 
 fn v2_note_meta(meta: &NoteMeta, disk_hash: &str) -> Result<V2NoteMeta> {
     Ok(V2NoteMeta {
@@ -389,10 +391,19 @@ fn v2_precondition_error(mismatch: PreconditionMismatch) -> V2VaultError {
         PreconditionMismatch::DiskHash { expected, received } => {
             V2ApiErrorKind::DiskHashMismatch { expected, received }
         }
-        PreconditionMismatch::Revision => V2ApiErrorKind::BadRequest {
-            message: "note revision changed".to_string(),
-        },
+        PreconditionMismatch::Revision { expected, received } => {
+            V2ApiErrorKind::RevisionMismatch { expected, received }
+        }
     })
+}
+
+fn validate_client_note_id(note_id: &str) -> V2Result<()> {
+    if note_id.len() == 32 && note_id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+        return Ok(());
+    }
+    Err(V2VaultError::Api(V2ApiErrorKind::BadRequest {
+        message: "noteId must be 32 lowercase hexadecimal digits".to_string(),
+    }))
 }
 
 fn v2_note_unavailable(note_id: &str, unavailable: NoteUnavailable) -> V2VaultError {
@@ -517,8 +528,10 @@ fn repair_pending_mutation(
                 Some(bytes) if Some(tansu_note_core::disk_hash(&bytes).as_str()) == candidate_disk_hash => {
                     sync_visible_note_parent(root, path)?;
                 }
-                Some(_) => {
-                    return abandon_pending_unresolved(catalog, mutation, note_id, UnresolvedReason::FileCatalogMismatch);
+                Some(bytes) => {
+                    return settle_pending_over_other_bytes(
+                        state_root, catalog, mutation, note_id, candidate, &bytes,
+                    );
                 }
                 None => write_visible_note_bytes_new(root, path, candidate)?,
             }
@@ -535,12 +548,9 @@ fn repair_pending_mutation(
                     } else if mutation.expected_disk_hash.as_deref() == Some(found.as_str()) {
                         write_visible_note_bytes_atomic(root, path, candidate)?;
                     } else {
-                        return match SourceDocument::from_disk(&bytes) {
-                            Ok(document) => complete_pending_as_conflict(
-                                state_root, catalog, mutation, note_id, candidate, &bytes, document,
-                            ),
-                            Err(_) => abandon_pending_unresolved(catalog, mutation, note_id, UnresolvedReason::InvalidUtf8),
-                        };
+                        return settle_pending_over_other_bytes(
+                            state_root, catalog, mutation, note_id, candidate, &bytes,
+                        );
                     }
                 }
                 None => write_visible_note_bytes_new(root, path, candidate)?,
@@ -685,6 +695,22 @@ fn revert_pending_rename(
     Ok((version, update.expect("revert recorded its event")))
 }
 
+fn settle_pending_over_other_bytes(
+    state_root: &Path,
+    catalog: &mut Catalog,
+    mutation: &MutationRecord,
+    note_id: &str,
+    candidate: &[u8],
+    visible: &[u8],
+) -> Result<(u64, V2ServerEventUpdate)> {
+    match SourceDocument::from_disk(visible) {
+        Ok(document) => complete_pending_as_conflict(
+            state_root, catalog, mutation, note_id, candidate, visible, document,
+        ),
+        Err(_) => abandon_pending_unresolved(catalog, mutation, note_id, UnresolvedReason::InvalidUtf8),
+    }
+}
+
 fn complete_pending_as_conflict(
     state_root: &Path,
     catalog: &mut Catalog,
@@ -697,11 +723,15 @@ fn complete_pending_as_conflict(
     let row = catalog
         .note_row_by_id(note_id)?
         .ok_or_else(|| Error::Internal("pending save note is unavailable".to_string()))?;
-    let (base_seq, base_hash) = catalog
-        .content_revision_before(note_id, row.meta.seq)?
-        .ok_or_else(|| {
-            Error::Internal(format!("pending save {} has no base revision", mutation.mutation_id))
-        })?;
+    let (base_seq, base_hash) = if mutation.kind == "create" {
+        (row.meta.seq, row.meta.content_hash.clone())
+    } else {
+        catalog
+            .content_revision_before(note_id, row.meta.seq)?
+            .ok_or_else(|| {
+                Error::Internal(format!("pending save {} has no base revision", mutation.mutation_id))
+            })?
+    };
     let visible_source_hash = tansu_note_core::source_hash(&document.source);
     let visible_disk_hash = tansu_note_core::disk_hash(visible);
     history::write_snapshot_bytes(state_root, note_id, &visible_source_hash, visible)?;
@@ -1182,6 +1212,7 @@ impl VaultRuntime {
         Ok(V2VaultBootstrapResponse {
             vault: self.vault_meta(),
             epoch: self.epoch.clone(),
+            event_version: catalog.latest_vault_event_version()?,
             notes,
             settings: catalog.settings()?,
             search_status: SearchStatus {
@@ -1443,6 +1474,31 @@ impl VaultRuntime {
         let content = read_canonical_source(&self.state_root, &row.meta)
             .map_err(|error| v2_note_error(note_id, error))?;
         Ok(v2_document(&row.meta, &row.visible_hash, content)?)
+    }
+
+    /// Reads notes in the order given and stops once the documents reach `READ_NOTES_BYTES`.
+    pub fn read_notes(&self, note_ids: &[String]) -> V2Result<ReadNotesResponse> {
+        if note_ids.is_empty() || note_ids.len() > READ_NOTES_MAX {
+            return Err(V2VaultError::Api(V2ApiErrorKind::BadRequest {
+                message: format!("noteIds must have 1 to {READ_NOTES_MAX} entries"),
+            }));
+        }
+        let mut documents = Vec::new();
+        let mut unavailable = Vec::new();
+        let mut bytes = 0;
+        for note_id in note_ids {
+            if bytes >= READ_NOTES_BYTES {
+                break;
+            }
+            match self.v2_open_note(note_id) {
+                Ok(document) => {
+                    bytes += document.content.len();
+                    documents.push(document);
+                }
+                Err(_) => unavailable.push(note_id.clone()),
+            }
+        }
+        Ok(ReadNotesResponse { documents, unavailable })
     }
 
     fn live_notes_containing(&self, note_id: &str) -> V2Result<Vec<NoteMeta>> {
@@ -1774,7 +1830,6 @@ impl VaultRuntime {
             &accepted_meta,
             Some(content.len()),
         );
-        #[cfg(test)]
         crate::failure_point::check(crate::failure_point::FailurePoint::ResponseReady)?;
         Ok(response)
     }
@@ -1818,6 +1873,9 @@ impl VaultRuntime {
         let path = normalize_note_path(&request.path).map_err(|reason| {
             V2VaultError::Api(V2ApiErrorKind::PathInvalid { reason })
         })?;
+        if let Some(note_id) = &request.note_id {
+            validate_client_note_id(note_id)?;
+        }
         let payload_hash = v2_request_hash("create", None, &request)?;
         let _op = self.lock_op();
         let mut catalog = self.lock_catalog();
@@ -1826,13 +1884,17 @@ impl VaultRuntime {
         {
             return Ok(response);
         }
+        let note_id = request.note_id.clone().unwrap_or_else(crate::catalog::generate_note_id);
+        if catalog.note_row_by_id(&note_id)?.is_some() {
+            return Err(V2VaultError::Api(V2ApiErrorKind::NoteIdTaken { note_id }));
+        }
         if !self.path_is_free(&catalog, &path)? {
             return Err(V2VaultError::Api(V2ApiErrorKind::PathCollision { path }));
         }
         self.create_locked(
             catalog,
             CreateIntent {
-                note_id: &crate::catalog::generate_note_id(),
+                note_id: &note_id,
                 mutation_id: &request.mutation_id,
                 payload_hash: &payload_hash,
                 path,
@@ -2392,7 +2454,6 @@ impl VaultRuntime {
     ) -> Result<V2EventEnvelope> {
         let event = event_envelope(version, update)?;
         let overflow = event_envelope(version, V2ServerEventUpdate::ResyncRequired)?;
-        #[cfg(test)]
         crate::failure_point::check(crate::failure_point::FailurePoint::BeforeEventPublish)?;
         let mut subscribers = self
             .v2_subscribers
@@ -2410,7 +2471,6 @@ impl VaultRuntime {
                 .closed
         });
         drop(subscribers);
-        #[cfg(test)]
         crate::failure_point::check(crate::failure_point::FailurePoint::AfterEventPublish)?;
         Ok(event)
     }
@@ -2802,7 +2862,6 @@ impl VaultRuntime {
         let changed = !deleted.is_empty() || !changed_v2_notes.is_empty();
         drop(catalog);
         self.enqueue_search(SearchJob::Rebuild);
-        #[cfg(test)]
         crate::failure_point::check(crate::failure_point::FailurePoint::Reconciled)?;
         if changed {
             for note_id in &deleted {
@@ -3100,6 +3159,7 @@ pub(crate) mod tests {
         let content = "# Note\n";
         vault
             .v2_create_note(V2CreateNoteRequest {
+                note_id: None,
                 mutation_id: "precondition-note".to_string(),
                 path: "note.md".to_string(),
                 content: content.to_string(),
@@ -3137,14 +3197,77 @@ pub(crate) mod tests {
         stale_revision.base_revision += 1;
         assert!(matches!(
             row.recorded().check(&stale_revision).map_err(v2_precondition_error),
-            Err(V2VaultError::Api(V2ApiErrorKind::BadRequest { .. }))
+            Err(V2VaultError::Api(V2ApiErrorKind::RevisionMismatch { .. }))
         ));
+    }
+
+    fn create_request(note_id: Option<&str>, path: &str, content: &str) -> V2CreateNoteRequest {
+        V2CreateNoteRequest {
+            note_id: note_id.map(str::to_string),
+            mutation_id: crate::catalog::generate_note_id(),
+            path: path.to_string(),
+            content: content.to_string(),
+            source_hash: tansu_note_core::source_hash(content),
+        }
+    }
+
+    #[test]
+    fn a_client_chosen_note_id_is_used_once_even_after_a_delete() {
+        let vault = test_vault();
+        let note_id = "0123456789abcdef0123456789abcdef";
+        let request = create_request(Some(note_id), "chosen.md", "# Chosen\n");
+        let created = vault.v2_create_note(request.clone()).unwrap();
+        assert_eq!(vault.v2_open_note(note_id).unwrap().content, "# Chosen\n");
+        assert_eq!(
+            deser_json::to_string(&vault.v2_create_note(request).unwrap()).unwrap(),
+            deser_json::to_string(&created).unwrap()
+        );
+        let taken = |path: &str| {
+            matches!(
+                vault.v2_create_note(create_request(Some(note_id), path, "# Other\n")),
+                Err(V2VaultError::Api(V2ApiErrorKind::NoteIdTaken { note_id: id })) if id == note_id
+            )
+        };
+        assert!(taken("chosen.md") && taken("other.md"));
+        let precondition = vault.lock_catalog().note_row_by_id(note_id).unwrap().unwrap().precondition();
+        vault
+            .v2_delete_note(note_id, V2DeleteNoteRequest { mutation_id: "delete".to_string(), precondition })
+            .unwrap();
+        assert!(taken("other.md"));
+        for invalid in ["", "0123456789ABCDEF0123456789ABCDEF", "../../../../../../../../../../ab", "0123"] {
+            assert!(matches!(
+                vault.v2_create_note(create_request(Some(invalid), "invalid.md", "# Invalid\n")),
+                Err(V2VaultError::Api(V2ApiErrorKind::BadRequest { .. }))
+            ));
+        }
+    }
+
+    #[test]
+    fn reading_many_notes_reports_missing_ones_and_stops_at_the_size_limit() {
+        let vault = test_vault();
+        let ids = (0..3).map(|index| format!("{index:032x}")).collect::<Vec<_>>();
+        let large = "x".repeat(READ_NOTES_BYTES / 2);
+        for note_id in &ids {
+            vault.v2_create_note(create_request(Some(note_id), &format!("{note_id}.md"), &large)).unwrap();
+        }
+        let missing = "f".repeat(32);
+        let wanted = [vec![missing.clone()], ids.clone()].concat();
+        let read = vault.read_notes(&wanted).unwrap();
+        assert_eq!(read.unavailable, [missing]);
+        assert_eq!(read.documents.iter().map(|document| &document.meta.note_id).collect::<Vec<_>>(), [&ids[0], &ids[1]]);
+        for count in [0, READ_NOTES_MAX + 1] {
+            assert!(matches!(
+                vault.read_notes(&vec![ids[0].clone(); count]),
+                Err(V2VaultError::Api(V2ApiErrorKind::BadRequest { .. }))
+            ));
+        }
     }
 
     #[test]
     fn v2_create_rejects_invalid_source_and_colliding_paths() {
         let vault = test_vault();
         let invalid_id = V2CreateNoteRequest {
+            note_id: None,
             mutation_id: String::new(),
             path: "valid.md".to_string(),
             content: "# Valid\n".to_string(),
@@ -3156,6 +3279,7 @@ pub(crate) mod tests {
         ));
 
         let invalid_source = V2CreateNoteRequest {
+            note_id: None,
             mutation_id: "invalid-source".to_string(),
             path: "valid.md".to_string(),
             content: "# Valid\r\n".to_string(),
@@ -3167,6 +3291,7 @@ pub(crate) mod tests {
         ));
 
         let wrong_hash = V2CreateNoteRequest {
+            note_id: None,
             mutation_id: "wrong-source-hash".to_string(),
             path: "valid.md".to_string(),
             content: "# Valid\n".to_string(),
@@ -3178,6 +3303,7 @@ pub(crate) mod tests {
         ));
 
         let invalid_path = V2CreateNoteRequest {
+            note_id: None,
             mutation_id: "invalid-path".to_string(),
             path: "../outside.md".to_string(),
             content: "# Outside\n".to_string(),
@@ -3191,6 +3317,7 @@ pub(crate) mod tests {
         let content = "# Existing\n";
         vault
             .v2_create_note(V2CreateNoteRequest {
+                note_id: None,
                 mutation_id: "create-existing".to_string(),
                 path: "existing.md".to_string(),
                 content: content.to_string(),
@@ -3198,6 +3325,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         let catalog_collision = vault.v2_create_note(V2CreateNoteRequest {
+            note_id: None,
             mutation_id: "catalog-collision".to_string(),
             path: "existing.md".to_string(),
             content: content.to_string(),
@@ -3210,6 +3338,7 @@ pub(crate) mod tests {
 
         fs::write(vault.root.join("untracked.md"), "# Untracked\n").unwrap();
         let disk_collision = vault.v2_create_note(V2CreateNoteRequest {
+            note_id: None,
             mutation_id: "disk-collision".to_string(),
             path: "untracked.md".to_string(),
             content: "# Untracked\n".to_string(),
@@ -3342,6 +3471,7 @@ pub(crate) mod tests {
         let content = "# A\n\naccepted\n";
         let response = vault
             .v2_create_note(V2CreateNoteRequest {
+                note_id: None,
                 mutation_id: "search-failure-create".to_string(),
                 path: "A.md".to_string(),
                 content: content.to_string(),
@@ -3402,6 +3532,7 @@ pub(crate) mod tests {
         let vault = test_vault();
         let created_content = "\u{feff}# A\nold\n";
         let create = V2CreateNoteRequest {
+            note_id: None,
             mutation_id: "create-1".to_string(),
             path: "A.md".to_string(),
             content: created_content.to_string(),
@@ -3499,6 +3630,7 @@ pub(crate) mod tests {
         let first_content = "# A\nfirst\n";
         let created = vault
             .v2_create_note(V2CreateNoteRequest {
+                note_id: None,
                 mutation_id: "create-restore".to_string(),
                 path: "A.md".to_string(),
                 content: first_content.to_string(),
@@ -3569,6 +3701,7 @@ pub(crate) mod tests {
         let first_content = "# A\nfirst\n";
         let created = vault
             .v2_create_note(V2CreateNoteRequest {
+                note_id: None,
                 mutation_id: "create-conflict-restore".to_string(),
                 path: "A.md".to_string(),
                 content: first_content.to_string(),
@@ -3686,6 +3819,7 @@ pub(crate) mod tests {
         let content = "# A\ncontent\n";
         let created = vault
             .v2_create_note(V2CreateNoteRequest {
+                note_id: None,
                 mutation_id: "create-rename-delete".to_string(),
                 path: "A.md".to_string(),
                 content: content.to_string(),
@@ -4020,6 +4154,7 @@ pub(crate) mod tests {
                 "create" => {
                     let content = "# Created\ncreated\n";
                     vault.v2_create_note(V2CreateNoteRequest {
+                        note_id: None,
                         mutation_id: "create-restart".to_string(),
                         path: "Created.md".to_string(),
                         content: content.to_string(),
@@ -4057,6 +4192,7 @@ pub(crate) mod tests {
                 "create" => {
                     assert_eq!(fs::read(dir.join("Created.md")).unwrap(), b"# Created\ncreated\n");
                     reopened.v2_create_note(V2CreateNoteRequest {
+                        note_id: None,
                         mutation_id: "create-restart".to_string(),
                         path: "Created.md".to_string(),
                         content: "# Created\ncreated\n".to_string(),
@@ -4171,6 +4307,7 @@ pub(crate) mod tests {
         failure_point::inject(FailurePoint::VisibleFileStorageFull);
         let created = vault
             .v2_create_note(V2CreateNoteRequest {
+                note_id: None,
                 mutation_id: "create-pending".to_string(),
                 path: "A.md".to_string(),
                 content: "# A\n".to_string(),
@@ -4325,34 +4462,59 @@ pub(crate) mod tests {
         ));
     }
 
-    #[test]
-    fn startup_marks_a_pending_create_unresolved_when_its_path_is_occupied() {
+    fn pending_create(vault: &VaultRuntime) -> (String, V2CreateNoteRequest) {
         use crate::failure_point::{self, FailurePoint};
-        let (config, vault) = reopenable_vault(&[]);
+        let request = V2CreateNoteRequest {
+            note_id: None,
+            mutation_id: "create-pending".to_string(),
+            path: "A.md".to_string(),
+            content: "# A\nmine\n".to_string(),
+            source_hash: tansu_note_core::source_hash("# A\nmine\n"),
+        };
         failure_point::inject(FailurePoint::VisibleFileStorageFull);
-        vault
-            .v2_create_note(V2CreateNoteRequest {
-                mutation_id: "create-pending".to_string(),
-                path: "A.md".to_string(),
-                content: "# A\nmine\n".to_string(),
-                source_hash: tansu_note_core::source_hash("# A\nmine\n"),
-            })
-            .unwrap();
-        let created_id = vault.v2_notes().unwrap().remove(0).note_id;
+        vault.v2_create_note(request.clone()).unwrap();
+        (vault.v2_notes().unwrap().remove(0).note_id, request)
+    }
+
+    #[test]
+    fn startup_turns_other_bytes_at_a_pending_create_into_a_conflict_draft() {
+        let (config, vault) = reopenable_vault(&[]);
+        let (created_id, request) = pending_create(&vault);
         drop(vault);
         fs::write(config.path.join("A.md"), b"# A\nexternal\n").unwrap();
 
         let vault = reopen(&config);
 
         assert_eq!(fs::read(config.path.join("A.md")).unwrap(), b"# A\nexternal\n");
-        assert!(matches!(
-            vault.v2_open_note(&created_id),
-            Err(V2VaultError::Api(V2ApiErrorKind::UnresolvedNote { reason: UnresolvedReason::FileCatalogMismatch, .. }))
-        ));
         let notes = vault.v2_notes().unwrap();
         assert_eq!(notes.len(), 1);
-        assert_ne!(notes[0].note_id, created_id);
-        assert_eq!(vault.v2_open_note(&notes[0].note_id).unwrap().content, "# A\nexternal\n");
+        assert_eq!(notes[0].note_id, created_id);
+        assert_eq!(vault.v2_open_note(&created_id).unwrap().content, "# A\nexternal\n");
+        let replay = vault.v2_create_note(request).unwrap();
+        let V2MutationOutcome::Conflict { current, draft } = replay.outcome else {
+            panic!("expected the replayed create to report its conflict");
+        };
+        assert_eq!(current.content, "# A\nexternal\n");
+        assert_eq!(
+            vault.v2_open_conflict_draft(&created_id, draft.draft_id).unwrap().content,
+            "# A\nmine\n"
+        );
+    }
+
+    #[test]
+    fn startup_marks_a_pending_create_unresolved_when_its_file_is_not_utf8() {
+        let (config, vault) = reopenable_vault(&[]);
+        let (created_id, _) = pending_create(&vault);
+        drop(vault);
+        fs::write(config.path.join("A.md"), [0xff, 0xfe]).unwrap();
+
+        let vault = reopen(&config);
+
+        assert_eq!(fs::read(config.path.join("A.md")).unwrap(), [0xff, 0xfe]);
+        assert!(matches!(
+            vault.v2_open_note(&created_id),
+            Err(V2VaultError::Api(V2ApiErrorKind::UnresolvedNote { reason: UnresolvedReason::InvalidUtf8, .. }))
+        ));
     }
 
     #[test]
@@ -5022,6 +5184,7 @@ pub(crate) mod tests {
     pub(crate) fn v2_create(vault: &VaultRuntime, path: &str, content: &str) -> V2NoteMeta {
         let response = vault
             .v2_create_note(V2CreateNoteRequest {
+                note_id: None,
                 mutation_id: format!("create-{path}"),
                 path: path.to_string(),
                 content: content.to_string(),
@@ -5414,6 +5577,7 @@ pub(crate) mod tests {
         failure_point::inject(FailurePoint::VisibleFileStorageFull);
         vault
             .v2_create_note(V2CreateNoteRequest {
+                note_id: None,
                 mutation_id: "create-pending".to_string(),
                 path: "A.md".to_string(),
                 content: "# A\nmine\n".to_string(),

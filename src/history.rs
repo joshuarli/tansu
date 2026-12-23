@@ -79,10 +79,8 @@ pub fn write_snapshot_bytes(
     let dir = root.join("history").join("snapshots").join(note_id);
     fs::create_dir_all(&dir)?;
     let path = dir.join(hash_filename(&hash));
-    #[cfg(test)]
     crate::failure_point::check(crate::failure_point::FailurePoint::SnapshotWritePermissionDenied)?;
     write_compressed_atomic(&path, disk_bytes)?;
-    #[cfg(test)]
     crate::failure_point::check(crate::failure_point::FailurePoint::SnapshotWritten)?;
     Ok(hash)
 }

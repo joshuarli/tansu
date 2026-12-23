@@ -1828,7 +1828,7 @@ export class TansuApp {
       return null;
     }
     if (response.outcome.state !== "accepted" || response.outcome.result === null) {
-      if (response.outcome.state === "conflict") throw new Error("A new local note unexpectedly conflicted");
+      if (response.outcome.state === "conflict") throw new Error("Another program changed this note's file. The server kept your text as a conflict draft.");
       throw new Error("Create response omitted its note metadata");
     }
     const noteMeta = response.outcome.result;

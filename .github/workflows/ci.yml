@@ -45,6 +45,7 @@ jobs:
       PNPM_CONFIG_STORE_DIR: ${{ github.workspace }}/.work/tmp/pnpm-store
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.work/tmp/playwright-browsers
       TANSU_E2E_SERVER_BINARY: ${{ github.workspace }}/.work/tmp/cargo-target/x86_64-unknown-linux-musl/debug/tansu
+      TANSU_SYNC_SERVER_BINARY: ${{ github.workspace }}/.work/tmp/cargo-target/sync/x86_64-unknown-linux-musl/debug/tansu
       WASM_OPT: ${{ github.workspace }}/.work/tmp/binaryen/bin/wasm-opt
     steps:
       - uses: actions/checkout@v7.0.1
@@ -125,16 +126,22 @@ jobs:
         env:
           TMPDIR: ${{ github.workspace }}/.work/tmp
 
-      - name: Build e2e server binary
-        run: |
-          pnpm run build:dev
-          make build-e2e-server
+      - name: Build the development frontend
+        run: pnpm run build:dev
+
+      - name: Build e2e and sync server binaries
+        run: make build-e2e-server
 
       - uses: laputa-systems/buildlib/kache-save@v0.16.1
         with:
           key: ${{ steps.kache-store.outputs.key }}
           cache-hit: ${{ steps.kache-store.outputs.cache-hit }}
           container: true
+
+      - name: Sync simulation
+        run: pnpm run test:sync
+        env:
+          TMPDIR: ${{ github.workspace }}/.work/tmp
 
       - name: Build e2e image
         run: |

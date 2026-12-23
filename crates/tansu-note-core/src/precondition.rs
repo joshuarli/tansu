@@ -11,7 +11,7 @@ pub struct RecordedNote<'a> {
 pub enum PreconditionMismatch {
     SourceHash { expected: String, received: String },
     DiskHash { expected: String, received: String },
-    Revision,
+    Revision { expected: i64, received: i64 },
 }
 
 impl RecordedNote<'_> {
@@ -29,7 +29,10 @@ impl RecordedNote<'_> {
             });
         }
         if self.revision != precondition.base_revision {
-            return Err(PreconditionMismatch::Revision);
+            return Err(PreconditionMismatch::Revision {
+                expected: self.revision,
+                received: precondition.base_revision,
+            });
         }
         Ok(())
     }
@@ -66,7 +69,10 @@ mod tests {
             })
         );
         let stale_revision = V2NotePrecondition { base_revision: 4, ..valid.clone() };
-        assert_eq!(recorded.check(&stale_revision), Err(PreconditionMismatch::Revision));
+        assert_eq!(
+            recorded.check(&stale_revision),
+            Err(PreconditionMismatch::Revision { expected: recorded.revision, received: 4 })
+        );
         let everything_stale = V2NotePrecondition {
             base_revision: 4,
             base_source_hash: "old".to_string(),

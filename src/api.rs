@@ -2,7 +2,7 @@ pub(crate) mod client;
 mod mcp;
 
 use crate::api_types::{
-    ClueRequest, RecoverNoteRequest, RecoverNoteResponse, SaveLinkRequest, SearchHunt, V2ApiErrorKind, V2ApiErrorResponse,
+    ClueRequest, ReadNotesRequest, RecoverNoteRequest, RecoverNoteResponse, SaveLinkRequest, SearchHunt, V2ApiErrorKind, V2ApiErrorResponse,
     V2CreateNoteRequest, V2DeleteNoteRequest, V2RenameNoteRequest, V2RestoreConflictRequest,
     V2RestoreRevisionRequest, V2SaveNoteDeltaRequest, V2SaveNoteRequest, V2SearchRequest,
     V2SettingsRequest,
@@ -156,6 +156,8 @@ fn v2_api_error_status(error: &V2ApiErrorKind) -> u16 {
         | V2ApiErrorKind::SaveConflict { .. }
         | V2ApiErrorKind::UnresolvedNote { .. }
         | V2ApiErrorKind::PendingMaterialization { .. }
+        | V2ApiErrorKind::NoteIdTaken { .. }
+        | V2ApiErrorKind::RevisionMismatch { .. }
         | V2ApiErrorKind::DiskHashMismatch { .. } => 409,
         V2ApiErrorKind::RequestTooLarge { .. } => 413,
         V2ApiErrorKind::AuthRequired => 401,
@@ -254,6 +256,10 @@ fn dispatch_v2_api(app: &App, request: &HttpRequest) -> std::result::Result<Http
         ("POST", ["notes"]) => {
             let body = parse_v2_body::<V2CreateNoteRequest>(&request.body)?;
             v2_json(201, &vault.v2_create_note(body)?, "created note")
+        }
+        ("POST", ["notes", "contents"]) => {
+            let body = parse_v2_body::<ReadNotesRequest>(&request.body)?;
+            v2_json(200, &vault.read_notes(&body.note_ids)?, "note documents")
         }
         ("PUT", ["notes", note_id]) => {
             let body = parse_v2_body::<V2SaveNoteRequest>(&request.body)?;
@@ -859,6 +865,7 @@ mod tests {
         let vault_id = app.v2_bootstrap().vaults[0].vault_id.clone();
         let content = "# Created\n";
         let create = crate::api_types::V2CreateNoteRequest {
+            note_id: None,
             mutation_id: "mutation-create".to_string(),
             path: "created.md".to_string(),
             content: content.to_string(),
@@ -880,8 +887,25 @@ mod tests {
         );
         assert_eq!(retry.body(), first_response);
 
+        let note_id = app.vault_by_id(&vault_id).unwrap().v2_notes().unwrap().remove(0).note_id;
+        let contents = handle_v2_api(
+            &app,
+            &v2_request(
+                "POST",
+                &format!("{path}/contents"),
+                Some(&server_id),
+                format!("{{\"noteIds\":[\"{note_id}\"]}}").as_bytes(),
+                &[],
+            ),
+            "req-contents",
+        );
+        assert_eq!(contents.status(), 200);
+        let contents: crate::api_types::ReadNotesResponse = deser_json::from_slice(contents.body()).unwrap();
+        assert_eq!(contents.documents[0].content, content);
+
         let changed_content = "# Changed\n";
         let changed = crate::api_types::V2CreateNoteRequest {
+            note_id: None,
             mutation_id: create.mutation_id.clone(),
             path: create.path.clone(),
             content: changed_content.to_string(),

@@ -139,6 +139,15 @@ Content-Type: application/json
 }
 ```
 
+A create request may name the new note's ID in `noteId`, as 32 lowercase hexadecimal
+digits, so that a client can create a note while it is offline and refer to it at once.
+An ID that any note has or had fails with `409 note_id_taken`.
+
+`POST .../notes/contents` with `{ "noteIds": [...] }` returns up to 100 notes as
+`{ documents, unavailable }`. It stops adding documents once they hold 8 MiB of text, so
+ask again for the notes in neither list. A note in `unavailable` cannot be read; open it
+alone to get the reason.
+
 A save or delta save may send `"merge": true`. When its precondition is stale,
 the server then merges the submitted text with the current note, using the
 snapshot named by `baseSourceHash` as the common base. Edits that do not touch
@@ -290,9 +299,10 @@ and do not decrease across restarts within one vault epoch. Reconnect
 with `after` set to the last event ID. The URL's `after` value takes precedence
 over `Last-Event-ID`. The server replays retained events or sends
 `resyncRequired: true`; clients then fetch the vault bootstrap
-and notes again. Each event also has a typed update. Resync status is derived
-from the update variant, so a normal event cannot serialize with
-`resyncRequired: true`.
+and notes again. The bootstrap's `eventVersion` is the last event that its note
+list includes, so a client that starts from the bootstrap reads events after it.
+Each event also has a typed update. Resync status is derived from the update
+variant, so a normal event cannot serialize with `resyncRequired: true`.
 `vaultChanged` carries metadata only for notes added or changed by import
 reconciliation; removed notes arrive as `noteDeleted`. Clients merge the
 changed metadata and remove only the IDs named by `noteDeleted`. If an event
