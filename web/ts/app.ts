@@ -21,11 +21,9 @@ import { sameTabIdentity, toTabKey, type TabIdentity } from "./app/tab-identity.
 import { logClientEvent } from "./dev-log.ts";
 import { V2ApiError } from "./app/v2-api.ts";
 import { titleFromSource } from "./app/note-title.ts";
-import { createExtensionImportReceiver, type ExtensionImportReceiver } from "./app/extension-import-receiver.ts";
 import { createNotePreviewCache } from "./app/note-previews.ts";
 import type { EditorHandle, EditorSession, EditorSnapshot } from "./editor/codemirror-adapter.ts";
 import type { EditorConfig } from "./editor/tansu-extensions.ts";
-import { convertImageToWebp } from "./editor/image-webp.ts";
 import { resolveWikiTarget } from "./editor/wiki-target.ts";
 import { canonicalSourceHash } from "./source-hash.ts";
 import {
@@ -132,7 +130,6 @@ export class TansuApp {
   private readonly assetScope = new Map<string, string>();
   private assetScopeRevision = 0;
   private readonly globalEventCleanups: Array<() => void> = [];
-  private extensionImport: ExtensionImportReceiver | null = null;
   private assetTask: ControllerTask | null = null;
   private localAssetController: AbortController | null = null;
   private eventSubscription: { close: () => void } | null = null;
@@ -195,7 +192,6 @@ export class TansuApp {
     this.cancelTagSuggestions();
     const generation = ++this.bootGeneration;
     this.transitioningVault = true;
-    this.extensionImport?.cancel();
     this.state.imageUploads.clear();
     this.cancelOverlaySearch();
     this.cancelCommandSearch();
@@ -300,7 +296,6 @@ export class TansuApp {
     this.scheduleWorkspaceSave();
     this.connectEvents(generation);
     this.render();
-    this.extensionImport?.announceReady();
     const active = activeTab(this.state);
     if (active !== undefined) await this.ensureTabLoaded(active);
   }
@@ -629,23 +624,7 @@ export class TansuApp {
     window.addEventListener("click", onClick);
     this.root.addEventListener("wheel", onWheel, { passive: false });
     this.editorMount.addEventListener("click", onWikiLinkClick, true);
-    const extensionImport = createExtensionImportReceiver(window, {
-      isReady: () => this.acceptsExtensionImport(),
-      imageWebpQuality: () => {
-        const settings = this.state.boot?.settings;
-        if (settings === undefined) throw new Error("Vault settings are unavailable");
-        return settings.imageWebpQuality;
-      },
-      convertToWebp: convertImageToWebp,
-      uploadImage: (image, signal) => {
-        if (this.vaultClient === null) throw new Error("No vault is open");
-        return this.vaultClient.uploadImage(mutationId(), image, signal);
-      },
-      createNote: ({ title, markdown }) => this.createImportedNote(title, markdown),
-    });
-    this.extensionImport = extensionImport;
     this.globalEventCleanups.push(
-      () => extensionImport.dispose(),
       () => window.removeEventListener("beforeunload", onBeforeUnload),
       () => window.removeEventListener("keydown", onKeyDown, true),
       () => window.removeEventListener("click", onClick),
@@ -2125,7 +2104,7 @@ export class TansuApp {
     this.state.revisionSelectedEventId = null;
     this.state.revisionDocument = null;
     this.render();
-    await this.createImportedNote(title, selected.content);
+    await this.createNoteWithContent(title, selected.content);
   }
 
   private async restoreSelectedRevision(): Promise<void> {
@@ -2274,12 +2253,7 @@ export class TansuApp {
     this.render();
   }
 
-  private acceptsExtensionImport(): boolean {
-    return !this.disposed && !this.transitioningVault && !this.state.authRequired &&
-      this.state.boot !== null && this.identity !== null && this.vaultClient !== null;
-  }
-
-  private async createImportedNote(title: string, markdown: string): Promise<{ noteId: string; path: string }> {
+  private async createNoteWithContent(title: string, markdown: string): Promise<void> {
     const path = uniqueNotePath(title, this.state.notes.values());
     const tab = this.localDraftTab(localDraftId(mutationId()), title, markdown);
     tab.path = path;
@@ -2290,7 +2264,6 @@ export class TansuApp {
       return this.promoteLocalDraft(tab, title, path);
     })());
     if (meta === null) throw new Error("The note was not created");
-    return { noteId: meta.noteId, path: meta.path };
   }
 
   private dispatch(event: ViewEvent): void {
@@ -2980,7 +2953,6 @@ export class TansuApp {
       this.state.authRequired = false;
       if (this.state.boot === null) await this.boot();
       else this.notify("Passkey registered");
-      this.extensionImport?.announceReady();
     } catch (error) {
       this.state.authError = error instanceof Error ? error.message : String(error);
     } finally {

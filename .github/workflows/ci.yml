@@ -156,8 +156,3 @@ jobs:
         run: pnpm run loupe:browser
         env:
           TMPDIR: ${{ github.workspace }}/.work/tmp
-
-      - name: Loupe import end-to-end test
-        run: pnpm run test:e2e:loupe
-        env:
-          TMPDIR: ${{ github.workspace }}/.work/tmp

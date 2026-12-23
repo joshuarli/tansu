@@ -267,11 +267,5 @@ export default defineConfig({
         "vitest/require-top-level-describe": "off",
       },
     },
-    {
-      files: ["extension-loupe/src/tansu-send.ts"],
-      rules: {
-        "unicorn/throw-new-error": "off",
-      },
-    },
   ],
 });

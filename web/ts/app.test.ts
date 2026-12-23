@@ -2448,78 +2448,51 @@ describe("v2 desktop shell", () => {
     expect(client.openNote).toHaveBeenCalledWith(closed.noteId, expect.any(AbortSignal));
   });
 
-  it("creates an extension-imported note through a V2 local draft and preserves source mode", async () => {
-    const note = noteMeta("note-1", "one.md", "One");
-    const imported = noteMeta("imported", "imported.md", "Imported");
-    const client = configureVault([note]);
-    client.createNote.mockImplementation(async (request) => accepted(request.mutationId, imported));
-    client.openNote.mockImplementation(async (id) => id === imported.noteId
-      ? documentFor(imported, "# Imported\n")
-      : documentFor(note, "# One\n"));
-    const { app, root } = mountApp();
-    app.bindGlobalEvents();
-    await app.boot();
-    sendImport();
-    await until(() => client.createNote.mock.calls.length === 1);
-    expect(client.createNote.mock.calls[0]?.[0]).toMatchObject({ path: "imported.md", content: "# Imported\n" });
-    await until(() => root.querySelector<HTMLButtonElement>('.tab.active')?.title === "Imported");
-    const editor = editorMock.instances[0]!;
-    await runCommand(root, "source");
-    expect(editor.setMode).toHaveBeenCalledWith("source");
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", metaKey: true, altKey: true }));
-    await until(() => root.querySelectorAll(".tab").length === 2);
-    expect(root.querySelector(".note-dialog-panel")).toBeNull();
-  });
-
-  it("keeps the user's selected tab when an import finishes creating its note", async () => {
-    const note = noteMeta("note-1", "one.md", "One");
-    const imported = noteMeta("imported", "imported.md", "Imported");
+  async function startBranch(note: V2NoteMeta, branch: V2NoteMeta) {
     const client = configureVault([note], workspaceSeed([
       { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: null, sourceMode: false },
     ], note.noteId));
+    const revision = { noteId: note.noteId, revision: 1, kind: "save" as const, source: "user" as const, sourceHash: HASH_B, createdAtMs: 1 };
     const created = deferred<V2MutationResponse>();
+    client.listRevisions.mockResolvedValue([revision]);
+    client.openRevision.mockResolvedValue({ revision, content: "# Earlier\n" });
     client.createNote.mockReturnValue(created.promise);
-    client.openNote.mockImplementation(async (id) => id === imported.noteId
-      ? documentFor(imported, "# Imported\n")
+    client.openNote.mockImplementation(async (id) => id === branch.noteId
+      ? documentFor(branch, "# Earlier\n")
       : documentFor(note, "# One\n"));
     const { app, root } = mountApp();
     await app.boot();
-    sendImport();
+    await runCommand(root, "revisions");
+    root.querySelector<HTMLButtonElement>(".revision-row")!.click();
+    await flushAsync();
+    root.querySelector<HTMLButtonElement>('[title="Branch from selected revision"]')!.click();
     await until(() => client.createNote.mock.calls.length === 1);
+    return { client, root, finish: () => created.resolve(accepted(client.createNote.mock.calls[0]![0].mutationId, branch)) };
+  }
+
+  it("keeps the user's selected tab when a branch finishes creating its note", async () => {
+    const { root, finish } = await startBranch(noteMeta("note-1", "one.md", "One"), noteMeta("branched", "one-branch.md", "One branch"));
     root.querySelector<HTMLButtonElement>('.tab[title="One"]')?.click();
     await flushAsync();
 
-    created.resolve(accepted(client.createNote.mock.calls[0]![0].mutationId, imported));
-    await until(() => root.querySelector('.tab[title="Imported"]') !== null);
+    finish();
+    await until(() => root.querySelector('.tab[title="One branch"]') !== null);
 
     expect(root.querySelector(".tab.active")?.getAttribute("title")).toBe("One");
   });
 
-  it("does not select a note whose import draft tab was closed while it was being created", async () => {
-    const note = noteMeta("note-1", "one.md", "One");
-    const imported = noteMeta("imported", "imported.md", "Imported");
-    const client = configureVault([note], workspaceSeed([
-      { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: null, sourceMode: false },
-    ], note.noteId));
-    const created = deferred<V2MutationResponse>();
-    client.createNote.mockReturnValue(created.promise);
-    client.openNote.mockImplementation(async (id) => id === imported.noteId
-      ? documentFor(imported, "# Imported\n")
-      : documentFor(note, "# One\n"));
-    const { app, root } = mountApp();
-    await app.boot();
-    sendImport();
-    await until(() => client.createNote.mock.calls.length === 1);
+  it("does not select a branch whose draft tab was closed while it was being created", async () => {
+    const { client, root, finish } = await startBranch(noteMeta("note-1", "one.md", "One"), noteMeta("branched", "one-branch.md", "One branch"));
     root.querySelector<HTMLButtonElement>('.tab.active .tab-close')?.click();
     await flushAsync();
     expect(root.querySelector(".tab.active")?.getAttribute("title")).toBe("One");
 
-    created.resolve(accepted(client.createNote.mock.calls[0]![0].mutationId, imported));
-    await until(() => client.openNote.mock.calls.some((call) => call[0] === imported.noteId));
+    finish();
+    await until(() => client.openNote.mock.calls.some((call) => call[0] === "branched"));
     await flushAsync();
 
     expect(root.querySelector(".tab.active")?.getAttribute("title")).toBe("One");
-    expect(root.querySelector('.tab[title="Imported"]')).toBeNull();
+    expect(root.querySelector('.tab[title="One branch"]')).toBeNull();
   });
 
   it("drops a conflict draft preview that resolves after switching notes", async () => {
@@ -3505,28 +3478,6 @@ function createFakeEditor(initialConfig?: EditorConfig): FakeEditor {
 
 type FakeEditor = EditorHandle & { readonly config: Record<string, unknown>; readonly snapshots: Map<EditorSession, EditorSnapshot>; readonly attachedSession: EditorSession | null; simulateEdit: (source: string, selection?: EditorSnapshot["selection"]) => void; simulateInactiveEdit: (noteKey: string, source: string) => void; simulateEditIn: (noteId: string, source: string) => void };
 
-function importRequest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    channel: "tansu",
-    version: 1,
-    type: "import.request",
-    requestId: "request-1",
-    title: "Imported",
-    markdown: "# Imported\n",
-    sourceUrl: "https://example.com/page",
-    images: [],
-    ...overrides,
-  };
-}
-
-function sendImport(overrides: Record<string, unknown> = {}, source: unknown = window, origin = window.location.origin): void {
-  window.dispatchEvent(new MessageEvent("message", { data: importRequest(overrides), origin, source: source as MessageEventSource }));
-}
-
-function postedMessages(post: { mock: { calls: unknown[][] } }, type: string): Array<Record<string, unknown>> {
-  return post.mock.calls.map((call) => call[0] as Record<string, unknown>).filter((message) => message["type"] === type);
-}
-
 function mountApp(services: AppServices = createServices()): { app: TansuApp; root: HTMLElement } {
   const root = document.createElement("div");
   document.body.append(root);
@@ -3671,130 +3622,6 @@ describe("wiki link failure notices", () => {
     await until(() => root.querySelector<HTMLButtonElement>(".tab.active")?.title === "Two");
     expect(root.textContent).not.toContain("No note found");
     expect(root.textContent).not.toContain("more than one note");
-  });
-});
-
-describe("extension import", () => {
-  useShellFixtures();
-  const note = noteMeta("note-1", "one.md", "One");
-  const imported = noteMeta("imported", "imported.md", "Imported");
-  const webpImage = (id: number, base64: string | null) => ({ id, url: `https://example.com/${id}.webp`, contentType: "image/webp", base64 });
-
-  function importVault() {
-    const client = configureVault([note]);
-    client.createNote.mockImplementation(async (request) => accepted(request.mutationId, imported));
-    client.openNote.mockImplementation(async (id) => id === imported.noteId
-      ? documentFor(imported, "# Imported\n")
-      : documentFor(note, "# One\n"));
-    return client;
-  }
-
-  it("announces readiness after boot and answers pings", async () => {
-    importVault();
-    const post = vi.spyOn(window, "postMessage");
-    const { app } = mountApp();
-    await app.boot();
-    expect(postedMessages(post, "import.ready")).toHaveLength(1);
-    expect(post.mock.calls[0]?.[1]).toBe(window.location.origin);
-
-    window.dispatchEvent(new MessageEvent("message", {
-      data: { channel: "tansu", type: "import.ping" },
-      origin: window.location.origin,
-      source: window,
-    }));
-    expect(postedMessages(post, "import.ready")).toHaveLength(2);
-  });
-
-  it("uploads images before creating the note, rewrites embeds, and posts the result", async () => {
-    const client = importVault();
-    const order: string[] = [];
-    client.uploadImage.mockImplementation(async (id: string) => {
-      order.push("upload");
-      return { mutationId: id, name: "z-images/a.webp", markdown: "![[a.webp]]" };
-    });
-    client.createNote.mockImplementation(async (request) => {
-      order.push("create");
-      return accepted(request.mutationId, imported);
-    });
-    const { app, root } = mountApp();
-    await app.boot();
-    const post = vi.spyOn(window, "postMessage");
-
-    sendImport({
-      markdown: "# Imported\n\n![a [b]](tansu-import-image:0)\n![c](tansu-import-image:1)\n",
-      images: [webpImage(0, btoa("RIFFxxxxWEBP")), webpImage(1, null)],
-    });
-    await until(() => postedMessages(post, "import.result").length === 1);
-
-    expect(order).toStrictEqual(["upload", "create"]);
-    expect(client.createNote.mock.calls[0]?.[0]).toMatchObject({
-      path: "imported.md",
-      content: "# Imported\n\n![[a.webp]]\n![c](https://example.com/1.webp)\n",
-    });
-    expect(postedMessages(post, "import.result")[0]).toStrictEqual({
-      channel: "tansu",
-      version: 1,
-      type: "import.result",
-      requestId: "request-1",
-      ok: true,
-      noteId: imported.noteId,
-      path: imported.path,
-      imagesLocalized: 1,
-      imagesFailed: 1,
-    });
-    await until(() => root.querySelector<HTMLButtonElement>(".tab.active")?.title === "Imported");
-  });
-
-  it("keeps the remote image when an upload fails", async () => {
-    const client = importVault();
-    client.uploadImage.mockRejectedValue(new Error("offline"));
-    const { app } = mountApp();
-    await app.boot();
-    const post = vi.spyOn(window, "postMessage");
-
-    sendImport({ markdown: "![x](tansu-import-image:0)", images: [webpImage(0, btoa("RIFFxxxxWEBP"))] });
-    await until(() => postedMessages(post, "import.result").length === 1);
-
-    expect(client.createNote.mock.calls[0]?.[0]).toMatchObject({ content: "![x](https://example.com/0.webp)" });
-    expect(postedMessages(post, "import.result")[0]).toMatchObject({ ok: true, imagesLocalized: 0, imagesFailed: 1 });
-  });
-
-  it("rejects invalid payloads without side effects", async () => {
-    const client = importVault();
-    const { app } = mountApp();
-    await app.boot();
-    const post = vi.spyOn(window, "postMessage");
-
-    sendImport({ markdown: 5 });
-    await until(() => postedMessages(post, "import.result").length === 1);
-
-    expect(postedMessages(post, "import.result")[0]).toMatchObject({ ok: false, requestId: "request-1" });
-    expect(client.createNote).not.toHaveBeenCalled();
-    expect(client.uploadImage).not.toHaveBeenCalled();
-  });
-
-  it("ignores messages from other sources or origins", async () => {
-    const client = importVault();
-    const { app } = mountApp();
-    await app.boot();
-    const post = vi.spyOn(window, "postMessage");
-
-    sendImport({}, document.createElement("iframe").contentWindow);
-    sendImport({}, window, "https://evil.example");
-    await flushAsync();
-
-    expect(postedMessages(post, "import.result")).toHaveLength(0);
-    expect(client.createNote).not.toHaveBeenCalled();
-  });
-
-  it("ignores requests while the app is not ready", async () => {
-    importVault();
-    const { app } = mountApp();
-    const post = vi.spyOn(window, "postMessage");
-    sendImport();
-    await flushAsync();
-    expect(post).not.toHaveBeenCalled();
-    await app.boot();
   });
 });
 

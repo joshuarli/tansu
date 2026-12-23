@@ -270,6 +270,7 @@ describe("v2 API client", () => {
       { code: "revision_not_found", noteId: "note-1", revision: 1 },
       { code: "conflict_draft_not_found", noteId: "note-1", draftId: 1 },
       { code: "asset_not_found", name: "z-images/missing.webp" },
+      { code: "import_lease_lost", importId: "import-1" },
       { code: "save_conflict", current, draft },
       { code: "unresolved_note", noteId: "note-1", reason: "missing_snapshot" },
       { code: "pending_materialization", noteId: "note-1", operationId: "operation-1" },

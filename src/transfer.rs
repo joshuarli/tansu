@@ -685,6 +685,7 @@ pub fn import_markdown(vault: &ResolvedVault, src: &Path) -> Result<usize> {
                 kind: NoteEventKind::Import,
                 source: NoteEventSource::Import,
                 unresolved: None,
+                ingested_from: None,
             },
         )?;
         catalog.set_item_provenance(

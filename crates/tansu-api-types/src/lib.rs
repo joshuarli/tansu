@@ -1,6 +1,14 @@
+mod ingest;
+
 use deser::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 use ts_rs::TS;
+
+pub use ingest::{
+    ClaimImportRequest, ClaimImportResponse, ClientInfo, ClientScope, CompleteImportRequest,
+    FailImportRequest, ImportClaim, ImportRecord, ImportState, IngestItem, IngestOutcome,
+    IngestRequest, IngestResponse, SaveLinkRequest, TagSuggestions,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[deser(rename_all = "camelCase")]
@@ -783,6 +791,9 @@ pub enum V2ApiErrorKind {
     },
     AssetNotFound {
         name: String,
+    },
+    ImportLeaseLost {
+        import_id: String,
     },
     SaveConflict {
         current: Box<V2NoteDocument>,

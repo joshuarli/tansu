@@ -5,9 +5,7 @@ import type {
   OpenObsidianUrlResponse,
   ParsePageResponse,
 } from "./extension-messages.ts";
-import type { LoupeParsedPage, SendToTansuResponse } from "./tansu-schemas.ts";
-import { describeTansuResponse, type TansuStatus } from "./tansu-status.ts";
-import { createPageToast } from "./page-toast.ts";
+import type { LoupeParsedPage } from "./parsed-page.ts";
 import { getErrorMessage, logLoupeError } from "./error-logging.ts";
 import { sanitizeDownloadFilename } from "./download-filename.ts";
 import { assertPageSnapshotWithinLimit } from "./page-snapshot.ts";
@@ -48,12 +46,6 @@ const intersectingReaderHeadingIds = new Set<string>();
 chrome.runtime.onMessage.addListener((message: ContentScriptMessage) => {
   if (message.action === "toggle") {
     void toggleReaderVisibility();
-  } else if (message.action === "sendPageToTansu") {
-    const toast = createPageToast();
-    void sendPageToTansu(
-      (status) => toast.show(status.text, toastAction(status), status.action ? 10_000 : 4_000),
-      true,
-    );
   }
 });
 
@@ -133,16 +125,6 @@ async function requestValidatedParsedPage(): Promise<LoupeParsedPage> {
   return parsedPage;
 }
 
-async function ensureParsedPage(): Promise<LoupeParsedPage> {
-  if (cachedParsedPage && cachedPageUrl === document.URL) {
-    return cachedParsedPage;
-  }
-  const parsedPage = await requestValidatedParsedPage();
-  cachedParsedPage = parsedPage;
-  cachedPageUrl = document.URL;
-  return parsedPage;
-}
-
 function invalidateCachedReaderPage(): void {
   if (cachedPageUrl === undefined || cachedPageUrl === document.URL) {
     return;
@@ -212,11 +194,6 @@ function ensureReaderOverlay(): void {
   readerMenuToggleElement.addEventListener("click", () => {
     setReaderMenuOpen(Boolean(readerMenuElement!.hidden));
   });
-  readerShadowRoot
-    .querySelector<HTMLButtonElement>('[data-action="tansu"]')!
-    .addEventListener("click", () => {
-      void sendPageToTansu(showReaderTansuStatus, false);
-    });
   readerShadowRoot
     .querySelector<HTMLButtonElement>('[data-action="obsidian"]')!
     .addEventListener("click", () => {
@@ -566,7 +543,6 @@ function showReaderCopySuccess(copyButton: HTMLButtonElement): void {
 
 function setReaderStatusMessage(statusMessage: string, durationMs = 3000): void {
   if (!readerStatusElement) return;
-  readerStatusActionElement(readerStatusElement).hidden = true;
   if (readerStatusClearTimeout !== undefined) {
     clearTimeout(readerStatusClearTimeout);
   }
@@ -574,7 +550,6 @@ function setReaderStatusMessage(statusMessage: string, durationMs = 3000): void 
   if (statusMessage) {
     readerStatusClearTimeout = setTimeout(() => {
       readerStatusElement!.textContent = "";
-      readerStatusActionElement(readerStatusElement!).hidden = true;
       readerStatusClearTimeout = undefined;
     }, durationMs);
   } else {
@@ -651,68 +626,6 @@ async function openReaderMarkdownInObsidian(
   } catch (error) {
     logLoupeError("Loupe could not open Obsidian", error);
     window.location.href = obsidianUri;
-  }
-}
-
-function readerStatusActionElement(statusElement: HTMLElement): HTMLButtonElement {
-  return statusElement.parentElement!.querySelector<HTMLButtonElement>(
-    '[data-action="status-action"]',
-  )!;
-}
-
-function runTansuStatusAction(kind: "open-note" | "open-options"): void {
-  void chrome.runtime
-    .sendMessage({ action: kind === "open-note" ? "openTansuTab" : "openOptions" })
-    .catch((error: unknown) => logLoupeError("Loupe could not open Tansu", error, { kind }));
-}
-
-function toastAction(status: TansuStatus): { label: string; run: () => void } | undefined {
-  const action = status.action;
-  return action ? { label: action.label, run: () => runTansuStatusAction(action.kind) } : undefined;
-}
-
-function showReaderTansuStatus(status: TansuStatus): void {
-  setReaderStatusMessage(status.text, status.action ? 10_000 : 3000);
-  const action = status.action;
-  if (!action || !readerStatusElement) return;
-  const button = readerStatusActionElement(readerStatusElement);
-  button.textContent = action.label;
-  button.hidden = false;
-  button.onclick = () => runTansuStatusAction(action.kind);
-}
-
-let tansuSendInProgress = false;
-
-async function sendPageToTansu(
-  report: (status: TansuStatus) => void,
-  openOptionsWhenUnconfigured: boolean,
-): Promise<void> {
-  if (tansuSendInProgress) {
-    return;
-  }
-  tansuSendInProgress = true;
-  report({ text: "Sending to Tansu…" });
-  try {
-    const parsedPage = await ensureParsedPage(),
-      markdown = getReaderMarkdown(),
-      response = (await chrome.runtime.sendMessage({
-        action: "sendToTansu",
-        title: parsedPage.title || document.title || document.URL,
-        markdown,
-        sourceUrl: document.URL,
-      })) as SendToTansuResponse | undefined;
-    if (!response) {
-      throw new Error("No response from the service worker.");
-    }
-    report(describeTansuResponse(response));
-    if (!response.ok && response.reason === "not-configured" && openOptionsWhenUnconfigured) {
-      runTansuStatusAction("open-options");
-    }
-  } catch (error) {
-    logLoupeError("Loupe could not send to Tansu", error);
-    report({ text: `Could not send to Tansu: ${getErrorMessage(error)}` });
-  } finally {
-    tansuSendInProgress = false;
   }
 }
 

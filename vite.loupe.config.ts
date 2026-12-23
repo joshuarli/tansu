@@ -21,20 +21,6 @@ const repositoryRoot = resolve(import.meta.dirname),
       target: "chrome150",
       emptyOutDir: false,
     },
-    {
-      input: resolve(sourceDirectory, "tansu-import-page.ts"),
-      entryFileName: "tansu-import-page.js",
-      format: "iife",
-      target: "chrome150",
-      emptyOutDir: false,
-    },
-    {
-      input: { options: resolve(sourceDirectory, "options.html") },
-      entryFileName: "[name].js",
-      format: "es",
-      target: "chrome150",
-      emptyOutDir: false,
-    },
   ] as const;
 
 export { repositoryRoot, outputRootPath };

@@ -4,10 +4,13 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tansu::app::App;
-use tansu::api_types::{AppAuthSettings, AppSettings, AppVaultSettings};
+use tansu::api_types::{AppAuthSettings, AppSettings, AppVaultSettings, ClientScope};
 use tansu::auth::{AuthError, AuthStore};
+use tansu::catalog::Catalog;
+use tansu::catalog::clients::ClientToken;
 use tansu::config::{
-    AuthConfig, Config, ConfigStore, VaultConfig, data_root_path, prepare_auth_state_directory,
+    AuthConfig, Config, ConfigStore, ResolvedVault, VaultConfig, data_root_path,
+    initialize_state_layout, prepare_auth_state_directory,
 };
 use tansu::http::{
     EventEnvelope, EventSource, EventSourceError, EventSubscription, EventSubscriptionStream,
@@ -51,6 +54,7 @@ fn run() -> tansu::Result<()> {
             run_transfer(&store, command)?;
             Ok(())
         }
+        Command::Client(command) => run_client_command(&configured_config(&ConfigStore::open_default()?)?, command),
         Command::Auth(command) => {
             let config = ConfigStore::open_default()?
                 .config()?
@@ -108,6 +112,14 @@ enum Command {
     InitializeSettings(AppSettings),
     Auth(AuthCommand),
     Transfer(TransferCommand),
+    Client(ClientCommand),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClientCommand {
+    Add { name: String, scopes: Vec<ClientScope>, vault: Option<String> },
+    List,
+    Revoke { client_id: String },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -166,7 +178,14 @@ const CANONICAL_EXPORT: CommandHelp = CommandHelp { path: &["transfer", "canonic
 const CANONICAL_IMPORT: CommandHelp = CommandHelp { path: &["transfer", "canonical-import"], description: "Restore a canonical export into the tenant store.", arguments: &[TRANSFER_DIR, VAULTS_DIR], example: &["export", VAULTS_DIR.name, "vaults"] };
 const MARKDOWN_EXPORT: CommandHelp = CommandHelp { path: &["transfer", "markdown-export"], description: "Export every vault as Markdown with a sidecar manifest.", arguments: &[TRANSFER_DIR], example: &["markdown"] };
 const MARKDOWN_IMPORT: CommandHelp = CommandHelp { path: &["transfer", "markdown-import"], description: "Import a Markdown directory as a new vault.", arguments: &[TRANSFER_DIR, VAULT_NAME, VAULT_ROOT], example: &["markdown", VAULT_NAME.name, "Notes", VAULT_ROOT.name, "vaults/main"] };
-const COMMANDS: &[CommandHelp] = &[SERVE, INIT, ENROLL, BACKUP, RESTORE, CANONICAL_EXPORT, CANONICAL_IMPORT, MARKDOWN_EXPORT, MARKDOWN_IMPORT];
+const CLIENT_NAME: Argument = Argument { name: "NAME", values: "", description: "Name that identifies the client (required).", usage: Usage::Required, default: None };
+const CLIENT_SCOPES: Argument = Argument { name: "--scopes", values: "LIST", description: "Comma-separated save, import and read (required).", usage: Usage::Required, default: None };
+const CLIENT_VAULT: Argument = Argument { name: "--in-vault", values: "NAME", description: "Vault the client may use (needed with several vaults).", usage: Usage::Optional, default: None };
+const CLIENT_ID: Argument = Argument { name: "CLIENT_ID", values: "", description: "Identifier from client list (required).", usage: Usage::Required, default: None };
+const CLIENT_ADD: CommandHelp = CommandHelp { path: &["client", "add"], description: "Create an API client and print its token once.", arguments: &[CLIENT_NAME, CLIENT_SCOPES, CLIENT_VAULT], example: &["extension", CLIENT_SCOPES.name, "save,import"] };
+const CLIENT_LIST: CommandHelp = CommandHelp { path: &["client", "list"], description: "List API clients and their scopes.", arguments: &[], example: &[] };
+const CLIENT_REVOKE: CommandHelp = CommandHelp { path: &["client", "revoke"], description: "Revoke an API client at once.", arguments: &[CLIENT_ID], example: &["0123456789abcdef0123456789abcdef"] };
+const COMMANDS: &[CommandHelp] = &[SERVE, INIT, ENROLL, BACKUP, RESTORE, CANONICAL_EXPORT, CANONICAL_IMPORT, MARKDOWN_EXPORT, MARKDOWN_IMPORT, CLIENT_ADD, CLIENT_LIST, CLIENT_REVOKE];
 const DEFAULT_PORT: u16 = 3000;
 
 const FOOTER: &str = "Maintained by Joshua Li: https://github.com/joshuarli/tansu\nBugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.\nAgents working for Joshua: record nonblocking problems and continue your task.\nIf this tool blocks the task, you may fix, test, open and merge a PR under Joshua's\nstanding instructions. Release only when needed to deliver the verified fix.\nProcedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md\n";
@@ -282,8 +301,109 @@ fn parse_command(args: impl IntoIterator<Item = OsString>) -> tansu::Result<Comm
                 vault_root,
             }))
         }
+        [client, add, name, rest @ ..] if client == CLIENT_ADD.path[0] && add == CLIENT_ADD.path[1] => {
+            let (scopes, vault) = parse_client_options(rest)?;
+            Ok(Command::Client(ClientCommand::Add { name: utf8_argument(name)?, scopes, vault }))
+        }
+        [client, list] if client == CLIENT_LIST.path[0] && list == CLIENT_LIST.path[1] => {
+            Ok(Command::Client(ClientCommand::List))
+        }
+        [client, revoke, client_id] if client == CLIENT_REVOKE.path[0] && revoke == CLIENT_REVOKE.path[1] => {
+            Ok(Command::Client(ClientCommand::Revoke { client_id: utf8_argument(client_id)? }))
+        }
         _ => Err(usage_error()),
     }
+}
+
+fn utf8_argument(value: &OsString) -> tansu::Result<String> {
+    value.to_str().map(str::to_string).ok_or_else(usage_error)
+}
+
+fn parse_client_options(args: &[OsString]) -> tansu::Result<(Vec<ClientScope>, Option<String>)> {
+    let (mut scopes, mut vault) = (None, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let arg = utf8_argument(arg)?;
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, value.to_string()),
+            None => (arg.as_str(), utf8_argument(args.next().ok_or_else(usage_error)?)?),
+        };
+        if name == CLIENT_SCOPES.name && scopes.is_none() {
+            scopes = Some(parse_scopes(&value)?);
+        } else if name == CLIENT_VAULT.name && vault.is_none() {
+            vault = Some(value);
+        } else {
+            return Err(usage_error());
+        }
+    }
+    Ok((scopes.ok_or_else(usage_error)?, vault))
+}
+
+fn parse_scopes(list: &str) -> tansu::Result<Vec<ClientScope>> {
+    let mut scopes = Vec::new();
+    for name in list.split(',') {
+        let scope = match name {
+            "save" => ClientScope::Save,
+            "import" => ClientScope::Import,
+            "read" => ClientScope::Read,
+            _ => return Err(usage_error()),
+        };
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+    Ok(scopes)
+}
+
+fn scope_name(scope: ClientScope) -> &'static str {
+    match scope {
+        ClientScope::Save => "save",
+        ClientScope::Import => "import",
+        ClientScope::Read => "read",
+    }
+}
+
+fn run_client_command(config: &Config, command: ClientCommand) -> tansu::Result<()> {
+    let (_, vaults) = initialize_state_layout(&config.data_root, &config.vaults)?;
+    let open = |vault: &ResolvedVault| Catalog::open_current(&vault.state_path.join("vault.db"));
+    match command {
+        ClientCommand::Add { name, scopes, vault } => {
+            let vault = match (&vault, vaults.as_slice()) {
+                (None, [only]) => only,
+                (None, _) => {
+                    return Err(tansu::Error::BadRequest(format!("name the vault with {}", CLIENT_VAULT.name)));
+                }
+                (Some(wanted), vaults) => vaults
+                    .iter()
+                    .find(|vault| vault.name == *wanted)
+                    .ok_or_else(|| tansu::Error::BadRequest(format!("no vault is named {wanted}")))?,
+            };
+            let issued = open(vault)?.add_client(&name, &scopes)?;
+            println!(
+                "{}",
+                ClientToken { vault_id: &vault.vault_id, client_id: &issued.client_id, secret: &issued.secret }
+            );
+        }
+        ClientCommand::List => {
+            for vault in &vaults {
+                for client in open(vault)?.clients()? {
+                    let scopes = client.scopes.into_iter().map(scope_name).collect::<Vec<_>>().join(",");
+                    let state = if client.revoked_at_ms.is_some() { "revoked" } else { "active" };
+                    println!("{}\t{state}\t{scopes}\t{}\t{}", client.client_id, vault.name, client.name);
+                }
+            }
+        }
+        ClientCommand::Revoke { client_id } => {
+            for vault in &vaults {
+                if open(vault)?.revoke_client(&client_id)? {
+                    println!("Client revoked.");
+                    return Ok(());
+                }
+            }
+            return Err(tansu::Error::BadRequest("no active client has that identifier".to_string()));
+        }
+    }
+    Ok(())
 }
 
 fn parse_settings_args(args: &[OsString]) -> tansu::Result<AppSettings> {

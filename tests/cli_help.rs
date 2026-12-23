@@ -7,7 +7,7 @@ fn built_help_is_offline_complete_and_has_one_footer() {
     assert!(root.status.success());
     assert!(root.stderr.is_empty());
     let text = String::from_utf8(root.stdout.clone()).unwrap();
-    for item in ["tansu [--port PORT]", "tansu config init", "--vault NAME PATH", "--auth ORIGIN RP_ID RP_NAME", "tansu auth enroll", "tansu auth backup PATH", "tansu auth restore PATH", "tansu transfer canonical-export DIR", "tansu transfer canonical-import DIR --vaults-dir PATH", "tansu transfer markdown-export DIR", "tansu transfer markdown-import DIR --vault-name NAME --vault-root PATH", "Examples:", "default: 3000", "required, repeatable", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "tansu --port 3000", "tansu config init --vault Notes /notes", "tansu auth enroll", "tansu auth backup backup.db", "tansu auth restore backup.db", "tansu transfer canonical-export export", "tansu transfer markdown-export markdown"] {
+    for item in ["tansu [--port PORT]", "tansu config init", "--vault NAME PATH", "--auth ORIGIN RP_ID RP_NAME", "tansu auth enroll", "tansu auth backup PATH", "tansu auth restore PATH", "tansu transfer canonical-export DIR", "tansu transfer canonical-import DIR --vaults-dir PATH", "tansu transfer markdown-export DIR", "tansu transfer markdown-import DIR --vault-name NAME --vault-root PATH", "Examples:", "default: 3000", "required, repeatable", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "tansu --port 3000", "tansu config init --vault Notes /notes", "tansu auth enroll", "tansu auth backup backup.db", "tansu auth restore backup.db", "tansu transfer canonical-export export", "tansu transfer markdown-export markdown", "tansu client add NAME --scopes LIST [--in-vault NAME]", "tansu client add extension --scopes save,import"] {
         assert!(text.contains(item), "missing {item}");
     }
     let footer = "Maintained by Joshua Li: https://github.com/joshuarli/tansu";
@@ -27,7 +27,7 @@ fn built_help_is_offline_complete_and_has_one_footer() {
     assert_eq!(invalid.status.code(), Some(1));
     assert!(invalid.stdout.is_empty());
     assert!(!String::from_utf8(invalid.stderr).unwrap().contains(footer));
-    for path in [&["config"][..], &["config", "init"], &["auth"], &["auth", "enroll"], &["auth", "backup"], &["auth", "restore"], &["transfer"], &["transfer", "canonical-export"], &["transfer", "canonical-import"], &["transfer", "markdown-export"], &["transfer", "markdown-import"]] {
+    for path in [&["config"][..], &["config", "init"], &["auth"], &["auth", "enroll"], &["auth", "backup"], &["auth", "restore"], &["transfer"], &["transfer", "canonical-export"], &["transfer", "canonical-import"], &["transfer", "markdown-export"], &["transfer", "markdown-import"], &["client"], &["client", "add"], &["client", "list"], &["client", "revoke"]] {
         for flag in ["-h", "--help"] {
             let output = Command::new(binary).args(path).arg(flag).env_clear().output().unwrap();
             assert!(output.status.success(), "{path:?} {flag}");
@@ -149,7 +149,7 @@ fn auth_backup_and_restore_failures_report_the_cause_and_write_nothing() {
 
 #[test]
 fn usage_errors_and_unusable_settings_storage_fail_before_serving() {
-    let usage = "usage: tansu [--port PORT] | tansu config init --vault NAME PATH [--vault NAME PATH] [--auth ORIGIN RP_ID RP_NAME] | tansu auth enroll | tansu auth backup PATH | tansu auth restore PATH | tansu transfer canonical-export DIR | tansu transfer canonical-import DIR --vaults-dir PATH | tansu transfer markdown-export DIR | tansu transfer markdown-import DIR --vault-name NAME --vault-root PATH";
+    let usage = "usage: tansu [--port PORT] | tansu config init --vault NAME PATH [--vault NAME PATH] [--auth ORIGIN RP_ID RP_NAME] | tansu auth enroll | tansu auth backup PATH | tansu auth restore PATH | tansu transfer canonical-export DIR | tansu transfer canonical-import DIR --vaults-dir PATH | tansu transfer markdown-export DIR | tansu transfer markdown-import DIR --vault-name NAME --vault-root PATH | tansu client add NAME --scopes LIST [--in-vault NAME] | tansu client list | tansu client revoke CLIENT_ID";
     let home = Home::new();
     assert_fails_with(&home.run(&["--port", "99999"]), usage);
     assert_fails_with(&home.run(&["config", "init", "--vault", "Notes"]), usage);

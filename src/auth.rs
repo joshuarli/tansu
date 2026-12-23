@@ -1179,7 +1179,7 @@ fn create_session(transaction: &Transaction<'_>, now: u64, ttl_secs: u64) -> Res
     Ok(SessionMaterial { cookie_value, csrf_token })
 }
 
-fn random_token() -> Result<String, AuthError> {
+pub(crate) fn random_token() -> Result<String, AuthError> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).map_err(|error| AuthError::Storage(format!("OS random source failed: {error}")))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
@@ -1192,7 +1192,7 @@ fn token_hash(token: &str) -> Result<Vec<u8>, AuthError> {
     Ok(blake3_hash(token.as_bytes()).as_bytes().to_vec())
 }
 
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     left.len() == right.len() && left.iter().zip(right).fold(0_u8, |acc, (left, right)| acc | (left ^ right)) == 0
 }
 

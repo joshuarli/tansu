@@ -516,6 +516,10 @@ export function decodeV2ApiErrorResponse(value: unknown): V2ApiErrorResponse {
       decoded["name"] = nonEmptyString(field(error, "name"), "name");
       break;
     }
+    case "import_lease_lost": {
+      decoded["importId"] = nonEmptyString(field(error, "importId"), "importId");
+      break;
+    }
     case "save_conflict": {
       decoded["current"] = decodeV2NoteDocument(field(error, "current"));
       decoded["draft"] = decodeV2ConflictDraftMeta(field(error, "draft"));

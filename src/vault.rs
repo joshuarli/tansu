@@ -1,3 +1,5 @@
+mod ingest;
+
 use std::fs::{self, File};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
@@ -24,7 +26,7 @@ use crate::api_types::{
     V2SaveNoteRequest, V2ServerEvent, V2ServerEventUpdate, V2VaultBootstrapResponse,
     V2VaultMeta, UnresolvedReason, V2NotePreview, V2SkippedEntry,
 };
-use crate::catalog::{Catalog, InsertNote, MutationIntent, MutationRecord, NoteRow, now_ms};
+use crate::catalog::{Catalog, InsertNote, MutationIntent, MutationRecord, NoteRow, ProvenanceRow, now_ms};
 use crate::config::ResolvedVault;
 use crate::history;
 use crate::links;
@@ -61,6 +63,25 @@ fn v2_note_meta(meta: &NoteMeta, disk_hash: &str) -> Result<V2NoteMeta> {
         disk_hash_format_version: history::disk_hash_format_version(disk_hash)?,
         updated_at_ms: meta.updated_at_ms,
     })
+}
+
+struct SaveIntent<'a> {
+    note_id: &'a str,
+    mutation_id: &'a str,
+    precondition: &'a V2NotePrecondition,
+    submitted: &'a SubmittedSource,
+    payload_hash: &'a str,
+    kind: &'a str,
+    source: NoteEventSource,
+}
+
+struct CreateIntent<'a> {
+    note_id: &'a str,
+    mutation_id: &'a str,
+    payload_hash: &'a str,
+    path: String,
+    submitted: &'a SubmittedSource,
+    ingested_from: Option<&'a ProvenanceRow>,
 }
 
 pub struct VaultRuntime {
@@ -1582,6 +1603,18 @@ impl VaultRuntime {
         if let Some(response) = v2_existing_mutation(self, &mut catalog, mutation_id, payload_hash)? {
             return Ok(response);
         }
+        self.save_locked(
+            catalog,
+            SaveIntent { note_id, mutation_id, precondition, submitted, payload_hash, kind, source: NoteEventSource::User },
+        )
+    }
+
+    fn save_locked(
+        &self,
+        mut catalog: MutexGuard<'_, Catalog>,
+        intent: SaveIntent<'_>,
+    ) -> V2Result<V2MutationResponse> {
+        let SaveIntent { note_id, mutation_id, precondition, submitted, payload_hash, kind, source } = intent;
         self.v2_reconcile_note_before_write(&mut catalog, note_id)?;
         let mut row = v2_live_note_row(&catalog, note_id)?;
         let mut on_disk = v2_read_source_document(&self.root, note_id, &row.meta)?;
@@ -1685,7 +1718,7 @@ impl VaultRuntime {
             } else {
                 NoteEventKind::Save
             },
-            NoteEventSource::User,
+            source,
             &pending_json,
         )?;
         if tansu_note_core::disk_hash(&read_visible_bytes(&self.root, &current.path)?) != row.visible_hash {
@@ -1724,8 +1757,6 @@ impl VaultRuntime {
         validate_mutation_id(&request.mutation_id)?;
         let submitted = SubmittedSource::from_editor(&request.content, &request.source_hash)
             .map_err(v2_submitted_source_error)?;
-        let content = submitted.content();
-        let source_hash = submitted.source_hash();
         let path = normalize_note_path(&request.path).map_err(|reason| {
             V2VaultError::Api(V2ApiErrorKind::PathInvalid { reason })
         })?;
@@ -1737,42 +1768,67 @@ impl VaultRuntime {
         {
             return Ok(response);
         }
-        let key = path_key(&path);
-        if catalog.note_by_path_key(&key)?.is_some() {
+        if !self.path_is_free(&catalog, &path)? {
             return Err(V2VaultError::Api(V2ApiErrorKind::PathCollision { path }));
         }
-        let visible = checked_visible_path(&self.root, &path)?;
-        match fs::symlink_metadata(&visible) {
-            Ok(_) => return Err(V2VaultError::Api(V2ApiErrorKind::PathCollision { path })),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(V2VaultError::Internal(Error::Io(error))),
+        self.create_locked(
+            catalog,
+            CreateIntent {
+                note_id: &crate::catalog::generate_note_id(),
+                mutation_id: &request.mutation_id,
+                payload_hash: &payload_hash,
+                path,
+                submitted: &submitted,
+                ingested_from: None,
+            },
+        )
+    }
+
+    fn path_is_free(&self, catalog: &Catalog, path: &str) -> V2Result<bool> {
+        if catalog.note_by_path_key(&path_key(path))?.is_some() {
+            return Ok(false);
         }
-        let note_id = crate::catalog::generate_note_id();
+        match fs::symlink_metadata(checked_visible_path(&self.root, path)?) {
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(V2VaultError::Internal(Error::Io(error))),
+        }
+    }
+
+    fn create_locked(
+        &self,
+        mut catalog: MutexGuard<'_, Catalog>,
+        intent: CreateIntent<'_>,
+    ) -> V2Result<V2MutationResponse> {
+        let CreateIntent { note_id, mutation_id, payload_hash, path, submitted, ingested_from } = intent;
+        let content = submitted.content();
+        let source_hash = submitted.source_hash();
+        let key = path_key(&path);
         let disk_bytes = content.as_bytes();
         let disk_hash = tansu_note_core::disk_hash(disk_bytes);
         catalog.prepare_mutation(MutationIntent {
-            mutation_id: &request.mutation_id,
-            payload_hash: &payload_hash,
+            mutation_id,
+            payload_hash,
             kind: "create",
-            note_id: Some(&note_id),
+            note_id: Some(note_id),
             path: Some(&path),
             old_path: None,
             expected_disk_hash: None,
             source_hash: Some(source_hash),
             disk_hash: Some(&disk_hash),
         })?;
-        history::write_snapshot_bytes(&self.state_root, &note_id, source_hash, disk_bytes)?;
+        history::write_snapshot_bytes(&self.state_root, note_id, source_hash, disk_bytes)?;
         if read_optional_visible_bytes(&self.root, &path)?.is_some() {
-                catalog.clear_prepared_mutation(&request.mutation_id)?;
+                catalog.clear_prepared_mutation(mutation_id)?;
                 return Err(V2VaultError::Api(V2ApiErrorKind::PathCollision { path }));
         }
         let parsed = parse_markdown(&path, content);
-        let pending = v2_pending_response(&request.mutation_id);
+        let pending = v2_pending_response(mutation_id);
         let pending_json = deser_json::to_string(&pending)?;
         catalog
             .accept_new_note_mutation(
-                &request.mutation_id,
-                &note_id,
+                mutation_id,
+                note_id,
                 InsertNote {
                     path: &path,
                     path_key: &key,
@@ -1780,9 +1836,10 @@ impl VaultRuntime {
                     tags: &parsed.tags,
                     content_hash: source_hash,
                     visible_hash: &disk_hash,
-                    kind: NoteEventKind::Create,
-                    source: NoteEventSource::User,
+                    kind: if ingested_from.is_some() { NoteEventKind::Import } else { NoteEventKind::Create },
+                    source: if ingested_from.is_some() { NoteEventSource::Import } else { NoteEventSource::User },
                     unresolved: None,
+                    ingested_from,
                 },
                 &pending_json,
             )
@@ -1796,17 +1853,17 @@ impl VaultRuntime {
             return Ok(pending);
         }
         let meta = catalog
-            .note_by_id(&note_id)?
-            .ok_or_else(|| Error::NotFound(note_id.clone()))?;
+            .note_by_id(note_id)?
+            .ok_or_else(|| Error::NotFound(note_id.to_string()))?;
         let note_meta = v2_note_meta(&meta, &disk_hash)?;
-        let response = v2_accepted_response(&request.mutation_id, Some(note_meta.clone()));
+        let response = v2_accepted_response(mutation_id, Some(note_meta.clone()));
         let update = V2ServerEventUpdate::NoteChanged { note: note_meta };
         let version = catalog.complete_mutation(
-            &request.mutation_id,
+            mutation_id,
             &deser_json::to_string(&response)?,
             Some(&deser_json::to_string(&update)?),
             EVENT_REPLAY_LIMIT,
-            Some((&note_id, &disk_hash)),
+            Some((note_id, &disk_hash)),
         )?;
         drop(catalog);
         if let Some(version) = version {
@@ -2773,7 +2830,7 @@ fn is_unique_violation(error: &rusqlite::Error) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::api_types::{
         TextEdit, TextPosition,
         V2CreateNoteRequest, V2DeleteNoteRequest, V2MutationOutcome, V2NotePrecondition,
@@ -4829,7 +4886,7 @@ mod tests {
         test_vault_with_notes(&[(path, content)])
     }
 
-    fn test_vault_with_notes(notes: &[(&str, &str)]) -> VaultRuntime {
+    pub(crate) fn test_vault_with_notes(notes: &[(&str, &str)]) -> VaultRuntime {
         let dir = tempfile::tempdir().unwrap().keep();
         for (path, content) in notes {
             fs::write(dir.join(path), content).unwrap();

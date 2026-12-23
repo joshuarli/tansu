@@ -21,13 +21,13 @@ use futures_util::{FutureExt, StreamExt};
 use rustc_hash::FxHashMap;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::body::{Bytes, Frame, Incoming};
-use hyper::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, ORIGIN};
+use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, ORIGIN};
 use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
 use deser::{Deserialize, Serialize};
 
-use crate::api::{decode_path_segment, handle_v2_api, validate_v2_server_instance, v2_api_error_response};
+use crate::api::{self, decode_path_segment, handle_v2_api, validate_v2_server_instance, v2_api_error_response};
 use crate::api_types::{AppSettings, V2AppSettingsResponse, V2ApiErrorKind};
 use crate::app::App;
 use crate::auth::{
@@ -782,6 +782,9 @@ async fn handle_request_inner(request: Request<Incoming>, state: ServerState) ->
         );
         return response.with_no_store().into_hyper();
     }
+    if api::client::is_client_path(parts.uri.path()) {
+        return handle_client_request(parts, body, path, state).await;
+    }
     let access = match authorize_request(&parts.method, &parts.uri, &request_headers, &state.services) {
         Ok(access) => access,
         Err(error) => {
@@ -867,6 +870,68 @@ async fn handle_request_inner(request: Request<Incoming>, state: ServerState) ->
             &request_id_value,
         ).with_no_store().into_hyper(),
     }
+}
+
+async fn handle_client_request(
+    parts: hyper::http::request::Parts,
+    body: Incoming,
+    path: String,
+    state: ServerState,
+) -> Response<HttpBody> {
+    let headers = parts.headers;
+    let request_id = request_id_from_headers(&headers);
+    let refuse = |error| v2_api_error_response(error, &request_id).with_no_store().into_hyper();
+    if let Err(error) = authorize_client_host(&headers, &state.services) {
+        return refuse(error);
+    }
+    let Some(worker_slot) = state.blocking_requests.try_acquire_arc() else {
+        return refuse(V2ApiErrorKind::RateLimited { retry_after_ms: 100 });
+    };
+    let Ok(authorization) = single_header(&headers, AUTHORIZATION.as_str()).map(|value| value.map(str::to_string)) else {
+        return refuse(V2ApiErrorKind::AuthRequired);
+    };
+    let app = state.app.clone();
+    let session = blocking::unblock(move || {
+        api::client::ClientSession::authenticate(&app, authorization.as_deref())
+    }).await;
+    let session = match session {
+        Ok(Some(session)) => session,
+        Ok(None) => return refuse(V2ApiErrorKind::AuthRequired),
+        Err(_) => return refuse(V2ApiErrorKind::Internal { request_id: request_id.clone() }),
+    };
+    let body = match collect_body(body, &headers, state.limits).await {
+        Ok(body) => body,
+        Err(error) => return body_error_response(error, &headers, state.limits).with_no_store().into_hyper(),
+    };
+    let request = HttpRequest { method: parts.method.to_string(), path, headers: header_pairs(&headers), body };
+    let app = state.app.clone();
+    let started = Instant::now();
+    let worker_request_id = request_id.clone();
+    let result = blocking::unblock(move || {
+        let _worker_slot = worker_slot;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let response = api::client::handle(&session, &request, &worker_request_id);
+            log_request(&app, &request, &response, Some(worker_request_id), started.elapsed().as_millis());
+            response.with_no_store()
+        }))
+    }).await;
+    match result {
+        Ok(response) => response.into_hyper(),
+        Err(_) => refuse(V2ApiErrorKind::Internal { request_id: request_id.clone() }),
+    }
+}
+
+fn authorize_client_host(
+    headers: &HeaderMap,
+    services: &ServerServices,
+) -> std::result::Result<(), V2ApiErrorKind> {
+    let host = single_header(headers, HOST.as_str())
+        .map_err(|()| V2ApiErrorKind::OriginRejected)?
+        .ok_or(V2ApiErrorKind::OriginRejected)?;
+    let loopback = AuthPolicy::loopback_development();
+    services.auth.as_ref().map_or(&loopback, |auth| auth.policy())
+        .validate_origin_host(host, None, false)
+        .map_err(|error| auth_error_kind(error, &request_id_from_headers(headers)))
 }
 
 struct HealthCache {

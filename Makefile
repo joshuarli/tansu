@@ -121,10 +121,6 @@ test-loupe-browser: setup
 	mkdir -p "$(CURDIR)/.work/tmp"
 	TMPDIR="$(CURDIR)/.work/tmp" pnpm run loupe:browser
 
-test-e2e-loupe: setup
-	mkdir -p "$(CURDIR)/.work/tmp"
-	TMPDIR="$(CURDIR)/.work/tmp" pnpm run test:e2e:loupe
-
 test-rs: web-build
 	cargo test -q --workspace
 
@@ -164,7 +160,9 @@ release: build-linux-musl-x86_64
 	cp "$(CURDIR)/.work/dist/x86_64-unknown-linux-musl/tansu" deploy/http-redirect.py "$(CURDIR)/.work/release/tree/"
 	chmod 0755 "$(CURDIR)/.work/release/tree/tansu"
 	chmod 0644 "$(CURDIR)/.work/release/tree/http-redirect.py"
-	"$(IAC_ROOT)/bin/iac" package tansu --tree "$(CURDIR)/.work/release/tree" --out "$(CURDIR)/.work/release/artifact" --revision "$$(git rev-parse HEAD)" --executable tansu
+	for workload in tansu tansu-dev; do \
+	  "$(IAC_ROOT)/bin/iac" package "$$workload" --tree "$(CURDIR)/.work/release/tree" --out "$(CURDIR)/.work/release/$$workload" --revision "$$(git rev-parse HEAD)" --executable tansu || exit 1; \
+	done
 
 build-linux-musl-aarch64:
 	$(MAKE) build-linux-musl-docker TARGET=aarch64-unknown-linux-musl PLATFORM=linux/amd64
@@ -184,7 +182,7 @@ bench-full: setup
 	TMPDIR="$(CURDIR)/.work/tmp" node bench/integrated-bench.mjs --browser=chromium,webkit --warmups=5 --runs=20
 	$(PERF_GATE_AFTER)
 
-.PHONY: auth-recovery-drill bench bench-full build-e2e-server build-linux-musl-aarch64 build-linux-musl-docker build-linux-musl-x86_64 dev dev-config dev-serve check lint loupe notes setup test-loupe-browser types types-check types-generated ts test test-ci test-e2e-chromium test-e2e-webkit update-e2e-baselines-linux test-e2e-loupe test-rs test-sqlite-static test-acceptance web-build publish-mynpm
+.PHONY: auth-recovery-drill bench bench-full build-e2e-server build-linux-musl-aarch64 build-linux-musl-docker build-linux-musl-x86_64 dev dev-config dev-serve check lint loupe notes setup test-loupe-browser types types-check types-generated ts test test-ci test-e2e-chromium test-e2e-webkit update-e2e-baselines-linux test-rs test-sqlite-static test-acceptance web-build publish-mynpm
 
 # Publish the TS dependency closure to our private npm registry as well.
 STUFF ?= stuff

@@ -89,6 +89,18 @@ recheck and file replacement are not an atomic compare-and-swap. A process that
 writes the file between those steps, or through an open descriptor, can race
 Tansu. Use one writer per vault when that race matters.
 
+## Imports from clients
+
+The server fetches no web pages. A saved link waits in the vault catalog until the
+browser extension claims it, fetches it, and uploads one item, as the
+[client API](api.md#client-api) describes. An item is written through the same
+create and save paths as an edit, so it gets a snapshot, a revision, and an event.
+
+The catalog keeps the hash of the last imported content on each imported note. A
+repeated import overwrites the note only while its content still has that hash.
+Provenance stays on a deleted note, so a repeated import finds the tombstone and
+leaves it deleted.
+
 ## Import reconciliation
 
 There is no filesystem watcher. Startup import and per-note checks before
