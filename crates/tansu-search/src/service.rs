@@ -2,13 +2,14 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::clues::{self, Clues};
 use crate::error::SearchError;
 use crate::index::{IndexManager, IndexMutation};
 use crate::overlay;
 use crate::search;
 use crate::types::{
-    DirtyNoteSnapshot, DocumentInput, NoteIdentity, OverlaySearchResult, SearchOptions,
-    SearchResult, SearchStatus, UpdateOutcome,
+    DirtyNoteSnapshot, DocumentInput, NoteIdentity, OverlaySearchResult, SearchLimit,
+    SearchOptions, SearchResult, SearchStatus, UpdateOutcome,
 };
 
 pub const MAX_REBUILD_NOTES: usize = 10_000;
@@ -127,6 +128,41 @@ impl SearchService {
         current: Vec<NoteIdentity>,
     ) -> Result<Vec<SearchResult>, SearchError> {
         let result = self.canonical_hits(&query, options, &current, &HashSet::new());
+        if let Err(error) = &result {
+            mark_search_failure(&mut self.status, &mut self.needs_reconciliation, error);
+        }
+        result
+    }
+
+    /// Offers a few notes that differ from each other. `fragments` is what the
+    /// owner remembers, `close` names notes that resemble the wanted one, and
+    /// `seen` names notes to leave out.
+    pub fn clues(
+        &mut self,
+        fragments: &str,
+        close: &[String],
+        seen: &[String],
+        options: SearchOptions,
+        current: &[NoteIdentity],
+    ) -> Result<Clues, SearchError> {
+        let limit = options.limit.get();
+        let options = SearchOptions {
+            limit: SearchLimit::try_from(clues::POOL)?,
+            ..options
+        };
+        let suppressed = close.iter().chain(seen).cloned().collect::<HashSet<_>>();
+        let result = self
+            .canonical_hits(fragments, options, current, &suppressed)
+            .and_then(|described| {
+                let mut alike = Vec::with_capacity(close.len());
+                for note_id in close {
+                    let shared = clues::Reader::new(&self.index).shared_words(note_id)?;
+                    if let Some(shared) = shared {
+                        alike.push(self.canonical_hits(&shared, options, current, &suppressed)?);
+                    }
+                }
+                clues::Reader::new(&self.index).choose(fragments, described, alike, limit)
+            });
         if let Err(error) = &result {
             mark_search_failure(&mut self.status, &mut self.needs_reconciliation, error);
         }

@@ -1,9 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 
-import { REPO_ROOT, withVaultServer } from "./eval-server.mjs";
+import { REPO_ROOT, notePaths, withVaultServer } from "./eval-server.mjs";
 import { parseHunts, rankOf, summarize } from "./search-metrics.mjs";
 
 const { values } = parseArgs({
@@ -41,17 +40,6 @@ if (values.misses) {
       console.log(`rank ${show(candidate.ranks[index])}\t${hunt.query}\twanted ${hunt.target}; first was ${candidate.first[index]}`);
     }
   });
-}
-
-function notePaths(catalog) {
-  if (catalog === undefined) return new Map();
-  const database = new DatabaseSync(catalog, { readOnly: true });
-  try {
-    const rows = database.prepare("SELECT note_id, path FROM notes WHERE tombstoned = 0").all();
-    return new Map(rows.map((row) => [row.note_id, row.path]));
-  } finally {
-    database.close();
-  }
 }
 
 function show(rank) {

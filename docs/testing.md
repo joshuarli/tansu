@@ -70,6 +70,11 @@ first query the owner finished typing. It prints the mean reciprocal rank
 request times. With a baseline binary it lists every hunt whose rank changed.
 Tune on one part of the hunts and run the rest once, at the end.
 
+`bench/clue-eval.mjs` takes the same `--vault`, `--hunts`, `--catalog`, and
+`--binary` and plays each hunt through the clue API. It keeps only the commoner half
+of a query's distinctive words, looks at five notes a round, and marks the shown note
+most like the wanted one as close. It compares that with paging through search.
+
 Journal rows name notes by ID, so they need `--catalog`, the catalog of the vault
 they came from. Rows whose note is gone are skipped. Hunts and vaults are private: keep them under `.work/tmp/` and out of commits.
 

@@ -188,8 +188,34 @@ Status: the search journal and evaluation harness are built. The journal is off
 until the owner runs `tansu search-journal on`. A query no longer needs every
 word to match. On 31 simulated hunts held back from tuning, over a copy of the
 owner's vault, MRR rose from 0.34 to 0.72, and the wanted note was in the first
-10 results for all 31, up from 11. Enrichment, vector recall, and the clue
-engine remain.
+10 results for all 31, up from 11.
+
+The clue engine is built as `POST .../search/clues`. It picks distinctive sentences,
+images, and sources when asked, with nothing stored, so no write depends on it.
+Simulated hunts started from the commoner half of each query's words, usually two
+vague words, with five notes a round:
+
+| Within 3 rounds | Tuning (33) | Held back (31) |
+| --- | --- | --- |
+| Paging through search | 42% | 65% |
+| Clues, refusing notes | 45% | 68% |
+| Clues, marking one as close | 45% | 71% |
+
+These gains are one or two hunts, too few to call an improvement. One more
+remembered word helps far more: the full queries put the note in the first five 94%
+of the time. Phase 8 should make adding a word as easy as reacting to a note.
+
+Not adopted, because each changed MRR by less than one hunt's worth:
+
+- Vector recall. Two static embedding models added 0.03 to 0.04 at best, at weights
+  that disagreed between models, for a 30 to 120 MB model and a second index.
+- Demoting hub notes and boosting linked notes in ordinary search. The clue engine
+  does demote hubs. Demoting long notes made results worse.
+
+Entities and an authored-or-clipped label are not built, because nothing reads them
+yet. Try vector recall and hub demotion again when the journal holds a few hundred real hunts. Image captions and
+text recognition wait for the owner to decide where images may be processed. The
+imported salmon video still has to be checked against the exit.
 
 Exit: the harness reports a baseline and an improvement over it. `butter` still
 ranks `Cultured Butter` first, and `which salmon to buy` finds both

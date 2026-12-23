@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import net from "node:net";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 import { stopProcessGroup } from "./process-group.mjs";
@@ -31,6 +32,17 @@ export async function withVaultServer({ binary, vault }, use) {
   }
 }
 
+export function notePaths(catalog) {
+  if (catalog === undefined) return new Map();
+  const database = new DatabaseSync(catalog, { readOnly: true });
+  try {
+    const rows = database.prepare("SELECT note_id, path FROM notes WHERE tombstoned = 0").all();
+    return new Map(rows.map((row) => [row.note_id, row.path]));
+  } finally {
+    database.close();
+  }
+}
+
 async function connect(base, server, vault) {
   const bootstrap = await ready(base, server);
   const post = async (path, body) => {
@@ -48,6 +60,7 @@ async function connect(base, server, vault) {
   };
   return {
     vault,
+    clues: (request) => post("/search/clues", request),
     search: async (query, limit) => (await post("/search", { query, mode: "default", limit, overlays: [] })).hits,
   };
 }

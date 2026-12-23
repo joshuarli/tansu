@@ -2,7 +2,7 @@ pub(crate) mod client;
 mod mcp;
 
 use crate::api_types::{
-    SaveLinkRequest, SearchHunt, V2ApiErrorKind, V2ApiErrorResponse,
+    ClueRequest, SaveLinkRequest, SearchHunt, V2ApiErrorKind, V2ApiErrorResponse,
     V2CreateNoteRequest, V2DeleteNoteRequest, V2RenameNoteRequest, V2RestoreConflictRequest,
     V2RestoreRevisionRequest, V2SaveNoteDeltaRequest, V2SaveNoteRequest, V2SearchRequest,
     V2SettingsRequest,
@@ -76,6 +76,9 @@ fn http_operation(request: &HttpRequest) -> &'static str {
         }
         if method == "POST" && path.ends_with("/search") {
             return "http.vaults.search";
+        }
+        if method == "POST" && path.ends_with("/search/clues") {
+            return "http.vaults.search.clues";
         }
         if method == "POST" && path.ends_with("/notes") {
             return "http.vaults.notes.create";
@@ -285,6 +288,12 @@ fn dispatch_v2_api(app: &App, request: &HttpRequest) -> std::result::Result<Http
             let started = Instant::now();
             let results = record_operation("note.search", started, |results: &crate::api_types::V2SearchResponse| vec![("results", results.hits.len() as u64)], vault.v2_search(body))?;
             v2_json(200, &results, "search results")
+        }
+        ("POST", ["search", "clues"]) => {
+            let body = parse_v2_body::<ClueRequest>(&request.body)?;
+            let started = Instant::now();
+            let clues = record_operation("note.clues", started, |clues: &crate::api_types::ClueResponse| vec![("candidates", clues.candidates.len() as u64)], vault.clues(&body))?;
+            v2_json(200, &clues, "search clues")
         }
         ("POST", ["search", "hunts"]) => {
             let hunt = parse_v2_body::<SearchHunt>(&request.body)?;
@@ -962,6 +971,21 @@ mod tests {
         .unwrap();
         assert_eq!(search.hits.len(), 1);
 
+        let clues = handle_v2_api(
+            &app,
+            &v2_request(
+                "POST",
+                &format!("{vault_path}/search/clues"),
+                Some(&server_id),
+                br#"{"fragments":["alpha"],"close":[],"dropped":[],"limit":5}"#,
+                &[],
+            ),
+            "req",
+        );
+        assert_eq!(clues.status(), 200);
+        let clues: deser_value::Value = deser_json::from_slice(clues.body()).unwrap();
+        assert_eq!(clues["candidates"][0]["missing"], deser_value::value!([]));
+        assert_eq!(clues["probablyAbsent"].as_bool(), Some(false));
     }
 
     #[test]

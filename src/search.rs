@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use tansu_search::{
-    DirtyNoteSnapshot, DocumentInput, Fuzziness, NoteIdentity, OverlaySearchResult,
+    Clues, DirtyNoteSnapshot, DocumentInput, Fuzziness, NoteIdentity, OverlaySearchResult,
     SearchLimit, SearchMode, SearchOptions, SearchService, SearchWeights, MAX_INDEXED_NOTE_BYTES,
     MAX_REBUILD_NOTES, MAX_REBUILD_SOURCE_BYTES,
 };
@@ -168,6 +168,29 @@ impl SearchIndex {
         self.call_service(|service| {
             service.search_with_overlay(query.to_owned(), options, identities, snapshots)
         })
+    }
+
+    pub fn clues(
+        &mut self,
+        fragments: &str,
+        close: &[String],
+        seen: &[String],
+        limit: usize,
+        current: &[NoteMeta],
+        settings: &Settings,
+    ) -> std::result::Result<Clues, tansu_search::SearchError> {
+        let options = SearchOptions::new(
+            SearchMode::ExactPrefix,
+            Fuzziness::OneEdit,
+            SearchLimit::try_from(limit)?,
+        )?
+        .with_weights(search_weights(settings)?)
+        .with_now_ms(now_ms());
+        let identities = current
+            .iter()
+            .map(note_identity)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        self.call_service(|service| service.clues(fragments, close, seen, options, &identities))
     }
 
     pub fn search_status(&self) -> tansu_search::SearchStatus {
