@@ -23,6 +23,8 @@ class Simulation {
   private required = new Set<string>();
   private backedUp: Set<string> | null = null;
   private markers = 0;
+  /** The text that an open editor on a device may still show for a note. */
+  private readonly opened = new Map<string, { hash: string; text: string }>();
 
   private constructor(
     private readonly server: SimulatedServer,
@@ -88,11 +90,15 @@ class Simulation {
     const note = this.pickNote(device);
     const text = note === null ? null : await device.text(note);
     if (note === null || text === null) return;
-    const [marker, changed] = this.addMarker(text);
-    const noteId = await device.engine.edit(note.noteId, visibleText(note)!, changed);
+    const editor = `${device.name} ${note.noteId}`;
+    const shown = { hash: visibleText(note)!, text };
+    const from = this.random() < 0.3 ? this.opened.get(editor) ?? shown : shown;
+    if (this.random() < 0.3) this.opened.set(editor, shown);
+    const [marker, changed] = this.addMarker(from.text);
+    const noteId = await device.engine.edit(note.noteId, from.hash, changed);
     if (noteId === null) return;
     this.required.add(marker);
-    this.log(`${device.name} adds ${marker} to ${noteId}`);
+    this.log(`${device.name} adds ${marker} to ${from === shown ? "" : "an earlier text of "}${noteId}`);
   }
 
   private async create_(device: Device, path: string) {

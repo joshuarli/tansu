@@ -39,7 +39,7 @@ describe("the sync store", () => {
     const store = new MemorySyncStore();
     await change(store, ["n1"], (draft) => draft.put(newNote("n1", "a.md", "h1"), { sourceHash: "h1", text: "one" }));
     await change(store, ["n1"], (draft) => {
-      draft.apply(draft.get("n1")!, { kind: "edited", sourceHash: "h2" }, { sourceHash: "h2", text: "two" });
+      draft.apply(draft.get("n1")!, { kind: "edited", from: "h1", sourceHash: "h2" }, { sourceHash: "h2", text: "two" });
     });
     await expect(store.text("n1", "h1")).resolves.toBeNull();
     await expect(store.text("n1", "h2")).resolves.toBe("two");
@@ -49,14 +49,14 @@ describe("the sync store", () => {
     const store = new MemorySyncStore();
     await change(store, ["n1"], (draft) => {
       draft.put(readNote("n1", version(1, "h1")), { sourceHash: "h1", text: "one" });
-      draft.apply(draft.get("n1")!, { kind: "edited", sourceHash: "h2" }, { sourceHash: "h2", text: "two" });
+      draft.apply(draft.get("n1")!, { kind: "edited", from: "h1", sourceHash: "h2" }, { sourceHash: "h2", text: "two" });
     });
     await change(store, ["n1"], (draft) => {
       draft.apply(draft.get("n1")!, { kind: "serverDeleted" });
     });
     const { notes } = await store.load();
     expect(notes.get("n1")?.server.state).toBe("deleted");
-    expect(notes.get("new-id")?.local).toStrictEqual({ kind: "edit", sourceHash: "h2", path: "a.md" });
+    expect(notes.get("new-id")?.local).toStrictEqual({ kind: "edit", sourceHash: "h2", from: null, path: "a.md" });
     await expect(store.text("new-id", "h2")).resolves.toBe("two");
     await expect(store.text("n1", "h2")).resolves.toBeNull();
   });
@@ -69,7 +69,7 @@ describe("the sync store", () => {
     });
     await expect(change(store, ["n1"], (draft) => {
       draft.epoch = "e2";
-      draft.apply(draft.get("n1")!, { kind: "edited", sourceHash: "h2" });
+      draft.apply(draft.get("n1")!, { kind: "edited", from: "h1", sourceHash: "h2" });
       draft.apply(draft.get("n1")!, { kind: "serverDeleted" });
     })).rejects.toThrow("the text of n1 is missing");
     const { epoch, notes } = await store.load();

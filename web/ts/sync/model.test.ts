@@ -1,6 +1,7 @@
 import {
   applyNoteEvent,
   beginSending,
+  canEdit,
   isVisible,
   newNote,
   nextStep,
@@ -24,6 +25,8 @@ type Client = {
 
 type Budget = {
   edits: number;
+  /** Edits of the first text, made after the note shows another one. */
+  lateEdits: number;
   creates: number;
   renames: number;
   deletes: number;
@@ -46,11 +49,12 @@ type World = {
 type Step = { name: string; world: World };
 
 const FIRST_NOTE = "shared";
+const FIRST_TEXT = "x0|y0";
 const PATH = "a.md";
 
 function start(budget: Partial<Budget>): World {
   const server = newServer();
-  handle(server, FIRST_NOTE, { kind: "create", mutationId: "first", path: PATH, sourceHash: "x0|y0" });
+  handle(server, FIRST_NOTE, { kind: "create", mutationId: "first", path: PATH, sourceHash: FIRST_TEXT });
   const version = versionOf(server, FIRST_NOTE);
   if (version === null) throw new Error("the first note exists");
   const note = settled(applyNoteEvent(serverNote(FIRST_NOTE, version), { kind: "read", version }, "unused"));
@@ -68,7 +72,7 @@ function start(budget: Partial<Budget>): World {
     clients: [client("A"), client("B")],
     parents: { x0: null, y0: null },
     released: [],
-    budget: { edits: 0, creates: 0, renames: 0, deletes: 0, losses: 0, restores: 0, outsideEdits: 0, ...budget },
+    budget: { edits: 0, lateEdits: 0, creates: 0, renames: 0, deletes: 0, losses: 0, restores: 0, outsideEdits: 0, ...budget },
   };
 }
 
@@ -247,6 +251,13 @@ function steps(world: World): Step[] {
         for (const region of regions) {
           spend("edits", `${client.name} edits region ${region} of ${noteId}`, (next) => edit(next, at(next), noteId, text, region));
         }
+        if (noteId === FIRST_NOTE && text !== FIRST_TEXT && canEdit(note, FIRST_TEXT)) {
+          for (const region of regions) {
+            spend("lateEdits", `${client.name} edits region ${region} of the first text`, (next) =>
+              edit(next, at(next), noteId, FIRST_TEXT, region),
+            );
+          }
+        }
         spend("deletes", `${client.name} deletes ${noteId}`, (next) => {
           next.released.push(...text.split("|"));
           apply(at(next), noteId, { kind: "removed" });
@@ -267,7 +278,7 @@ function edit(world: World, client: Client, noteId: string, text: string, region
   const token = `${replaced.slice(0, 1)}${nextId(client)}`;
   world.parents[token] = replaced;
   regions[region] = token;
-  apply(client, noteId, { kind: "edited", sourceHash: regions.join("|") });
+  apply(client, noteId, { kind: "edited", from: text, sourceHash: regions.join("|") });
 }
 
 function restore(world: World) {
@@ -453,6 +464,8 @@ describe("two devices and a server", () => {
   const scenarios: [string, Partial<Budget>][] = [
     ["edits with lost messages", { edits: 2, losses: 1 }],
     ["an edit, a delete and a lost message", { edits: 1, deletes: 1, losses: 1 }],
+    ["an edit of an earlier text", { edits: 1, lateEdits: 1, losses: 1 }],
+    ["an edit of an earlier text and a restore", { edits: 1, lateEdits: 1, restores: 1 }],
     ["an edit and a rename", { edits: 1, renames: 1, losses: 1 }],
     ["two renames", { renames: 2 }],
     ["new notes at one path", { creates: 2 }],
@@ -465,6 +478,8 @@ describe("two devices and a server", () => {
   const large: [string, Partial<Budget>][] = [
     ["a new note with an edit and a lost message", { creates: 1, edits: 1, losses: 1 }],
     ["edits and a restore", { edits: 2, restores: 1 }],
+    ["edits of an earlier text and a delete", { edits: 1, lateEdits: 2, deletes: 1 }],
+    ["a rename, an edit of an earlier text and a lost message", { edits: 1, lateEdits: 1, renames: 1, losses: 1 }],
     ["a rename, an edit and a restore", { edits: 1, renames: 1, restores: 1 }],
     ["a delete, an edit and a restore", { edits: 1, deletes: 1, restores: 1 }],
     ["an interrupted create, an edit and a lost message", { creates: 1, edits: 1, losses: 1, outsideEdits: 1 }],

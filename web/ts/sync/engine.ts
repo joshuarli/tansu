@@ -4,6 +4,7 @@ import { canonicalSourceHash } from "../source-hash.ts";
 import type { V2ServerEvent } from "../types.generated.ts";
 import {
   beginSending,
+  canEdit,
   isVisible,
   newNote,
   nextStep,
@@ -92,15 +93,17 @@ export class SyncEngine {
   }
 
   /**
-   * Replaces the text whose hash is `from`. Returns the ID of the note with the edit, which is a
-   * new one when the server has deleted the note, or null when the note no longer shows `from`.
+   * Replaces the text whose hash is `from`. When the note shows a newer server text, the server
+   * merges the edit or keeps it as a conflict draft. Returns the ID of the note with the edit,
+   * which is a new one when the server has deleted the note, or null when the note has another
+   * local edit.
    */
   async edit(noteId: string, from: string, text: string): Promise<string | null> {
     const hash = await canonicalSourceHash(text);
     return this.change([noteId], (draft) => {
       const note = draft.get(noteId);
-      if (note === undefined || visibleText(note) !== from) return null;
-      const kept = draft.apply(note, { kind: "edited", sourceHash: hash }, { sourceHash: hash, text });
+      if (note === undefined || !canEdit(note, from)) return null;
+      const kept = draft.apply(note, { kind: "edited", from, sourceHash: hash }, { sourceHash: hash, text });
       return (kept.find(isVisible) ?? kept[0])?.noteId ?? noteId;
     });
   }

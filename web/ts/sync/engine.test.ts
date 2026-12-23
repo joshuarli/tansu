@@ -119,11 +119,16 @@ async function until(done: () => boolean) {
 }
 
 describe("the sync engine", () => {
-  it("does not apply an edit to a text that a newer server version replaced", async () => {
+  it("asks the server to merge an edit of a text that a newer server version replaced", async () => {
     const texts = ["one", "two"];
-    const server = new FakeServer((path) => {
-      if (path !== "/notes/contents") return undefined;
-      return json({ documents: [{ meta: server.notes[0], content: texts[server.notes[0]!.revision - 1] }], unavailable: [] });
+    const saves: Record<string, unknown>[] = [];
+    const server = new FakeServer((path, body) => {
+      if (path === "/notes/contents") {
+        return json({ documents: [{ meta: server.notes[0], content: texts[server.notes[0]!.revision - 1] }], unavailable: [] });
+      }
+      if (path !== "/notes/n1") return undefined;
+      saves.push(body);
+      return json({ error: { code: "internal", requestId: "r1" } }, 500);
     });
     server.notes = [await meta("n1", 1, "one")];
     await running(server, async (engine) => {
@@ -133,8 +138,11 @@ describe("the sync engine", () => {
       server.notes = [newer];
       server.send({ eventVersion: 1, resyncRequired: false, update: { kind: "noteChanged", note: newer } });
       await until(() => engine.note("n1")?.base?.revision === 2);
-      await expect(engine.edit("n1", shown, "one, edited")).resolves.toBeNull();
-      await expect(engine.text("n1")).resolves.toBe("two");
+      await expect(engine.edit("n1", shown, "one, edited")).resolves.toBe("n1");
+      await until(() => saves.length > 0);
+      expect(saves[0]).toMatchObject({ content: "one, edited", merge: true, precondition: { baseSourceHash: shown } });
+      await expect(engine.edit("n1", shown, "one, edited elsewhere")).resolves.toBeNull();
+      await expect(engine.text("n1")).resolves.toBe("one, edited");
     });
   });
 
