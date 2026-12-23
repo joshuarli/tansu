@@ -1,4 +1,4 @@
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{Transaction, TransactionBehavior, params};
 
 use crate::Result;
 use crate::api_types::{SearchHunt, ValidatedSettings};
@@ -8,11 +8,14 @@ const MAX_HUNTS: i64 = 20_000;
 
 impl Catalog {
     pub fn set_search_journal(&mut self, enabled: bool) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let mut settings = self.settings()?;
         settings.search_journal = enabled;
         let settings = ValidatedSettings::try_from(settings)
             .map_err(|error| crate::Error::BadRequest(error.into_message()))?;
-        self.write_settings(&settings)
+        self.write_settings(&settings)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn record_hunt(&mut self, hunt: &SearchHunt) -> Result<()> {
