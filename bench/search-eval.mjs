@@ -1,27 +1,16 @@
 import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { parseArgs } from "node:util";
+import { resolve } from "node:path";
 
-import { REPO_ROOT, notePaths, withVaultServer } from "./eval-server.mjs";
+import { evalOptions, notePaths, withVaultServer } from "./eval-server.mjs";
 import { parseHunts, rankOf, summarize } from "./search-metrics.mjs";
 
-const { values } = parseArgs({
-  options: {
-    vault: { type: "string" },
-    catalog: { type: "string" },
-    hunts: { type: "string" },
-    binary: { type: "string", default: join(REPO_ROOT, "target", "debug", "tansu") },
-    "baseline-binary": { type: "string" },
-    misses: { type: "boolean", default: false },
-  },
+const values = evalOptions("search-eval.mjs", "Replay hunts against search and report how high the wanted note ranks.", {
+  "baseline-binary": { type: "string", value: "PATH", about: "older tansu to compare with" },
 });
-if (values.vault === undefined || values.hunts === undefined) {
-  throw new Error("usage: node bench/search-eval.mjs --vault DIR --hunts FILE [--catalog PATH] [--binary PATH] [--baseline-binary PATH] [--misses]");
-}
 
 const hunts = parseHunts(await readFile(values.hunts, "utf8"), notePaths(values.catalog));
 if (hunts.length === 0) throw new Error("no hunt in the file ends in a note this vault still has");
-const candidate = await evaluate(resolve(values.binary));
+const candidate = await evaluate(values.binary);
 const baseline = values["baseline-binary"] === undefined ? undefined : await evaluate(resolve(values["baseline-binary"]));
 
 const report = { candidate: candidate.summary };

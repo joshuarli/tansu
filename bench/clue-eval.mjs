@@ -1,8 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { parseArgs } from "node:util";
 
-import { REPO_ROOT, notePaths, withVaultServer } from "./eval-server.mjs";
+import { evalOptions, notePaths, withVaultServer } from "./eval-server.mjs";
 import { hazyWords, noteStatistics, roundsSummary } from "./clue-metrics.mjs";
 import { parseHunts, rankOf } from "./search-metrics.mjs";
 
@@ -10,22 +8,11 @@ const FACES = 5;
 const ROUNDS = 6;
 const RESEMBLES = 0.15;
 
-const { values } = parseArgs({
-  options: {
-    vault: { type: "string" },
-    hunts: { type: "string" },
-    catalog: { type: "string" },
-    binary: { type: "string", default: join(REPO_ROOT, "target", "debug", "tansu") },
-    misses: { type: "boolean", default: false },
-  },
-});
-if (values.vault === undefined || values.hunts === undefined) {
-  throw new Error("usage: node bench/clue-eval.mjs --vault DIR --hunts FILE [--catalog PATH] [--binary PATH] [--misses]");
-}
+const values = evalOptions("clue-eval.mjs", "Play hunts through the clue API and report how many rounds each takes.");
 
 const hunts = parseHunts(await readFile(values.hunts, "utf8"), notePaths(values.catalog));
 if (hunts.length === 0) throw new Error("no hunt in the file ends in a note this vault still has");
-await withVaultServer({ binary: resolve(values.binary), vault: values.vault }, async ({ vault, clues, search }) => {
+await withVaultServer({ binary: values.binary, vault: values.vault }, async ({ vault, clues, search }) => {
   const notes = await noteStatistics(vault);
   const played = [];
   for (const hunt of hunts) {

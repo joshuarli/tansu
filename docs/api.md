@@ -175,10 +175,11 @@ to 10.
 The response is `{ candidates, probablyAbsent }`. Candidates are chosen to differ
 from each other. Each has its title, path, update time, and what makes it
 recognizable, or null: `image` (the first image the note embeds, as the note names
-it), `phrase` (the note's most distinctive sentence, word for word), and `source`
-(where it was imported from). `missing` lists distinctive query words the note does
-not contain. `probablyAbsent` is true when no candidate holds most of what the
-fragments describe.
+it), `phrase` (the note's most distinctive sentence as plain text, with markup
+removed and long sentences cut with an ellipsis), and `source` (where it was
+imported from). Images and phrases come from the note's first 64 KiB. `missing` lists distinctive query words the note does
+not contain. `probablyAbsent` is true when `close` is empty and no
+candidate holds most of what the fragments describe.
 
 Search is `POST` so dirty source stays out of URLs. A request has a query, mode
 (`default` or `typo_only`), result limit, and optional overlay snapshots.

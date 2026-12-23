@@ -28,7 +28,8 @@ pub struct Clue {
     pub note_id: String,
     pub title: String,
     pub path: String,
-    /// The note's own most distinctive sentence, word for word.
+    /// The note's own most distinctive sentence as plain text: markup removed,
+    /// and cut between words with an ellipsis when it is long.
     pub phrase: Option<String>,
     /// The first image embedded in the note, as the note names it.
     pub image: Option<String>,
@@ -56,7 +57,8 @@ struct Reading {
     length: f32,
 }
 
-/// Word rarities, kept until the index changes.
+/// Rarities of words the index holds, kept until the index changes. A word in no
+/// note is not kept, so requests cannot grow this past the vault's vocabulary.
 #[derive(Default)]
 pub(crate) struct Rarities {
     generation: Option<SearcherGeneration>,
@@ -222,7 +224,9 @@ impl<'a> Reader<'a> {
             frequency = frequency.max(self.searcher.doc_freq(&Term::from_field_text(field, word))?);
         }
         let rarity = rarity(self.searcher.num_docs(), frequency);
-        self.rarities.insert(word.to_owned(), rarity);
+        if frequency > 0 {
+            self.rarities.insert(word.to_owned(), rarity);
+        }
         Ok(rarity)
     }
 
