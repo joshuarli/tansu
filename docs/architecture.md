@@ -66,7 +66,8 @@ The repair resolves each kind against the visible bytes:
 | save, save delta, restore | other valid UTF-8 | external edit recorded; candidate kept as a conflict draft; `conflict` |
 | save, save delta, restore | invalid UTF-8 | note unresolved |
 | create | candidate or missing | candidate written; `accepted` |
-| create | other bytes | note unresolved; reconciliation imports the file as a separate note |
+| create | other valid UTF-8 | external edit recorded; candidate kept as a conflict draft; `conflict` |
+| create | invalid UTF-8 | note unresolved |
 | rename | destination free or candidate | move finished; an externally edited source file stays; `accepted` |
 | rename | destination occupied and source intact, or source edited and destination free | catalog path reverted to the source |
 | rename | destination occupied and source not intact | note unresolved |
@@ -74,10 +75,10 @@ The repair resolves each kind against the visible bytes:
 | delete | other bytes | file kept; `accepted`; reconciliation imports it as a new note |
 
 The conflict outcome commits the external-edit revision, the draft, the mutation
-state, and the vault event in one catalog transaction, and its draft is based on
-the content revision before the accepted save. The unresolved and
-reverted-rename outcomes delete the mutation record with the note change, so a
-replay runs as a new request and fails with `unresolved_note` or
+state, and the vault event in one catalog transaction. The draft is based on the
+content revision before the accepted save, or on the created revision for a
+create. The unresolved and reverted-rename outcomes delete the mutation record with
+the note change, so a replay runs as a new request and fails with `unresolved_note` or
 `path_collision`. Pending recovery writes a missing visible file from its snapshot.
 
 Create, save, import, restore, delete, rename, and conflict recovery all keep

@@ -528,8 +528,10 @@ fn repair_pending_mutation(
                 Some(bytes) if Some(tansu_note_core::disk_hash(&bytes).as_str()) == candidate_disk_hash => {
                     sync_visible_note_parent(root, path)?;
                 }
-                Some(_) => {
-                    return abandon_pending_unresolved(catalog, mutation, note_id, UnresolvedReason::FileCatalogMismatch);
+                Some(bytes) => {
+                    return settle_pending_over_other_bytes(
+                        state_root, catalog, mutation, note_id, candidate, &bytes,
+                    );
                 }
                 None => write_visible_note_bytes_new(root, path, candidate)?,
             }
@@ -546,12 +548,9 @@ fn repair_pending_mutation(
                     } else if mutation.expected_disk_hash.as_deref() == Some(found.as_str()) {
                         write_visible_note_bytes_atomic(root, path, candidate)?;
                     } else {
-                        return match SourceDocument::from_disk(&bytes) {
-                            Ok(document) => complete_pending_as_conflict(
-                                state_root, catalog, mutation, note_id, candidate, &bytes, document,
-                            ),
-                            Err(_) => abandon_pending_unresolved(catalog, mutation, note_id, UnresolvedReason::InvalidUtf8),
-                        };
+                        return settle_pending_over_other_bytes(
+                            state_root, catalog, mutation, note_id, candidate, &bytes,
+                        );
                     }
                 }
                 None => write_visible_note_bytes_new(root, path, candidate)?,
@@ -696,6 +695,22 @@ fn revert_pending_rename(
     Ok((version, update.expect("revert recorded its event")))
 }
 
+fn settle_pending_over_other_bytes(
+    state_root: &Path,
+    catalog: &mut Catalog,
+    mutation: &MutationRecord,
+    note_id: &str,
+    candidate: &[u8],
+    visible: &[u8],
+) -> Result<(u64, V2ServerEventUpdate)> {
+    match SourceDocument::from_disk(visible) {
+        Ok(document) => complete_pending_as_conflict(
+            state_root, catalog, mutation, note_id, candidate, visible, document,
+        ),
+        Err(_) => abandon_pending_unresolved(catalog, mutation, note_id, UnresolvedReason::InvalidUtf8),
+    }
+}
+
 fn complete_pending_as_conflict(
     state_root: &Path,
     catalog: &mut Catalog,
@@ -708,11 +723,15 @@ fn complete_pending_as_conflict(
     let row = catalog
         .note_row_by_id(note_id)?
         .ok_or_else(|| Error::Internal("pending save note is unavailable".to_string()))?;
-    let (base_seq, base_hash) = catalog
-        .content_revision_before(note_id, row.meta.seq)?
-        .ok_or_else(|| {
-            Error::Internal(format!("pending save {} has no base revision", mutation.mutation_id))
-        })?;
+    let (base_seq, base_hash) = if mutation.kind == "create" {
+        (row.meta.seq, row.meta.content_hash.clone())
+    } else {
+        catalog
+            .content_revision_before(note_id, row.meta.seq)?
+            .ok_or_else(|| {
+                Error::Internal(format!("pending save {} has no base revision", mutation.mutation_id))
+            })?
+    };
     let visible_source_hash = tansu_note_core::source_hash(&document.source);
     let visible_disk_hash = tansu_note_core::disk_hash(visible);
     history::write_snapshot_bytes(state_root, note_id, &visible_source_hash, visible)?;
@@ -4442,35 +4461,59 @@ pub(crate) mod tests {
         ));
     }
 
-    #[test]
-    fn startup_marks_a_pending_create_unresolved_when_its_path_is_occupied() {
+    fn pending_create(vault: &VaultRuntime) -> (String, V2CreateNoteRequest) {
         use crate::failure_point::{self, FailurePoint};
-        let (config, vault) = reopenable_vault(&[]);
+        let request = V2CreateNoteRequest {
+            note_id: None,
+            mutation_id: "create-pending".to_string(),
+            path: "A.md".to_string(),
+            content: "# A\nmine\n".to_string(),
+            source_hash: tansu_note_core::source_hash("# A\nmine\n"),
+        };
         failure_point::inject(FailurePoint::VisibleFileStorageFull);
-        vault
-            .v2_create_note(V2CreateNoteRequest {
-                note_id: None,
-                mutation_id: "create-pending".to_string(),
-                path: "A.md".to_string(),
-                content: "# A\nmine\n".to_string(),
-                source_hash: tansu_note_core::source_hash("# A\nmine\n"),
-            })
-            .unwrap();
-        let created_id = vault.v2_notes().unwrap().remove(0).note_id;
+        vault.v2_create_note(request.clone()).unwrap();
+        (vault.v2_notes().unwrap().remove(0).note_id, request)
+    }
+
+    #[test]
+    fn startup_turns_other_bytes_at_a_pending_create_into_a_conflict_draft() {
+        let (config, vault) = reopenable_vault(&[]);
+        let (created_id, request) = pending_create(&vault);
         drop(vault);
         fs::write(config.path.join("A.md"), b"# A\nexternal\n").unwrap();
 
         let vault = reopen(&config);
 
         assert_eq!(fs::read(config.path.join("A.md")).unwrap(), b"# A\nexternal\n");
-        assert!(matches!(
-            vault.v2_open_note(&created_id),
-            Err(V2VaultError::Api(V2ApiErrorKind::UnresolvedNote { reason: UnresolvedReason::FileCatalogMismatch, .. }))
-        ));
         let notes = vault.v2_notes().unwrap();
         assert_eq!(notes.len(), 1);
-        assert_ne!(notes[0].note_id, created_id);
-        assert_eq!(vault.v2_open_note(&notes[0].note_id).unwrap().content, "# A\nexternal\n");
+        assert_eq!(notes[0].note_id, created_id);
+        assert_eq!(vault.v2_open_note(&created_id).unwrap().content, "# A\nexternal\n");
+        let replay = vault.v2_create_note(request).unwrap();
+        let V2MutationOutcome::Conflict { current, draft } = replay.outcome else {
+            panic!("expected the replayed create to report its conflict");
+        };
+        assert_eq!(current.content, "# A\nexternal\n");
+        assert_eq!(
+            vault.v2_open_conflict_draft(&created_id, draft.draft_id).unwrap().content,
+            "# A\nmine\n"
+        );
+    }
+
+    #[test]
+    fn startup_marks_a_pending_create_unresolved_when_its_file_is_not_utf8() {
+        let (config, vault) = reopenable_vault(&[]);
+        let (created_id, _) = pending_create(&vault);
+        drop(vault);
+        fs::write(config.path.join("A.md"), [0xff, 0xfe]).unwrap();
+
+        let vault = reopen(&config);
+
+        assert_eq!(fs::read(config.path.join("A.md")).unwrap(), [0xff, 0xfe]);
+        assert!(matches!(
+            vault.v2_open_note(&created_id),
+            Err(V2VaultError::Api(V2ApiErrorKind::UnresolvedNote { reason: UnresolvedReason::InvalidUtf8, .. }))
+        ));
     }
 
     #[test]
