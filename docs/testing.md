@@ -126,8 +126,6 @@ Gaps found and covered by behavior tests:
   guard (edits inside a closed block, creating frontmatter, reload rewrites), frontmatter
   end offsets, the format-selection command, stale `markSaved`, and clipboard table
   serialization.
-- Loupe import: byte caps at their exact boundaries, chunked streams, and the Substack
-  wrapper host and path rules.
 
 Accepted survivors, with the reason each is not tested:
 

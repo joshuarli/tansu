@@ -44,17 +44,38 @@ release selection, and every lifecycle operation:
 
 ```sh
 make release
-../iac/bin/iac deploy tansu --artifact "$PWD/.work/release/artifact" --yes
+../iac/bin/iac deploy tansu-dev --artifact "$PWD/.work/release/tansu-dev"
+../iac/bin/iac deploy tansu --artifact "$PWD/.work/release/tansu" --yes
 ../iac/bin/iac rollback tansu --yes
 ```
 
 `make release` builds the binary from a committed tree and runs
-`iac package`, which writes `.work/release/artifact/` (the archive and
-`artifact.json`); set `IAC_ROOT` when the iac checkout is not `../iac`.
-The workload record in iac (`inventory/workloads/tansu.toml`) holds the
-host, the OpenRC files, the readiness probe and the state backup. On Apple
-Silicon, build against an x86_64 Docker host (`DOCKER_HOST=ssh://lisa make
-release`); the fleet Alpine image's `wget` stops under amd64 emulation.
+`iac package`, which writes the archive and `artifact.json` for the `tansu`
+and `tansu-dev` workloads under `.work/release/`; set `IAC_ROOT` when the iac checkout is not `../iac`.
+The workload records in iac (`inventory/workloads/tansu.toml` and
+`tansu-dev.toml`) hold the host, the OpenRC files, the readiness probe and the state backup. On Apple
+Silicon, build against an x86_64 Docker host (`DOCKER_HOST=ssh://threadripper
+make release`); the fleet Alpine image's `wget` stops under amd64 emulation.
+
+IaC deploys to `threadripper` from `threadripper` itself, so copy the artifact to
+that host and run `bin/iac` in its `iac` checkout.
+
+### Test a release without login
+
+`tansu-dev` runs the same binary as a second service with its own account,
+release tree, state in `/var/lib/tansu-dev`, and a vault named `Dev`. It has no
+authentication settings, so it listens on loopback, answers loopback host names
+only, and has no ingress route. Anyone with a shell on the host can use it, so
+keep real notes out of it. Reach it through SSH:
+
+```sh
+ssh -L 3011:127.0.0.1:3011 threadripper
+```
+
+Then open `http://127.0.0.1:3011`. Deploy there first when a release changes the
+schema.
+
+### Host layout
 
 There are no `make deploy` targets and no host or Stats knobs in this
 repository's Makefile. The old `deploy/deploy.sh`, `deploy/deploy-state.sh`,
@@ -77,7 +98,7 @@ The app listens on 3001 and the redirect on 3002. By default Tailscale Serve
 maps HTTPS 443 to 3001 and HTTP 3000 to 3002, and `http://<host>:3000`
 redirects to the tailnet HTTPS origin. To serve a custom hostname instead,
 the redirect origin is committed IaC config (`TANSU_REDIRECT_ORIGIN`).
-On `lisa`, the shared tailnet ingress in `stuff/deploy/openorange` serves
+The shared tailnet ingress in `stuff/deploy/openorange` serves
 `tansu.17166969.xyz` from a DNS-only record to the Tailscale address, with
 ACME certificates, and proxies to `127.0.0.1:3001` with the Host unchanged;
 only tailnet devices reach it. The Cloudflare Tunnel that served it publicly

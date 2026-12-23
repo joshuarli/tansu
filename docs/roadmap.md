@@ -147,7 +147,7 @@ cookies.
 - Build an MCP server over the ingest and search APIs for ChatGPT and other
   agents. Reuse the remote MCP and credential design from `discover`.
 - Move Loupe's page capture into `extension-suite` and retire its same-tab
-  `postMessage` import.
+  `postMessage` import. Done.
 
 Exit: with a desktop browser open, saving
 `https://www.youtube.com/watch?v=brIFaXcyhSk` creates one note with the full

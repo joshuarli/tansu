@@ -160,7 +160,9 @@ release: build-linux-musl-x86_64
 	cp "$(CURDIR)/.work/dist/x86_64-unknown-linux-musl/tansu" deploy/http-redirect.py "$(CURDIR)/.work/release/tree/"
 	chmod 0755 "$(CURDIR)/.work/release/tree/tansu"
 	chmod 0644 "$(CURDIR)/.work/release/tree/http-redirect.py"
-	"$(IAC_ROOT)/bin/iac" package tansu --tree "$(CURDIR)/.work/release/tree" --out "$(CURDIR)/.work/release/artifact" --revision "$$(git rev-parse HEAD)" --executable tansu
+	for workload in tansu tansu-dev; do \
+	  "$(IAC_ROOT)/bin/iac" package "$$workload" --tree "$(CURDIR)/.work/release/tree" --out "$(CURDIR)/.work/release/$$workload" --revision "$$(git rev-parse HEAD)" --executable tansu || exit 1; \
+	done
 
 build-linux-musl-aarch64:
 	$(MAKE) build-linux-musl-docker TARGET=aarch64-unknown-linux-musl PLATFORM=linux/amd64
