@@ -12,7 +12,7 @@ pub use hunt::{HuntOpened, HuntQuery, SearchHunt, SearchHuntResponse};
 pub use ingest::{
     ClaimImportRequest, ClaimImportResponse, ClientInfo, ClientScope, CompleteImportRequest,
     FailImportRequest, ImportClaim, ImportRecord, ImportState, IngestItem, IngestOutcome,
-    IngestRequest, IngestResponse, SaveLinkRequest, TagSuggestions,
+    IngestRequest, IngestResponse, KnownItems, KnownItemsRequest, SaveLinkRequest, TagSuggestions,
 };
 pub use source::{
     CheckpointSourceRequest, ClaimSourceRequest, ClaimSourceResponse, FailSourceRequest,

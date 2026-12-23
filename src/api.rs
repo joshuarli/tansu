@@ -59,6 +59,7 @@ fn http_operation(request: &HttpRequest) -> &'static str {
     if let Some(route) = path.strip_prefix(client::PATH) {
         return match route {
             "/items" => "http.client.items",
+            "/items/known" => "http.client.items.known",
             "/imports" => "http.client.imports.save",
             "/imports/claim" => "http.client.imports.claim",
             "/mcp" => "http.client.mcp",

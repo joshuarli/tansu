@@ -63,6 +63,8 @@ fn main() {
     push::<IngestRequest>(&mut output);
     push::<IngestOutcome>(&mut output);
     push::<IngestResponse>(&mut output);
+    push::<KnownItemsRequest>(&mut output);
+    push::<KnownItems>(&mut output);
     push::<SaveLinkRequest>(&mut output);
     push::<ImportState>(&mut output);
     push::<ImportRecord>(&mut output);

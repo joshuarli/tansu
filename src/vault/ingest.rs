@@ -7,7 +7,7 @@ use super::{
 };
 use crate::api_types::{
     CompleteImportRequest, FailImportRequest, ImportClaim, ImportRecord, IngestItem, IngestOutcome,
-    NoteEventSource, TagSuggestions, V2ApiErrorKind, V2MutationOutcome, V2MutationResponse,
+    KnownItemsRequest, NoteEventSource, TagSuggestions, V2ApiErrorKind, V2MutationOutcome, V2MutationResponse,
     V2NotePrecondition,
 };
 use crate::catalog::clients::ApiClient;
@@ -20,6 +20,7 @@ const MAX_FILE_NAME_BYTES: usize = 120;
 const MAX_NAME_ATTEMPTS: u32 = 1000;
 const MAX_ERROR_CHARS: usize = 500;
 const MAX_CLAIM_HOSTS: usize = 64;
+const MAX_KNOWN_ITEMS: usize = 100;
 const RECENT_IMPORTS: u32 = 100;
 const MAX_TAG_SUGGESTIONS: usize = 5;
 
@@ -111,6 +112,20 @@ impl VaultRuntime {
             }
             V2MutationOutcome::Conflict { .. } => IngestOutcome::KeptEdited { note_id, path },
         })
+    }
+
+    pub fn known_items(&self, request: &KnownItemsRequest) -> V2Result<Vec<String>> {
+        if !(1..=MAX_KNOWN_ITEMS).contains(&request.external_ids.len()) {
+            return Err(bad_request("ask about 1 to 100 external ids"));
+        }
+        let catalog = self.lock_catalog();
+        let mut known = Vec::new();
+        for external_id in &request.external_ids {
+            if catalog.imported_note(&request.source, external_id)?.is_some() {
+                known.push(external_id.clone());
+            }
+        }
+        Ok(known)
     }
 
     fn free_import_path(&self, catalog: &crate::catalog::Catalog, title: &str) -> V2Result<String> {

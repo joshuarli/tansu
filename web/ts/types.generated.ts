@@ -109,6 +109,10 @@ export type IngestOutcome = { "kind": "created", noteId: string, path: string, }
 
 export type IngestResponse = { results: Array<IngestOutcome>, };
 
+export type KnownItemsRequest = { source: string, externalIds: Array<string>, };
+
+export type KnownItems = { externalIds: Array<string>, };
+
 export type SaveLinkRequest = { url: string, };
 
 export type ImportState = { "kind": "pending", attempts: number, lastError: string | null, } | { "kind": "leased", leaseExpiresAtMs: number, } | { "kind": "done", outcome: IngestOutcome, } | { "kind": "failed", error: string, };

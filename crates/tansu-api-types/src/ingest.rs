@@ -66,6 +66,22 @@ pub struct IngestResponse {
 #[deser(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
 #[deser(deny_unknown_fields)]
+pub struct KnownItemsRequest {
+    pub source: String,
+    pub external_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[deser(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct KnownItems {
+    pub external_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[deser(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+#[deser(deny_unknown_fields)]
 pub struct SaveLinkRequest {
     pub url: String,
 }

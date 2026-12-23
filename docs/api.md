@@ -275,6 +275,7 @@ one.
 | --- | --- | --- |
 | `GET /client` | any | Name, scopes, and vault of this token |
 | `POST /client/items` | `import` | Import 1 to 100 items |
+| `POST /client/items/known` | `import` | Say which of 1 to 100 items were imported before |
 | `POST /client/images` | `import` | Store one WebP image for a later item |
 | `POST /client/imports` | `save` | Save a link to import later |
 | `POST /client/imports/claim` | `import` | Take the next pending link for the given hosts |
@@ -297,6 +298,10 @@ stored as sent. Each item gets its own result, and one rejected item does not st
 the others. A request that does not decode is refused as a whole. After an
 `internal` error, earlier items may already be saved. Send the same request again;
 saved items come back `unchanged`.
+
+`POST /client/items/known` takes a `source` and `externalIds` and returns the ids that
+were imported before, including items whose note was deleted. A client uses it to skip
+work, such as downloading pictures, for items that will not change.
 
 | Result | Meaning |
 | --- | --- |

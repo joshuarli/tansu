@@ -6,7 +6,7 @@ use crate::api_types::{
     CheckpointSourceRequest, ClaimImportRequest, ClaimImportResponse, ClaimSourceRequest,
     ClaimSourceResponse, ClientInfo, ClientScope, CompleteImportRequest, FailImportRequest,
     FailSourceRequest, FinishSourceRequest, IngestOutcome, IngestRequest, IngestResponse,
-    SaveLinkRequest, V2ApiErrorKind,
+    KnownItems, KnownItemsRequest, SaveLinkRequest, V2ApiErrorKind,
 };
 use crate::app::App;
 use crate::catalog::clients::{ApiClient, ClientToken};
@@ -81,6 +81,11 @@ fn dispatch(session: &ClientSession, request: &HttpRequest) -> Result<HttpRespon
             let results = body.items.iter().map(|item| vault.ingest_item(item)).collect();
             let results = record_operation("import.ingest", started, |results: &Vec<IngestOutcome>| outcome_counts(results), results)?;
             v2_json(200, &IngestResponse { results }, "ingest results")
+        }
+        ("POST", ["items", "known"]) => {
+            session.require(ClientScope::Import)?;
+            let body = parse_v2_body::<KnownItemsRequest>(&request.body)?;
+            v2_json(200, &KnownItems { external_ids: vault.known_items(&body)? }, "known items")
         }
         ("POST", ["images"]) => {
             session.require(ClientScope::Import)?;

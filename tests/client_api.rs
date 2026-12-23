@@ -220,6 +220,25 @@ fn a_scheduled_source_is_claimed_resumed_and_reported() {
 }
 
 #[test]
+fn a_client_learns_which_items_were_imported_before() {
+    let server = Server::start();
+    let client = server.add_client("laptop", "import");
+    let items = value!({ "items": [{
+        "source": "x-bookmarks", "externalId": "1", "title": "Post", "url": null, "capturedAtMs": 1, "markdown": "# Post\n",
+    }] });
+    assert_eq!(server.call(&client, "POST", "/api/v2/client/items", &items).0, 200);
+    let known = |source: &str, ids: Value| {
+        server.call(&client, "POST", "/api/v2/client/items/known", &value!({ "source": source, "externalIds": ids }))
+    };
+    assert_eq!(known("x-bookmarks", value!(["2", "1"])).1, value!({ "externalIds": ["1"] }));
+    assert_eq!(known("youtube", value!(["1"])).1, value!({ "externalIds": [] }));
+    assert_eq!(known("x-bookmarks", value!([])).0, 400);
+    let agent = server.add_client("agent", "save,read");
+    let refused = value!({ "source": "x-bookmarks", "externalIds": ["1"] });
+    assert_eq!(server.call(&agent, "POST", "/api/v2/client/items/known", &refused).0, 403);
+}
+
+#[test]
 fn an_uploaded_image_is_stored_once_for_its_bytes() {
     let server = Server::start();
     let importer = format!("Bearer {}", server.add_client("extension", "import"));
