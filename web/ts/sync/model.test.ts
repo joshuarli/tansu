@@ -41,7 +41,10 @@ type World = {
   clients: Client[];
   /** Each edit writes a new token in one region; its parent is the token it replaced. */
   parents: Record<string, string | null>;
-  /** Tokens that a person deleted, or that no surviving device or server held after a restore. */
+  /**
+   * Tokens that need not survive. A person deleted a note after the device showed them in it, or
+   * no surviving device or server held them after a restore.
+   */
   released: string[];
   budget: Budget;
 };
@@ -259,7 +262,7 @@ function steps(world: World): Step[] {
           }
         }
         spend("deletes", `${client.name} deletes ${noteId}`, (next) => {
-          next.released.push(...text.split("|"));
+          next.released.push(...[...referencedTexts(note)].flatMap((shown) => shown.split("|")));
           apply(at(next), noteId, { kind: "removed" });
         });
       }

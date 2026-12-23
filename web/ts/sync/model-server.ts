@@ -46,7 +46,8 @@ export function restored(backup: ModelServer, epoch: number): ModelServer {
 export function versionOf(server: ModelServer, noteId: string): ServerVersion | null {
   const note = server.notes[noteId];
   if (note === undefined || note.deleted) return null;
-  return { revision: note.revision, sourceHash: note.text, diskHash: note.text, path: note.path };
+  const { path, revision, text } = note;
+  return { revision, sourceHash: text, diskHash: text, path, title: "", tags: [], updatedAtMs: 0 };
 }
 
 export function read(server: ModelServer, noteId: string): NoteEvent {

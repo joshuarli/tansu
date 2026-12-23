@@ -34,8 +34,9 @@ class Simulation {
 
   static async create(server: SimulatedServer, seed: number): Promise<Simulation> {
     const simulation = new Simulation(server, await server.identity(), generator(seed));
-    for (const name of ["a", "b", "c"]) {
-      const device = new Device(name, server, simulation.vault, simulation.random);
+    const devices = ["a", "b", "c", "c2"].map((name) => new Device(name, server, simulation.vault, simulation.random));
+    devices[3]!.shareStore(devices[2]!);
+    for (const device of devices) {
       simulation.devices.push(device);
       await device.start();
     }
@@ -275,7 +276,7 @@ function seeds(): number[] {
   return Array.from({ length: last - first + 1 }, (_, index) => first + index);
 }
 
-describe("three devices and a server that fails", () => {
+describe("three devices, one with two tabs, and a server that fails", () => {
   it.each(seeds())("lose no write and converge with seed %i", async (seed) => {
     const binary = process.env["TANSU_SYNC_SERVER_BINARY"];
     if (binary === undefined) throw new Error("TANSU_SYNC_SERVER_BINARY names no server; run make test-sync");

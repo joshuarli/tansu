@@ -3,6 +3,9 @@ export type ServerVersion = {
   sourceHash: string;
   diskHash: string;
   path: string;
+  title: string;
+  tags: string[];
+  updatedAtMs: number;
 };
 
 export type Precondition = {
@@ -124,9 +127,26 @@ export function referencedTexts(note: Note): Set<string> {
   if (base !== null) texts.add(base.sourceHash);
   const edited = localText(note);
   if (edited !== null) texts.add(edited);
-  if (sending?.kind === "create" || sending?.kind === "save") texts.add(sending.sourceHash);
-  if (sending?.kind === "recover" && sending.live !== null) texts.add(sending.live.sourceHash);
+  const sent = sending === null ? null : sentHash(sending);
+  if (sent !== null) texts.add(sent);
   return texts;
+}
+
+/** The hash of the text that a request carries. */
+export function sentHash(request: Sending): string | null {
+  if (request.kind === "create" || request.kind === "save") return request.sourceHash;
+  return request.kind === "recover" ? request.live?.sourceHash ?? null : null;
+}
+
+/** Whether `request` is what the note still waits for. Another tab can have its answer first. */
+export function isSending(note: Note, request: Sending): boolean {
+  const { sending } = note;
+  if (sending === null) return false;
+  if (sending.kind === "recover" || request.kind === "recover") {
+    return sending.kind === "recover" && request.kind === "recover" &&
+      sending.epoch === request.epoch && sending.revision === request.revision;
+  }
+  return sending.mutationId === request.mutationId;
 }
 
 export type NextStep = "send" | "read" | "idle";
@@ -327,7 +347,7 @@ function epochChanged(note: Note, from: string, listed: ServerVersion | null): N
 
 function provisional(server: ServerState, path: string): ServerState {
   return server.state === "absent"
-    ? { state: "live", version: { revision: 0, sourceHash: "", diskHash: "", path } }
+    ? { state: "live", version: { revision: 0, sourceHash: "", diskHash: "", path, title: "", tags: [], updatedAtMs: 0 } }
     : server;
 }
 

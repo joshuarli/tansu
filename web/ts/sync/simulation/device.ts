@@ -7,10 +7,11 @@ import type { SimulatedServer } from "./server.ts";
 
 const DELAY_SCALE = 1 / 50;
 
-/** One browser: a store that survives restarts, an engine, and a connection that can fail. */
+/** One browser tab: a store that survives restarts, an engine, and a connection that can fail. */
 export class Device {
   engine!: SyncEngine;
-  private readonly store = new MemorySyncStore();
+  private otherTab: Device | null = null;
+  private store = new MemorySyncStore();
   private stopping = new AbortController();
   private running: Promise<SyncEnd> = Promise.resolve({ reason: "stopped", error: null });
   private line = new AbortController();
@@ -23,6 +24,12 @@ export class Device {
     private readonly random: () => number,
   ) {}
 
+  /** Makes this device a second tab of `device`. Call it before either starts. */
+  shareStore(device: Device) {
+    this.store = device.store;
+    this.otherTab = device;
+  }
+
   async start(): Promise<void> {
     this.stopping = new AbortController();
     this.engine = await SyncEngine.open({
@@ -30,8 +37,10 @@ export class Device {
       api: createV2ApiClient({ fetch: this.fetch }),
       vault: this.vault,
       newId: () => crypto.randomUUID().replaceAll("-", ""),
+      onWrite: (noteIds) => this.otherTab?.changedElsewhere(noteIds),
       wait: (milliseconds, signal) => delay(milliseconds * DELAY_SCALE, signal),
     });
+    if (this.otherTab !== null) this.otherTab.otherTab = this;
     this.running = this.engine.run(this.stopping.signal);
   }
 
@@ -66,6 +75,10 @@ export class Device {
       [...referencedTexts(note)].map((hash) => this.store.text(note.noteId, hash)),
     ));
     return texts.filter((text) => text !== null);
+  }
+
+  private changedElsewhere(noteIds: string[]) {
+    setTimeout(() => void this.engine.refresh(noteIds), this.random() * 20);
   }
 
   private readonly fetch: typeof fetch = async (input, init) => {

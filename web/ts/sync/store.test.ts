@@ -7,7 +7,7 @@ import { applyNoteEvent, newNote, type Note, serverNote, type ServerVersion } fr
 import { Draft, MemorySyncStore, type SyncStore } from "./store.ts";
 
 function version(revision: number, sourceHash: string): ServerVersion {
-  return { revision, sourceHash, diskHash: `disk-${sourceHash}`, path: "a.md" };
+  return { revision, sourceHash, diskHash: `disk-${sourceHash}`, path: "a.md", title: "a", tags: [], updatedAtMs: 1 };
 }
 
 function readNote(noteId: string, at: ServerVersion): Note {

@@ -3,32 +3,36 @@ import { isRetryableV2Error, V2ApiError, type V2VaultClient } from "../app/v2-ap
 import type { NoteEvent, Sending, ServerVersion } from "./note.js";
 import type { StoredText } from "./store.js";
 
+/** Another tab has moved the stored notes to an epoch that this session did not start in. */
+export class SessionReplacedError extends Error {
+  override readonly name = "SessionReplacedError";
+}
+
 export type Answer = { event: NoteEvent; texts: Omit<StoredText, "noteId">[] };
 
 /** What a failed request means for the engine when it is not an answer about the note. */
 export type Failure = "retryNote" | "reconnect" | "signedOut" | "incompatible";
 
 export function versionOf(meta: V2NoteMeta): ServerVersion {
-  return { revision: meta.revision, sourceHash: meta.sourceHash, diskHash: meta.diskHash, path: meta.path };
+  const { revision, sourceHash, diskHash, path, title, tags, updatedAtMs } = meta;
+  return { revision, sourceHash, diskHash, path, title, tags, updatedAtMs };
 }
 
-/** Sends one stored request. Returns null when the server accepted it but has not finished it. */
+/** Sends one stored request with the text it carries. Returns null when the server accepted it but has not finished it. */
 export async function deliver(
   client: V2VaultClient,
   noteId: string,
   sending: Sending,
-  text: (sourceHash: string) => Promise<string>,
+  content: string,
   signal: AbortSignal,
 ): Promise<Answer | null> {
   switch (sending.kind) {
     case "create": {
       const { mutationId, path, sourceHash } = sending;
-      const content = await text(sourceHash);
       return answerTo(await client.createNote({ mutationId, noteId, path, content, sourceHash }, signal));
     }
     case "save": {
       const { mutationId, precondition, sourceHash } = sending;
-      const content = await text(sourceHash);
       return answerTo(
         await client.saveNote(noteId, { mutationId, precondition, content, sourceHash, merge: true }, signal),
       );
@@ -43,10 +47,7 @@ export async function deliver(
     }
     default: {
       const { epoch, live, revision } = sending;
-      const state =
-        live === null
-          ? { kind: "deleted" as const }
-          : { kind: "live" as const, ...live, content: await text(live.sourceHash) };
+      const state = live === null ? { kind: "deleted" as const } : { kind: "live" as const, ...live, content };
       await client.recoverNote(noteId, { epoch, revision, state }, signal);
       return { event: { kind: "recovered" }, texts: [] };
     }
@@ -100,6 +101,7 @@ export function rejectionOf(error: unknown, request: Sending["kind"] | "read"): 
 }
 
 export function failureOf(error: unknown): Failure {
+  if (error instanceof SessionReplacedError) return "reconnect";
   if (!(error instanceof V2ApiError)) return isRetryableV2Error(error) ? "reconnect" : "incompatible";
   const code: V2ApiErrorKind["code"] | undefined = error.kind?.code;
   switch (code) {

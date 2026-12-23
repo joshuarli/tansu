@@ -5,7 +5,7 @@ import { serverInstanceId, vaultId } from "../app/identity.ts";
 import { canonicalSourceHash } from "../source-hash.ts";
 import type { V2NoteMeta, V2ServerEvent } from "../types.generated.ts";
 import { SyncEngine, type SyncEnd } from "./engine.ts";
-import { MemorySyncStore } from "./store.ts";
+import { MemorySyncStore, type SyncStore } from "./store.ts";
 
 const HEADERS = { "X-Tansu-Api-Version": "2", "X-Tansu-Build-Id": "test" };
 
@@ -14,6 +14,7 @@ type Reply = (path: string, body: Record<string, unknown>) => Response | undefin
 /** A vault without notes that answers with `reply` first and keeps its event stream open. */
 class FakeServer {
   notes: V2NoteMeta[] = [];
+  epoch = "epoch-1";
   readonly requests: string[] = [];
   private events: ReadableStreamDefaultController<Uint8Array> | null = null;
 
@@ -28,7 +29,7 @@ class FakeServer {
     this.requests.push(`${init?.method ?? "GET"} ${path}`);
     const reply = this.reply(path, typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : {});
     if (reply !== undefined) return reply;
-    if (!path.startsWith("/events")) return json(bootstrap(this.notes));
+    if (!path.startsWith("/events")) return json(bootstrap(this.notes, this.epoch));
     const stream = new ReadableStream<Uint8Array>({
       start: (controller) => {
         this.events = controller;
@@ -43,10 +44,10 @@ function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: HEADERS });
 }
 
-function bootstrap(notes: V2NoteMeta[]) {
+function bootstrap(notes: V2NoteMeta[], epoch: string) {
   return {
     vault: { vaultId: "vault-1", name: "Notes", error: null },
-    epoch: "epoch-1",
+    epoch,
     eventVersion: 0,
     notes,
     settings: {
@@ -88,10 +89,11 @@ async function running(
   server: FakeServer,
   use: (engine: SyncEngine, end: Promise<SyncEnd>) => Promise<void>,
   wait: () => Promise<void> = soon,
+  store: SyncStore = new MemorySyncStore(),
 ) {
   let ids = 0;
   const engine = await SyncEngine.open({
-    store: new MemorySyncStore(),
+    store,
     api: createV2ApiClient({ fetch: server.fetch }),
     vault: { serverInstanceId: serverInstanceId("server-1"), vaultId: vaultId("vault-1") },
     wait,
@@ -188,6 +190,51 @@ describe("the sync engine", () => {
       await engine.create("a.md", "mine");
       await expect(end).resolves.toMatchObject({ reason: "incompatible", error: new Error("no timer") });
     }, () => Promise.reject(new Error("no timer")));
+  });
+
+  it("leaves a change alone that another tab has delivered", async () => {
+    const store = new MemorySyncStore();
+    const created = await meta("id-1", 1, "mine");
+    let creates = 0;
+    const server = new FakeServer((path, body) => {
+      if (path !== "/notes") return undefined;
+      creates += 1;
+      if (creates === 1) return json({ error: { code: "internal", requestId: "r1" } }, 500);
+      server.notes = [created];
+      return json({ mutationId: body["mutationId"], outcome: { state: "accepted", result: created } });
+    });
+    const retry = Promise.withResolvers<null>();
+    await running(server, async (first) => {
+      await first.create("a.md", "mine");
+      await until(() => creates === 1);
+      await running(server, async (second) => {
+        await until(() => second.unsettled().length === 0);
+      }, soon, store);
+      expect(first.unsettled()).toHaveLength(1);
+      retry.resolve(null);
+      await until(() => first.unsettled().length === 0);
+      expect(first.note("id-1")).toMatchObject({ sending: null, local: null, server: { state: "live" } });
+      expect(creates).toBe(2);
+    }, async () => { await retry.promise; }, store);
+  });
+
+  it("starts a new session when another tab has entered a new epoch", async () => {
+    const store = new MemorySyncStore();
+    const server = new FakeServer((path, body) => {
+      if (path !== "/notes") return undefined;
+      return json({ mutationId: body["mutationId"], outcome: { state: "accepted", result: server.notes[0] } });
+    });
+    const sessions = () => server.requests.filter((request) => request.includes("/events")).length;
+    await running(server, async (first) => {
+      await until(() => sessions() === 1);
+      server.epoch = "epoch-2";
+      await running(server, () => until(() => sessions() === 2), soon, store);
+      server.notes = [await meta("id-1", 1, "mine")];
+      await first.create("a.md", "mine");
+      await until(() => first.unsettled().length === 0);
+      expect(sessions()).toBe(3);
+      await expect(store.load()).resolves.toMatchObject({ epoch: "epoch-2" });
+    }, soon, store);
   });
 
   it("stops when the session has ended", async () => {

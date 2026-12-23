@@ -5,16 +5,19 @@ import type { V2ServerEvent } from "../types.generated.ts";
 import {
   beginSending,
   canEdit,
+  isSending,
   isVisible,
   newNote,
   nextStep,
   type Note,
   type NoteEvent,
+  type Sending,
+  sentHash,
   type ServerVersion,
   serverNote,
   visibleText,
 } from "./note.js";
-import { type Answer, deliver, failureOf, rejectionOf, versionOf } from "./requests.js";
+import { type Answer, deliver, failureOf, rejectionOf, SessionReplacedError, versionOf } from "./requests.js";
 import { type Commit, Draft, type SyncStore } from "./store.js";
 
 const MAX_SENDS = 4;
@@ -29,7 +32,10 @@ export type SyncOptions = {
   /** Resolves after the delay, and early when the signal aborts. */
   wait: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   newId: () => string;
+  /** Reports the notes that changed in this engine, whichever engine wrote them. */
   onChange?: (noteIds: string[]) => void;
+  /** Reports the notes that this engine wrote, so that other tabs can `refresh` them. */
+  onWrite?: (noteIds: string[]) => void;
 };
 
 type Session = {
@@ -42,7 +48,7 @@ type Session = {
 
 /**
  * Keeps a local copy of one vault. Edits are stored locally first and reach the server when it
- * can be contacted. One engine per vault and browser may run at a time.
+ * can be contacted. The engines of several tabs can share one store.
  */
 export class SyncEngine {
   private readonly notes = new Map<string, Note>();
@@ -58,9 +64,13 @@ export class SyncEngine {
 
   static async open(options: SyncOptions): Promise<SyncEngine> {
     const engine = new SyncEngine(options);
-    const { notes } = await options.store.load();
-    engine.absorb([...notes.values()], []);
+    await engine.refresh("all");
     return engine;
+  }
+
+  /** Reads notes that another engine wrote to the store. */
+  async refresh(noteIds: readonly string[] | "all"): Promise<void> {
+    await this.change(noteIds, () => null);
   }
 
   note(noteId: string): Note | undefined {
@@ -139,8 +149,10 @@ export class SyncEngine {
   private async runSession(signal: AbortSignal, onConnected: () => void): Promise<void> {
     const { api, vault } = this.options;
     const { serverInstanceId, vaultId } = vault;
+    const knownEpoch = await this.change("all", (draft) => draft.epoch);
+    const known = new Map(this.notes);
     const bootstrap = await api.forVault(serverInstanceId, vaultId).bootstrap(signal);
-    await this.enter(bootstrap);
+    await this.enter(bootstrap, known, knownEpoch);
     onConnected();
     const scope = new AbortController();
     const end = () => scope.abort();
@@ -174,18 +186,26 @@ export class SyncEngine {
     }
   }
 
-  /** Applies a complete note list. No request is in flight, so an unlisted note is deleted. */
-  private async enter({ epoch, notes }: V2VaultBootstrap): Promise<void> {
+  /**
+   * Applies a complete note list. An unlisted note is deleted when it is the one in `known`,
+   * which was read before the list. Otherwise another tab has written a later version.
+   */
+  private async enter(
+    { epoch, notes }: V2VaultBootstrap,
+    known: ReadonlyMap<string, Note>,
+    knownEpoch: string | null,
+  ): Promise<void> {
     const listed = new Map(notes.map((meta) => [meta.noteId, versionOf(meta)]));
     await this.change("all", (draft) => {
       const from = draft.epoch;
+      if (from !== knownEpoch && from !== epoch) throw new SessionReplacedError("another tab entered a new epoch");
       const entered = from !== null && from !== epoch;
       draft.epoch = epoch;
       for (const note of draft.all()) {
         const version = listed.get(note.noteId) ?? null;
         if (entered) draft.apply(note, { kind: "epochChanged", from, listed: version });
-        else if (version === null && note.server.state === "live") draft.apply(note, { kind: "serverDeleted" });
         else if (version !== null) receiveVersion(draft, note, version);
+        else if (hasSameVersion(note, known.get(note.noteId))) draft.apply(note, { kind: "serverDeleted" });
       }
       for (const [noteId, version] of listed) {
         if (draft.get(noteId) === undefined) draft.put(serverNote(noteId, version));
@@ -281,11 +301,8 @@ export class SyncEngine {
       return begun.sending;
     });
     if (sending === null) return;
-    const text = async (hash: string) => {
-      const stored = await this.options.store.text(noteId, hash);
-      if (stored === null) throw new Error(`the text of ${noteId} is missing`);
-      return stored;
-    };
+    const text = await this.sentText(noteId, sending);
+    if (text === null) return;
     let answer: Answer | null;
     try {
       answer = await deliver(session.client, noteId, sending, text, session.signal);
@@ -298,7 +315,19 @@ export class SyncEngine {
       this.rest(session, noteId);
       return;
     }
-    await this.settle(session, [[noteId, answer]]);
+    await this.settle(session, [[noteId, answer]], sending);
+  }
+
+  /** The text that the request carries, or null when another tab has the request's answer. */
+  private async sentText(noteId: string, sending: Sending): Promise<string | null> {
+    const hash = sentHash(sending);
+    if (hash === null) return "";
+    const text = await this.options.store.text(noteId, hash);
+    if (text !== null) return text;
+    await this.refresh([noteId]);
+    const note = this.notes.get(noteId);
+    if (note !== undefined && isSending(note, sending)) throw new Error(`the text of ${noteId} is missing`);
+    return null;
   }
 
   private async read(session: Session, noteIds: string[]): Promise<void> {
@@ -325,11 +354,14 @@ export class SyncEngine {
     await this.settle(session, answers);
   }
 
-  private async settle(session: Session, answers: [string, Answer][]): Promise<void> {
+  /** Ignores an answer when another tab has already moved the note past it. */
+  private async settle(session: Session, answers: [string, Answer][], request?: Sending): Promise<void> {
     await this.changeIn(session, answers.map(([noteId]) => noteId), (draft) => {
       for (const [noteId, { event, texts }] of answers) {
         const note = draft.get(noteId);
-        if (note !== undefined) draft.apply(note, event, ...texts);
+        if (note === undefined || (request !== undefined && !isSending(note, request))) continue;
+        if (event.kind === "read" && (note.base?.revision ?? 0) > event.version.revision) continue;
+        draft.apply(note, event, ...texts);
       }
     });
     for (const [noteId] of answers) this.attempts.delete(noteId);
@@ -346,45 +378,62 @@ export class SyncEngine {
     });
   }
 
+  /** Edits the stored notes, and takes over what another engine wrote to them. */
   private async change<T>(noteIds: readonly string[] | "all", edit: (draft: Draft) => T): Promise<T> {
-    const { newId, store } = this.options;
-    const { promise, resolve } = Promise.withResolvers<{ commit: Commit; result: T }>();
+    const { newId, onWrite, store } = this.options;
+    const { promise, resolve } = Promise.withResolvers<{ commit: Commit; notes: Map<string, Note>; result: T }>();
     await store.transact(noteIds, (state) => {
       const draft = new Draft(state, newId);
       const result = edit(draft);
       const commit = draft.commit();
-      resolve({ commit, result });
-      return commit;
+      resolve({ commit, notes: new Map(state.notes), result });
+      return commit.epoch === state.epoch && writtenIds(commit).length === 0 ? null : commit;
     });
-    const { commit, result } = await promise;
-    this.absorb(commit.put, commit.removed);
+    const { commit, notes, result } = await promise;
+    const read = noteIds === "all" ? [...this.notes.keys()] : noteIds;
+    for (const note of commit.put) notes.set(note.noteId, note);
+    for (const noteId of commit.removed) notes.delete(noteId);
+    this.absorb([...notes.values()], [...new Set([...read, ...commit.removed])].filter((noteId) => !notes.has(noteId)));
+    const written = writtenIds(commit);
+    if (written.length > 0) onWrite?.(written);
     return result;
   }
 
-  /** Makes no change when another epoch began, because `edit` belongs to the session's epoch. */
-  private async changeIn<T>(session: Session, noteIds: string[], edit: (draft: Draft) => T): Promise<T | null> {
-    return this.change(noteIds, (draft) => (draft.epoch === session.epoch ? edit(draft) : null));
+  private async changeIn<T>(session: Session, noteIds: string[], edit: (draft: Draft) => T): Promise<T> {
+    return this.change(noteIds, (draft) => {
+      if (draft.epoch !== session.epoch) throw new SessionReplacedError("another tab entered a new epoch");
+      return edit(draft);
+    });
   }
 
-  private absorb(put: Note[], removed: string[]) {
-    for (const noteId of removed) {
+  private absorb(notes: Note[], missing: string[]) {
+    for (const noteId of missing) {
       this.notes.delete(noteId);
       this.waiting.delete(noteId);
     }
-    for (const note of put) {
+    for (const note of notes) {
       this.notes.set(note.noteId, note);
       if (nextStep(note) === "idle") this.waiting.delete(note.noteId);
       else this.waiting.add(note.noteId);
     }
-    this.options.onChange?.([...removed, ...put.map((note) => note.noteId)]);
+    this.options.onChange?.([...missing, ...notes.map((note) => note.noteId)]);
     this.pump();
   }
+}
+
+function writtenIds({ put, removed }: Commit): string[] {
+  return [...removed, ...put.map((note) => note.noteId)];
 }
 
 /** Skips a version the note already has, so that a repeated list does not clear a problem. */
 function receiveVersion(draft: Draft, note: Note, version: ServerVersion) {
   if (note.server.state === "live" && note.server.version.revision >= version.revision) return;
   draft.apply(note, { kind: "serverChanged", version });
+}
+
+function hasSameVersion(note: Note, earlier: Note | undefined): boolean {
+  return note.server.state === "live" && earlier?.server.state === "live" &&
+    note.server.version.revision === earlier.server.version.revision;
 }
 
 function retryDelay(attempt: number): number {
