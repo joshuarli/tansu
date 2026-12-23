@@ -4,19 +4,19 @@ Tansu is moving from a self-hosted, single-owner Markdown app to a hosted
 personal knowledge base. Its promise: collect freely from many sources, then
 recover the right item from whatever fragments you remember.
 
-The core notes technology comes first, in phases 1 to 5. Ingestion in phase 6
-and the recall redesign in phase 7 start only after those exit criteria pass.
-Bounded follow-ups are in [TODO.md](../TODO.md). Add a **Status** section
-here when a phase starts.
+Tansu becomes useful to its owner first, then opens to other people. Phases 2 to
+7 can be built and tested without visual review. Phase 8 holds the UI work that
+needs it. Bounded follow-ups are in [TODO.md](../TODO.md). Add a **Status**
+section here when a phase starts.
 
 Native mobile clients and packaged desktop apps are out of scope. Tansu is a
 web app.
 
 ## Decisions
 
-The owner settled these on 2026-12-14. Topic docs and `AGENTS.md` change when
-the phase that implements each decision lands, except the single-person rule,
-which holds now.
+The owner settled 1 to 9 on 2026-12-14, and 10 and 11 on 2026-12-23. Topic docs
+and `AGENTS.md` change when the phase that implements each decision lands,
+except the single-person rule, which holds now.
 
 1. **One person per tenant, permanently.** Tansu is for personal notes. It has
    no sharing, teams, or multi-member tenants, and no phase adds them. The hosted
@@ -50,6 +50,11 @@ which holds now.
    mock billing provider.
 9. **Hosting.** Hosted Tansu runs on the owner's hosts, deployed through `iac`
    as today, adding hosts as needed.
+10. **Two products.** Tansu is one web app and one browser extension. The
+    extension is `extension-suite` in the `extensions` repository, and it does
+    all importing from websites. The server runs no connectors.
+11. **Imports are their own notes.** Each imported item becomes one new note. An
+    import never edits or merges into an existing note.
 
 ## Phase 1: Hosted storage and item model
 
@@ -63,7 +68,7 @@ Landed 2026-12-14 as a hard cutover; pre-Phase-1 state is not read:
   snapshots, and search indexes under `vaults/<vaultId>/`, shared
   content-addressed `blobs/`, and `auth/`. Self-hosting runs the one tenant;
   per-vault catalog files live inside the directory, and a single tenant
-  catalog file arrives with the Phase 3 registry.
+  catalog file arrives with the Phase 6 registry.
 - The notes table carries item kind, provenance (source, external ID, capture
   time, original URL), and a distilled-form reference. Kinds beyond `note`
   are schema and identity only in this phase, with no connectors.
@@ -96,7 +101,131 @@ intact. Export followed by import is lossless. Exporting, restoring into an
 empty tenant, and exporting again produce identical canonical exports. The
 write, snapshot, and conflict contracts in [API](api.md) hold, with tests.
 
-## Phase 2: Sync engine
+## Phase 2: Ingestion, end to end
+
+Prove the whole import path with one source, YouTube.
+
+### How an import works
+
+1. You save a link from the extension, the web app, or an agent.
+2. The server records a pending import.
+3. The extension claims it, fetches the page with your browser session, and
+   uploads the content with its provenance and a dedup key.
+4. The server creates one note, then queues enrichment.
+
+The extension also starts imports itself, from the page you are on or on a
+schedule. The ingest API is the only way in, and each source is a module inside
+the extension. That module boundary is the plugin architecture. Third-party
+plugins are not planned.
+
+Importing runs only while a desktop browser is open. A link saved on a phone
+waits as a pending import until then. The server never stores source session
+cookies.
+
+### Work items
+
+- Add forward-only catalog schema migrations with checksums, applied explicitly
+  and never on first request, before this phase changes the schema.
+- Build the ingest API. One call creates or updates many items. Tokens are
+  scoped to each client and can be revoked.
+- Keep repeated imports safe. Importing an item again creates no duplicate,
+  never overwrites your edits, and never brings back a note you deleted.
+- Add a job queue with leases for pending imports and enrichment, so a second
+  runner is safe and a runner that dies loses its job to another.
+- Connect `extension-suite` to the ingest API and import YouTube videos with the
+  existing `youtube-transcript-core`.
+- Store the transcript word for word, organized by the video's own chapters with
+  links to their timestamps. No generated summary is added.
+- Suggest tags for an imported note. You confirm them.
+- Build an MCP server over the ingest and search APIs for ChatGPT and other
+  agents. Reuse the remote MCP and credential design from `discover`.
+- Move Loupe's page capture into `extension-suite` and retire its same-tab
+  `postMessage` import.
+
+Exit: with a desktop browser open, saving
+`https://www.youtube.com/watch?v=brIFaXcyhSk` creates one note with the full
+transcript, chapter links to their timestamps, and provenance, with no further
+action. Saving it again changes nothing. An automated test covers the path with
+recorded responses, and a live run confirms it. An agent can save the link and
+find the note over MCP.
+
+## Phase 3: Vague search
+
+Find the right note from a natural question or a half-remembered fragment.
+
+Direct search already handles simple queries. On 2026-12-23, over a copy of the
+owner's vault, `butter` ranked `Cultured Butter` first. `which salmon to buy`
+missed `Broiled Fish`, which holds the salmon sourcing notes, because every word
+must match.
+
+- Record the search journal: query, candidates shown, item opened, and time to
+  open, per tenant and opt-in. Start here, because later ranking work and phase 8
+  need months of real records.
+- Build the evaluation harness. Replay real hunts from the journal, and generate
+  simulated hunts by having a model blur a random item into a vague, partly wrong
+  memory. Real hunts are the primary measure, because simulated memories do not
+  fail the way human ones do.
+- Let a strong note match when some query words are missing or wrong.
+- Run enrichment as derived state on the phase 2 job queue: entities, distinctive
+  phrases, image captions and OCR text, embeddings, and an authored-or-clipped
+  label from edit history, paste origin, and source. A failed enrichment never
+  rejects a write.
+- Add vector recall beside the lexical engine. Rank with authored weight, recency
+  as gradual decay, and demotion of hub notes that link everything. Add open
+  frequency only if the journal shows it helps.
+- Build the clue engine as an API. It takes fragments, returns candidate faces,
+  accepts "close, but not this", and returns better candidates. Feedback lasts
+  for one hunt. Phase 8 describes the faces.
+
+Exit: the harness reports a baseline and an improvement over it. `butter` still
+ranks `Cultured Butter` first, and `which salmon to buy` finds both
+`Broiled Fish` and the imported video. The clue engine completes simulated hunts
+through the API, and no write path depends on enrichment.
+
+## Phase 4: More sources
+
+Bring the rest of the owner's material in, in this order:
+
+1. **Apple Notes**, once. It is not a website, so it enters as an exported file
+   through the web app. The export method is not chosen yet.
+2. **X bookmarks**, on a schedule.
+3. **ChatGPT conversations**, on a schedule.
+4. **Photos**, compressed on import.
+
+X and ChatGPT reuse the parsers in the `extensions` repository, which first need
+a transport that runs in the extension's worker (`joshuarli/extensions:EXT-49`).
+`x-archive-cli` and the bctl appliance stay as the owner's backfill path.
+
+### Scheduling
+
+1. For each tenant and source, the server stores a cursor, the last success
+   time, a health status, and the next due time.
+2. The extension wakes on `chrome.alarms` and when you visit the source site.
+   It asks the server which sources are due, fetches with your session, and
+   uploads items in small batches.
+3. A routine poll stops at the first page that is already archived, so it
+   costs one or two requests.
+4. A backfill uploads in chunks against the server cursor and resumes after a
+   browser restart.
+5. The extension sends URLs for public media, and the server fetches them. The
+   server refuses private network addresses.
+
+The API reports each source's last sync, the device that ran it, and its health.
+Every failure names one action you can take, such as "Sign in to X in your
+browser." A source that stops syncing never goes quiet. Phase 8 adds the Sources
+screen.
+
+On iPhone, an iOS Shortcut posts shared links to the ingest API.
+
+X and ChatGPT imports call private site APIs, so they stay personal. Offering
+them to other tenants needs a terms-of-service and legal review first.
+
+Exit: the Apple Notes archive is in Tansu with its images and dates. X bookmarks
+arrive while a desktop browser is open, without duplicates, and resume after a
+restart. A ChatGPT archive imports. A link shared from an iPhone becomes a note
+the next time the desktop browser opens.
+
+## Phase 5: Sync engine
 
 Make offline use and multi-device edits trustworthy.
 
@@ -124,7 +253,7 @@ Exit: the model checks clean, and the simulation seed corpus passes in CI. Two
 devices that edit offline and reconnect converge without losing an accepted
 write. After a restore, writes held only by a client return to the server.
 
-## Phase 3: Tenants, accounts, and identity
+## Phase 6: Tenants, accounts, and identity
 
 Serve many users safely.
 
@@ -164,7 +293,7 @@ Exit: handlers cannot reach another tenant, by construction. A conformance
 test runs two tenants that reuse the same note IDs and paths, and neither sees
 the other's data.
 
-## Phase 4: Operations
+## Phase 7: Operations
 
 Run it as a service.
 
@@ -172,12 +301,11 @@ Run it as a service.
 - Back up each tenant with point-in-time restore, and run a restore drill on a
   schedule.
 - Prune and compact history so tenants stay within storage quotas.
-- Add a schema migration framework. Migrations are applied explicitly, never on
-  first request, and only move forward. Each records a checksum, and a server
-  whose tenant database does not match its migrations refuses to serve that
-  tenant, which stays degraded while the others serve. Migrating all tenants
-  reports a result for each, with no transaction across databases. A rollback
-  today keeps the newer data schema, as [Deployment](deployment.md) notes.
+- Extend the phase 2 migrations to many tenants. A server whose tenant database
+  does not match its migrations refuses to serve that tenant, which stays
+  degraded while the others serve. Migrating all tenants reports a result for
+  each, with no transaction across databases. A rollback today keeps the newer
+  data schema, as [Deployment](deployment.md) notes.
 - Report service-level objectives for availability, write durability, and
   search latency through Stats.
 - Extend the 100 ms search-to-painted gate in [Performance](performance.md) to
@@ -186,118 +314,20 @@ Run it as a service.
 - Carry one trace ID from each user action through client and server log
   events. Log completion durations for note opens, saves, and ingest jobs,
   normalized error fields, and dropped-event counts.
-- Record the search journal: query, candidates shown, item opened, and time to
-  open, per tenant and opt-in. Phase 7 depends on months of these records, so
-  collection starts here.
 
 Exit: a restore drill produces a canonical export identical to the backed-up
 tenant's, and the objectives are reported.
 
-## Phase 5: Enrichment and search foundations
-
-Prepare the data the recall design needs, within the AI scope in decision 7.
-
-- Run enrichment on a job queue as derived state. A runner claims each job
-  with a lease, so a second runner is safe and a runner that dies loses the job
-  to another. Enrichment covers entities, distinctive phrases,
-  image captions and OCR text, embeddings, tag suggestions the user confirms, and
-  an authored-or-clipped label from edit history, paste origin, and source. A
-  failed enrichment never rejects a write.
-- Run embedding, tagging, and extraction models on the owner's hosts. Call a
-  remote model API for query interpretation only for tenants that opt in.
-- Add vector recall beside the lexical engine. Rank with authored weight,
-  recency as gradual decay, and demotion of hub notes that link everything.
-- Build the evaluation harness. Replay real hunts from the search journal, and
-  generate simulated hunts by having a model blur a random item into a vague,
-  partly wrong memory. Real hunts are the primary measure, because simulated
-  memories do not fail the way human ones do.
-- Add voice input through a transcription service. Hex is a candidate, but its
-  SDK needs a native helper, so it cannot run in Safari directly.
-
-Exit: the harness records a baseline for current search, and no write path
-depends on enrichment.
-
-## Phase 6: Ingestion platform
-
-Until this phase starts, local development keeps the current tools: Loupe
-imports pages, and `x-archive-cli` and the other `extensions` CLIs archive
-sources to local folders. No new ingestion work lands before then.
-
-Collect from every source with little effort. The server owns every schedule
-and its state. Whatever holds the source credential does the fetching.
-
-### Connector contract
-
-A connector maps one source to items with provenance and a dedup key. It
-declares where it runs:
-
-- **Server:** the source offers OAuth or an official API, so the Tansu
-  server fetches on schedule.
-- **Browser:** the source has no usable API and needs your signed-in
-  session. Examples are X bookmarks, ChatGPT, and Instagram. The connector runs
-  inside the browser extension.
-- **Push:** items arrive through the ingest API, the MCP server, or an iOS
-  Shortcut. Nothing runs on a schedule.
-
-Server and push connectors are the supported tier. Browser connectors call
-private site APIs, so they ship as personal or experimental connectors with
-that risk shown. Offering them to other tenants needs a terms-of-service and
-legal review first.
-
-### Scheduling
-
-1. For each tenant and source, the server stores a cursor, the last success
-   time, a health status, and the next due time. Server connectors run on the
-   leased job queue from phase 5.
-2. The extension wakes on `chrome.alarms` and when you visit the source site.
-   It asks the server which sources are due, fetches with your session, and
-   uploads items in small batches.
-3. A routine poll stops at the first page that is already archived, so it
-   costs one or two requests.
-4. A backfill uploads in chunks against the server cursor and resumes after a
-   browser restart.
-5. The extension sends media URLs, not media bytes, and the server fetches
-   public media itself. Browser connectors never download files.
-
-Browser connectors run only while a desktop browser is open. Items you save on
-your phone are collected the next time the desktop browser opens. iOS Safari
-extensions get no reliable background time, so iOS only captures what you
-share manually.
-
-The server never stores source session cookies. A copied X session grants
-full account access, and X rejects or flags datacenter traffic.
-
-### Sources screen
-
-The Sources screen lists each source with its last sync, the device that ran
-it, and its health. Every failure becomes one action you can take, such as
-"Sign in to X in your browser." A source that stops syncing never goes quiet.
-
-### Work items
-
-- Build the ingest API and an MCP server for ChatGPT and other agents. One call
-  creates or updates many items. Tokens are scoped per agent. Reuse the remote
-  MCP and credential design from `discover`.
-- Replace Loupe's same-tab `postMessage` import with an authenticated ingest
-  client in `extension-suite` that captures pages, selections, and images.
-  Use `defuddle-rs` for article extraction.
-- Run browser connectors in `extension-suite` on the portable source cores
-  from the `extensions` repository (`joshuarli/extensions:EXT-49`). Start
-  with X bookmarks, then ChatGPT. `x-archive-cli` and the bctl appliance stay
-  as the owner's backfill path.
-- Check X's official bookmarks API and its pricing. If personal use is viable,
-  X bookmarks become a server connector.
-- On iPhone, ship an iOS Shortcut that posts to the ingest API.
-
-Exit: X bookmarks arrive while a desktop browser is open, without duplicates,
-and resume after a restart. The Sources screen shows health and the device that
-synced. A ChatGPT archive imports, and page capture works from desktop and
-iPhone.
-
-## Phase 7: Recall redesign for mobile web
+## Phase 8: Recall UI for mobile web
 
 You open Tansu on a phone, remember fragments, and recognize the item within a
 few taps. Tansu helps you remember instead of asking you to recall.
+
+The clue engine from phase 3 supplies the candidates. This phase needs the owner
+at a screen to review it, so it comes last. It also covers the Sources screen,
+animation and visual design, and voice input through a transcription service.
+Hex is a candidate, but its SDK needs a native helper, so it cannot run in
+Safari directly.
 
 ### Principles
 
