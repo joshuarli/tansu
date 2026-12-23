@@ -1771,7 +1771,7 @@ export class TansuApp {
         overlays.push({ kind: "saved", noteId: tab.noteId, baseRevision: revision, baseSourceHash: sourceHash, localRevision, title: tab.title, path: tab.path, content: source });
         continue;
       }
-      overlays.push({ kind: "new", localId: tab.localDraftId, localRevision: tab.session?.state.localRevision ?? 0, title: tab.title, path: tab.path, content: source });
+      overlays.push({ kind: "new", localId: tab.localDraftId, localRevision: tab.session?.state.localRevision ?? 0, title: tab.title, path: tab.path || uniqueNotePath(tab.title, this.state.notes.values()), content: source });
     }
     return overlays;
   }

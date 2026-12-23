@@ -1498,6 +1498,23 @@ describe("v2 desktop shell", () => {
     expect(memory.workspaceWrites.slice(workspaceWritesBeforeLoad)).toHaveLength(0);
   });
 
+  it("searches an unsaved new note under the path it would be created at", async () => {
+    const taken = noteMeta("note-1", "untitled.md", "One");
+    const client = configureVault([taken]);
+    client.createNote.mockReturnValue(deferred<never>().promise);
+    const { app, root } = mountApp();
+    await app.boot();
+    root.querySelector<HTMLButtonElement>('[title="New note"]')?.click();
+    await flushAsync();
+    editorMock.instances.at(-1)!.simulateEdit("draft words");
+    await openSearch(root);
+    const search = root.querySelector<HTMLInputElement>(".command-input")!;
+    search.value = "words";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settleSearchDebounce();
+    expect(client.search.mock.calls[0]?.[0].overlays).toMatchObject([{ kind: "new", path: "untitled-2.md", content: "draft words" }]);
+  });
+
   it("sends dirty overlays to V2 search and ignores stale results", async () => {
     const note = noteMeta("note-1", "one.md", "One");
     const other = noteMeta("note-2", "two.md", "Two");
