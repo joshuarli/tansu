@@ -447,9 +447,30 @@ pub struct V2NotePrecondition {
 #[deser(deny_unknown_fields)]
 pub struct V2CreateNoteRequest {
     pub mutation_id: String,
+    /// 32 lowercase hexadecimal digits chosen by the client. The server chooses one when it is absent.
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[ts(optional)]
+    pub note_id: Option<String>,
     pub path: String,
     pub content: String,
     pub source_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[deser(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+#[deser(deny_unknown_fields)]
+pub struct ReadNotesRequest {
+    pub note_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[deser(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct ReadNotesResponse {
+    pub documents: Vec<V2NoteDocument>,
+    /// Notes that cannot be read. Opening one alone returns the reason.
+    pub unavailable: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -813,6 +834,9 @@ pub enum V2ApiErrorKind {
     NoteNotFound {
         note_id: String,
     },
+    NoteIdTaken {
+        note_id: String,
+    },
     RevisionNotFound {
         note_id: String,
         #[ts(type = "number")]
@@ -851,6 +875,12 @@ pub enum V2ApiErrorKind {
     DiskHashMismatch {
         expected: String,
         received: String,
+    },
+    RevisionMismatch {
+        #[ts(type = "number")]
+        expected: i64,
+        #[ts(type = "number")]
+        received: i64,
     },
     RequestTooLarge {
         limit_bytes: u32,

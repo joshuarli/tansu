@@ -47,7 +47,11 @@ export type V2NotePreview = { noteId: string, preview: string, };
 
 export type V2NotePrecondition = { baseRevision: number, baseSourceHash: string, baseDiskHash: string, };
 
-export type V2CreateNoteRequest = { mutationId: string, path: string, content: string, sourceHash: string, };
+export type V2CreateNoteRequest = { mutationId: string, 
+/**
+ * 32 lowercase hexadecimal digits chosen by the client. The server chooses one when it is absent.
+ */
+noteId?: string, path: string, content: string, sourceHash: string, };
 
 export type V2SaveNoteRequest = { mutationId: string, precondition: V2NotePrecondition, content: string, sourceHash: string, merge?: boolean, };
 
@@ -155,6 +159,14 @@ export type FinishSourceRequest = { leaseId: string, cursor: string | null, next
 
 export type FailSourceRequest = { leaseId: string, error: string, action: string, retryInMinutes: number, };
 
+export type ReadNotesRequest = { noteIds: Array<string>, };
+
+export type ReadNotesResponse = { documents: Array<V2NoteDocument>, 
+/**
+ * Notes that cannot be read. Opening one alone returns the reason.
+ */
+unavailable: Array<string>, };
+
 export type RecoveredState = { "kind": "live", path: string, content: string, sourceHash: string, } | { "kind": "deleted" };
 
 export type RecoverNoteRequest = { 
@@ -189,5 +201,5 @@ export type SearchHuntResponse = { recorded: boolean, };
 
 export type V2ApiErrorResponse = { error: V2ApiErrorKind, };
 
-export type V2ApiErrorKind = { "code": "api_version_unsupported", requestedVersion: number | null, supportedVersion: number, } | { "code": "vault_not_found", vaultId: string, } | { "code": "vault_unavailable", vaultId: string, message: string, } | { "code": "server_instance_mismatch", expected: string, received: string, } | { "code": "epoch_changed", epoch: string, } | { "code": "mutation_id_reuse", mutationId: string, } | { "code": "path_invalid", reason: PathValidationReason, } | { "code": "path_collision", path: string, } | { "code": "note_not_found", noteId: string, } | { "code": "revision_not_found", noteId: string, revision: number, } | { "code": "conflict_draft_not_found", noteId: string, draftId: number, } | { "code": "asset_not_found", name: string, } | { "code": "import_lease_lost", importId: string, } | { "code": "source_lease_lost", source: string, } | { "code": "save_conflict", current: V2NoteDocument, draft: V2ConflictDraftMeta, } | { "code": "unresolved_note", noteId: string, reason: UnresolvedReason, } | { "code": "pending_materialization", noteId: string, operationId: string, } | { "code": "source_hash_mismatch", expected: string, received: string, } | { "code": "disk_hash_mismatch", expected: string, received: string, } | { "code": "request_too_large", limitBytes: number, } | { "code": "auth_required" } | { "code": "forbidden" } | { "code": "csrf_rejected" } | { "code": "origin_rejected" } | { "code": "rate_limited", retryAfterMs: number, } | { "code": "not_implemented" } | { "code": "bad_request", message: string, } | { "code": "internal", requestId: string, };
+export type V2ApiErrorKind = { "code": "api_version_unsupported", requestedVersion: number | null, supportedVersion: number, } | { "code": "vault_not_found", vaultId: string, } | { "code": "vault_unavailable", vaultId: string, message: string, } | { "code": "server_instance_mismatch", expected: string, received: string, } | { "code": "epoch_changed", epoch: string, } | { "code": "mutation_id_reuse", mutationId: string, } | { "code": "path_invalid", reason: PathValidationReason, } | { "code": "path_collision", path: string, } | { "code": "note_not_found", noteId: string, } | { "code": "note_id_taken", noteId: string, } | { "code": "revision_not_found", noteId: string, revision: number, } | { "code": "conflict_draft_not_found", noteId: string, draftId: number, } | { "code": "asset_not_found", name: string, } | { "code": "import_lease_lost", importId: string, } | { "code": "source_lease_lost", source: string, } | { "code": "save_conflict", current: V2NoteDocument, draft: V2ConflictDraftMeta, } | { "code": "unresolved_note", noteId: string, reason: UnresolvedReason, } | { "code": "pending_materialization", noteId: string, operationId: string, } | { "code": "source_hash_mismatch", expected: string, received: string, } | { "code": "disk_hash_mismatch", expected: string, received: string, } | { "code": "revision_mismatch", expected: number, received: number, } | { "code": "request_too_large", limitBytes: number, } | { "code": "auth_required" } | { "code": "forbidden" } | { "code": "csrf_rejected" } | { "code": "origin_rejected" } | { "code": "rate_limited", retryAfterMs: number, } | { "code": "not_implemented" } | { "code": "bad_request", message: string, } | { "code": "internal", requestId: string, };
 

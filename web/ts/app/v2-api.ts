@@ -1,4 +1,7 @@
 import type {
+  ReadNotesResponse,
+  RecoverNoteRequest,
+  RecoverNoteResponse,
   SearchHunt,
   SearchHuntResponse,
   Settings,
@@ -75,6 +78,9 @@ export type V2EventSubscription = {
 export type V2VaultClient = {
   bootstrap: (signal?: AbortSignal) => Promise<V2VaultBootstrap>;
   openNote: (id: string, signal?: AbortSignal) => Promise<V2NoteDocument>;
+  /** Returns as many documents as fit in one response; ask again for the notes left out. */
+  readNotes: (ids: readonly string[], signal?: AbortSignal) => Promise<ReadNotesResponse>;
+  recoverNote: (id: string, request: RecoverNoteRequest, signal?: AbortSignal) => Promise<RecoverNoteResponse>;
   createNote: (request: V2CreateNoteRequest, signal?: AbortSignal) => Promise<V2MutationResponse>;
   saveNote: (id: string, request: V2SaveNoteRequest, signal?: AbortSignal) => Promise<V2MutationResponse>;
   renameNote: (
@@ -114,7 +120,8 @@ export type V2VaultClient = {
 export type V2ApiClient = {
   auth: V2AuthClient;
   bootstrap: (signal?: AbortSignal) => Promise<V2BootstrapResponse>;
-  forVault: (serverInstanceId: string, vaultId: string) => V2VaultClient;
+  /** With an epoch, requests fail with `epoch_changed` once the vault enters another one. */
+  forVault: (serverInstanceId: string, vaultId: string, epoch?: string) => V2VaultClient;
 };
 
 export type V2AuthCeremony = {
@@ -221,13 +228,17 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
       },
     },
     bootstrap: (signal) => getJson(request, "/api/v2/bootstrap", decodeV2Bootstrap, undefined, signal),
-    forVault(serverId, vault) {
+    forVault(serverId, vault, epoch) {
       const identity: ServerIdentity = {
         serverInstanceId: toServerInstanceId(serverId),
         vaultId: toVaultId(vault),
       };
       const vaultPath = `/api/v2/vaults/${encodeURIComponent(identity.vaultId)}`;
-      const headers = () => new Headers({ "X-Tansu-Server-Instance": identity.serverInstanceId });
+      const headers = () =>
+        new Headers({
+          "X-Tansu-Server-Instance": identity.serverInstanceId,
+          ...(epoch === undefined ? {} : { "X-Tansu-Vault-Epoch": epoch }),
+        });
       const get = <T>(path: string, decode: Decoder<T>, signal?: AbortSignal) =>
         getJson(request, `${vaultPath}${path}`, decode, headers(), signal);
       const send = <T>(
@@ -271,6 +282,15 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
           assertNoteId(note.meta, id);
           return note;
         },
+        readNotes: async (ids, signal) => {
+          const result = await send("/notes/contents", "POST", { noteIds: ids }, decodeReadNotesResponse, signal);
+          for (const { meta } of result.documents) {
+            if (!ids.includes(meta.noteId)) throw new V2ProtocolError("The server returned a note that was not requested");
+          }
+          return result;
+        },
+        recoverNote: (id, body, signal) =>
+          send(`${notePath(id)}/recover`, "POST", body, decodeRecoverNoteResponse, signal),
         createNote: async (body, signal) => {
           const result = await send("/notes", "POST", body, decodeV2MutationResponse, signal);
           assertMutationId(result, body.mutationId);
@@ -451,6 +471,19 @@ export function decodeV2NoteDocument(value: unknown): V2NoteDocument {
   return { meta: decodeV2NoteMeta(field(body, "meta")), content: string(field(body, "content"), "content") };
 }
 
+function decodeReadNotesResponse(value: unknown): ReadNotesResponse {
+  const body = record(value, "note documents");
+  return {
+    documents: array(field(body, "documents"), "documents").map(decodeV2NoteDocument),
+    unavailable: array(field(body, "unavailable"), "unavailable").map((id) => nonEmptyString(id, "noteId")),
+  };
+}
+
+function decodeRecoverNoteResponse(value: unknown): RecoverNoteResponse {
+  const body = record(value, "recovery response");
+  return { outcome: oneOf(field(body, "outcome"), "outcome", ["superseded", "recovered", "conflict", "deleted"]) };
+}
+
 export function decodeV2MutationResponse(value: unknown): V2MutationResponse {
   const body = record(value, "mutation response");
   const outcome = record(field(body, "outcome"), "mutation outcome");
@@ -507,7 +540,8 @@ export function decodeV2ApiErrorResponse(value: unknown): V2ApiErrorResponse {
       decoded["path"] = string(field(error, "path"), "path");
       break;
     }
-    case "note_not_found": {
+    case "note_not_found":
+    case "note_id_taken": {
       decoded["noteId"] = nonEmptyString(field(error, "noteId"), "noteId");
       break;
     }
@@ -552,6 +586,11 @@ export function decodeV2ApiErrorResponse(value: unknown): V2ApiErrorResponse {
     case "disk_hash_mismatch": {
       decoded["expected"] = hash(field(error, "expected"), "expected", "disk");
       decoded["received"] = hash(field(error, "received"), "received", "disk");
+      break;
+    }
+    case "revision_mismatch": {
+      decoded["expected"] = integer(field(error, "expected"), "expected");
+      decoded["received"] = integer(field(error, "received"), "received");
       break;
     }
     case "request_too_large": {

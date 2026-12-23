@@ -32,6 +32,7 @@ import type {
   Settings,
   V2BootstrapResponse,
   V2ConflictDraftDocument,
+  RecoverNoteRequest,
   V2CreateNoteRequest,
   V2MutationResponse,
   V2NoteDocument,
@@ -3317,6 +3318,8 @@ function createTestClient() {
   const client = {
     bootstrap: vi.fn(async (): Promise<V2VaultBootstrap> => vaultBootstrap([])),
     openNote: vi.fn(async (note: string) => documentFor(noteMeta(note, `${note}.md`, note), `# ${note}\n`)),
+    readNotes: vi.fn(async (_ids: readonly string[]) => ({ documents: [], unavailable: [] })),
+    recoverNote: vi.fn(async (_note: string, _request: RecoverNoteRequest) => ({ outcome: "superseded" as const })),
     createNote: vi.fn(async (request: V2CreateNoteRequest) => accepted(request.mutationId, noteMeta("created", request.path, request.path.replace(/\.md$/i, "")))),
     saveNote: vi.fn(async (note: string, request: V2SaveNoteRequest) => accepted(request.mutationId, noteMeta(note, `${note}.md`, note, [], request.precondition.baseRevision + 1, request.sourceHash))),
     renameNote: vi.fn(async (note: string, request: Parameters<V2VaultClient["renameNote"]>[1]) => accepted(request.mutationId, noteMeta(note, request.path, request.path.replace(/\.md$/i, ""), [], request.precondition.baseRevision + 1, HASH_B))),

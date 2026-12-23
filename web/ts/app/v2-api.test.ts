@@ -272,6 +272,8 @@ describe("v2 API client", () => {
       { code: "path_invalid", reason: "traversal" },
       { code: "path_collision", path: "note.md" },
       { code: "note_not_found", noteId: "note-1" },
+      { code: "note_id_taken", noteId: "note-1" },
+      { code: "revision_mismatch", expected: 3, received: 2 },
       { code: "revision_not_found", noteId: "note-1", revision: 1 },
       { code: "conflict_draft_not_found", noteId: "note-1", draftId: 1 },
       { code: "asset_not_found", name: "z-images/missing.webp" },
@@ -614,6 +616,33 @@ describe("v2 API client", () => {
 
     expect(errors[0]).toBeInstanceOf(V2ProtocolError);
     expect(isRetryableV2Error(errors[0])).toBeFalsy();
+  });
+});
+
+describe("a client bound to an epoch", () => {
+  it("sends the epoch and rejects notes it did not ask for", async () => {
+    const epochs: (string | null)[] = [];
+    const api = createV2ApiClient({
+      fetch: (async (_url: string, options?: RequestInit) => {
+        epochs.push(new Headers(options?.headers).get("X-Tansu-Vault-Epoch"));
+        return jsonResponse({ documents: [], unavailable: ["note-1"] });
+      }) as typeof fetch,
+    });
+    await expect(api.forVault("server-1", "vault-1", "epoch-1").readNotes(["note-1"])).resolves.toMatchObject({
+      documents: [],
+      unavailable: ["note-1"],
+    });
+    await api.forVault("server-1", "vault-1").readNotes(["note-1"]);
+    expect(epochs).toStrictEqual(["epoch-1", null]);
+
+    const unasked = vaultWithResponse({ documents: [{ meta: noteMeta("note-1"), content: "x" }], unavailable: [] });
+    await expect(unasked.readNotes(["another-note"])).rejects.toBeInstanceOf(V2ProtocolError);
+  });
+
+  it("returns the outcome of a recovery", async () => {
+    const request = { epoch: "epoch-1", revision: 4, state: { kind: "deleted" as const } };
+    await expect(vaultWithResponse({ outcome: "deleted" }).recoverNote("note-1", request)).resolves.toStrictEqual({ outcome: "deleted" });
+    await expect(vaultWithResponse({ outcome: "lost" }).recoverNote("note-1", request)).rejects.toBeInstanceOf(V2ProtocolError);
   });
 });
 
