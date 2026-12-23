@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::time::UNIX_EPOCH;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -31,16 +30,32 @@ impl EpochHistory {
     }
 }
 
+/// Names one copy of a file. Linux reuses inode numbers, so the creation time is part of the name.
 pub fn file_identity(path: &Path) -> Result<String> {
     use std::os::unix::fs::MetadataExt;
 
-    let metadata = std::fs::metadata(path)?;
-    let created = metadata
-        .created()
+    let inode = std::fs::metadata(path)?.ino();
+    Ok(format!("{inode}:{}", creation_time(path)?.unwrap_or(0)))
+}
+
+/// The standard library does not report creation times in musl builds.
+#[cfg(target_os = "linux")]
+fn creation_time(path: &Path) -> Result<Option<i128>> {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+
+    let status = statx(CWD, path, AtFlags::empty(), StatxFlags::BTIME).map_err(std::io::Error::from)?;
+    let known = StatxFlags::from_bits_retain(status.stx_mask).contains(StatxFlags::BTIME);
+    let created = status.stx_btime;
+    Ok(known.then(|| i128::from(created.tv_sec) * 1_000_000_000 + i128::from(created.tv_nsec)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn creation_time(path: &Path) -> Result<Option<i128>> {
+    let created = std::fs::metadata(path)?.created()?;
+    Ok(created
+        .duration_since(std::time::UNIX_EPOCH)
         .ok()
-        .and_then(|created| created.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |created| created.as_nanos());
-    Ok(format!("{}:{created}", metadata.ino()))
+        .and_then(|elapsed| i128::try_from(elapsed.as_nanos()).ok()))
 }
 
 fn current(conn: &Connection) -> Result<(String, Option<String>)> {

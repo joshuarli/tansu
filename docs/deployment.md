@@ -364,7 +364,9 @@ file that was replaced, Tansu begins a new vault epoch, which tells clients that
 history changed.
 
 A restore that puts the old contents back in the same file, such as reverting a
-volume snapshot, can go unnoticed. After one, run this before you start the server:
+volume snapshot, can go unnoticed. So can any restore on a filesystem that does not
+record when a file was created, because Linux reuses inode numbers. After such a
+restore, run this before you start the server:
 
 ```sh
 tansu vault new-epoch
