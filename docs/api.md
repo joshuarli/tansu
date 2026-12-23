@@ -356,8 +356,13 @@ where another one stopped. The items themselves go through `POST /client/items`.
    browser.", and `retryInMinutes`. A failure keeps the last cursor.
 
 When the client dies, the lease expires and the next claim resumes from the last
-checkpoint. A call with a lease that another client replaced returns
-`409 source_lease_lost`.
+checkpoint. A checkpoint, finish or failure whose lease expired or already ended
+returns `409 source_lease_lost` and changes nothing, so a repeated finish or failure
+also gets this answer. Stop the run and claim again.
+
+A source is read at least once: a run that resumes can read the same items again. An
+item keeps the same `source` and `externalId`, so uploading it again does not create a
+second note.
 
 `GET /client/sources` and `GET /api/v2/vaults/:vaultId/sources` report each source's
 `health`, the client that last claimed it, its last success, and when it is due. A

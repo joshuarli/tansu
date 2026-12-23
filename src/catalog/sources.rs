@@ -75,8 +75,9 @@ impl Catalog {
     pub fn checkpoint_source(&mut self, name: &str, lease_id: &str, cursor: Option<&str>, now: i64) -> Result<Option<i64>> {
         let expires = now + LEASE_MS;
         let changed = self.conn.execute(
-            "UPDATE sources SET cursor=?3, lease_expires_at_ms=?4 WHERE name=?1 AND lease_id=?2",
-            params![name, lease_id, cursor, expires],
+            "UPDATE sources SET cursor=?3, lease_expires_at_ms=?4
+             WHERE name=?1 AND lease_id=?2 AND lease_expires_at_ms>?5",
+            params![name, lease_id, cursor, expires, now],
         )?;
         Ok((changed == 1).then_some(expires))
     }
@@ -85,7 +86,7 @@ impl Catalog {
         let changed = self.conn.execute(
             "UPDATE sources SET cursor=?3, last_success_at_ms=?4, due_at_ms=?5,
                lease_id=NULL, lease_expires_at_ms=NULL, failed_at_ms=NULL, error=NULL, action=NULL
-             WHERE name=?1 AND lease_id=?2",
+             WHERE name=?1 AND lease_id=?2 AND lease_expires_at_ms>?4",
             params![name, lease_id, cursor, now, due_at_ms],
         )?;
         Ok(changed == 1)
@@ -94,7 +95,7 @@ impl Catalog {
     pub fn fail_source(&mut self, name: &str, lease_id: &str, error: &str, action: &str, now: i64, due_at_ms: i64) -> Result<bool> {
         let changed = self.conn.execute(
             "UPDATE sources SET error=?3, action=?4, failed_at_ms=?5, due_at_ms=?6, lease_id=NULL, lease_expires_at_ms=NULL
-             WHERE name=?1 AND lease_id=?2",
+             WHERE name=?1 AND lease_id=?2 AND lease_expires_at_ms>?5",
             params![name, lease_id, error, action, now, due_at_ms],
         )?;
         Ok(changed == 1)
@@ -142,6 +143,37 @@ mod tests {
         assert!(catalog.claim_source(&x, "laptop", expires + HOUR - 1).unwrap().is_none());
         let third = catalog.claim_source(&x, "laptop", expires + HOUR).unwrap().unwrap();
         assert_eq!(third.cursor.as_deref(), Some("newest"));
+    }
+
+    #[test]
+    fn an_expired_lease_changes_nothing_even_before_another_client_claims() {
+        let (_dir, mut catalog) = catalog();
+        let x = names(&["x-bookmarks"]);
+        let claim = catalog.claim_source(&x, "laptop", 0).unwrap().unwrap();
+        let expires = catalog.checkpoint_source(&claim.name, &claim.lease_id, Some("page 2"), 0).unwrap().unwrap();
+        assert_eq!(catalog.checkpoint_source(&claim.name, &claim.lease_id, Some("late"), expires).unwrap(), None);
+        assert!(!catalog.finish_source(&claim.name, &claim.lease_id, Some("late"), expires, expires + HOUR).unwrap());
+        assert!(!catalog.fail_source(&claim.name, &claim.lease_id, "late", "none", expires, expires + HOUR).unwrap());
+
+        let next = catalog.claim_source(&x, "laptop", expires).unwrap().unwrap();
+        assert_eq!(next.cursor.as_deref(), Some("page 2"));
+        assert_eq!(catalog.sources(expires).unwrap()[0].health, SourceHealth::Healthy);
+    }
+
+    #[test]
+    fn the_catalog_refuses_values_outside_the_documented_limits() {
+        let (_dir, mut catalog) = catalog();
+        for name in ["", "X", "x_y", "a/b", &"x".repeat(65)] {
+            assert!(catalog.claim_source(&names(&[name]), "laptop", 0).is_err(), "{name:?}");
+        }
+        let claim = catalog.claim_source(&names(&[&"x".repeat(64)]), "laptop", 0).unwrap().unwrap();
+        let longest_cursor = "é".repeat(32 * 1024);
+        assert!(catalog.checkpoint_source(&claim.name, &claim.lease_id, Some(&longest_cursor), 0).unwrap().is_some());
+        assert!(catalog.checkpoint_source(&claim.name, &claim.lease_id, Some(&(longest_cursor + "x")), 0).is_err());
+        for (error, action) in [("", "act"), ("error", ""), (&*"é".repeat(501), "act"), ("error", &*"é".repeat(201))] {
+            assert!(catalog.fail_source(&claim.name, &claim.lease_id, error, action, 0, HOUR).is_err());
+        }
+        assert!(catalog.fail_source(&claim.name, &claim.lease_id, &"é".repeat(500), &"é".repeat(200), 0, HOUR).unwrap());
     }
 
     #[test]
