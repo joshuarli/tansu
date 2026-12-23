@@ -241,9 +241,7 @@ fn words(text: &str) -> Vec<String> {
 }
 
 fn validate_item(item: &IngestItem) -> Result<(), &'static str> {
-    let source_ok = (1..=64).contains(&item.source.len())
-        && item.source.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'));
-    if !source_ok {
+    if !is_source_name(&item.source) {
         return Err("source must be 1 to 64 lowercase letters, digits or hyphens");
     }
     if !(1..=512).contains(&item.external_id.len()) || item.external_id.chars().any(char::is_control) {
@@ -267,6 +265,10 @@ fn validate_item(item: &IngestItem) -> Result<(), &'static str> {
     Ok(())
 }
 
+pub(super) fn is_source_name(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
 fn file_name(title: &str) -> String {
     let cleaned = title
         .chars()
@@ -285,7 +287,7 @@ fn rejected(message: &str) -> IngestOutcome {
     IngestOutcome::Rejected { message: message.to_string() }
 }
 
-fn bad_request(message: &str) -> V2VaultError {
+pub(super) fn bad_request(message: &str) -> V2VaultError {
     V2VaultError::Api(V2ApiErrorKind::BadRequest { message: message.to_string() })
 }
 

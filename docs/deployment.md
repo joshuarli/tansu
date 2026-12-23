@@ -272,6 +272,19 @@ be able to reach the server, so a server that is only on your tailnet works with
 agents on your devices and not with hosted ones such as ChatGPT. Tansu does not
 support OAuth sign-in for MCP.
 
+### Save links from an iPhone
+
+An iOS Shortcut can save a link from the share sheet. The phone must be able to reach
+the server, for example over your tailnet.
+
+1. Create a token that can only save links: `tansu client add iphone --scopes save`.
+2. In Shortcuts, create a shortcut, turn on "Show in Share Sheet", and accept URLs.
+3. Add "Get Contents of URL" with `https://HOST/api/v2/client/imports`, method `POST`,
+   a header `Authorization` with the value `Bearer TOKEN`, and a JSON body with one text
+   field, `url`, set to the shortcut input.
+
+The link becomes a note the next time a browser with the extension is open.
+
 ## Record the search journal
 
 The search journal records your searches and the notes you open from them, so ranking

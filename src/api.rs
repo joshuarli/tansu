@@ -62,6 +62,13 @@ fn http_operation(request: &HttpRequest) -> &'static str {
             "/imports" => "http.client.imports.save",
             "/imports/claim" => "http.client.imports.claim",
             "/mcp" => "http.client.mcp",
+            _ if route.starts_with("/sources") => match route.rsplit('/').next() {
+                Some("claim") => "http.client.sources.claim",
+                Some("checkpoint") => "http.client.sources.checkpoint",
+                Some("finish") => "http.client.sources.finish",
+                Some("fail") => "http.client.sources.fail",
+                _ => "http.client.sources",
+            },
             _ if route.ends_with("/complete") => "http.client.imports.complete",
             _ if route.ends_with("/fail") => "http.client.imports.fail",
             _ => "http.client",
@@ -70,6 +77,9 @@ fn http_operation(request: &HttpRequest) -> &'static str {
     if path.starts_with("/api/v2/vaults/") {
         if path.ends_with("/imports") {
             return "http.vaults.imports";
+        }
+        if path.ends_with("/sources") {
+            return "http.vaults.sources";
         }
         if method == "GET" && path.ends_with("/tag-suggestions") {
             return "http.vaults.notes.suggest_tags";
@@ -139,6 +149,7 @@ fn v2_api_error_status(error: &V2ApiErrorKind) -> u16 {
         | V2ApiErrorKind::ApiVersionUnsupported { .. }
         | V2ApiErrorKind::MutationIdReuse { .. }
         | V2ApiErrorKind::ImportLeaseLost { .. }
+        | V2ApiErrorKind::SourceLeaseLost { .. }
         | V2ApiErrorKind::PathCollision { .. }
         | V2ApiErrorKind::SaveConflict { .. }
         | V2ApiErrorKind::UnresolvedNote { .. }
@@ -278,6 +289,7 @@ fn dispatch_v2_api(app: &App, request: &HttpRequest) -> std::result::Result<Http
             let body = parse_v2_body::<SaveLinkRequest>(&request.body)?;
             v2_json(200, &vault.save_link(&body.url)?, "saved link")
         }
+        ("GET", ["sources"]) => v2_json(200, &vault.sources()?, "source list"),
         ("GET", ["settings"]) => v2_json(200, &vault.v2_settings()?, "settings"),
         ("PUT", ["settings"]) => {
             let body = parse_v2_body::<V2SettingsRequest>(&request.body)?;

@@ -7,6 +7,7 @@ use crate::{Error, Result};
 const LEASE_MS: i64 = 5 * 60 * 1000;
 const FIRST_RETRY_MS: i64 = 60 * 1000;
 const MAX_ATTEMPTS: u32 = 5;
+const ANY_HOST: &str = "*";
 const MAX_URL_BYTES: usize = 2048;
 const COLUMNS: &str = "import_id, url, state, attempts, lease_expires_at_ms, outcome_json, error, created_at_ms, updated_at_ms";
 
@@ -113,7 +114,8 @@ impl Catalog {
         let placeholders = vec!["?"; hosts.len()].join(",");
         let lease_id = generate_note_id();
         let expires = now + LEASE_MS;
-        let mut values: Vec<&dyn ToSql> = vec![&lease_id, &expires, &now];
+        let any_host = hosts.iter().any(|host| host == ANY_HOST);
+        let mut values: Vec<&dyn ToSql> = vec![&lease_id, &expires, &now, &any_host];
         values.extend(hosts.iter().map(|host| host as &dyn ToSql));
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
@@ -126,7 +128,7 @@ impl Catalog {
                 &format!("UPDATE imports SET state='leased', attempts=attempts+1, lease_id=?1, lease_expires_at_ms=?2, updated_at_ms=?3
                  WHERE import_id=(
                    SELECT import_id FROM imports
-                   WHERE host IN ({placeholders})
+                   WHERE (?4 OR host IN ({placeholders}))
                      AND ((state='pending' AND available_at_ms<=?3) OR (state='leased' AND lease_expires_at_ms<=?3))
                    ORDER BY available_at_ms, created_at_ms, import_id LIMIT 1)
                  RETURNING import_id, url, lease_id, lease_expires_at_ms"),
@@ -241,6 +243,15 @@ mod tests {
 
     fn hosts() -> Vec<String> {
         vec!["example.com".to_string()]
+    }
+
+    #[test]
+    fn a_runner_that_reads_any_page_claims_any_link() {
+        let (_dir, mut catalog) = catalog();
+        let saved = save(&mut catalog, "https://example.com/a");
+        let claim = catalog.claim_import(&["*".to_string()], now_ms()).unwrap().unwrap();
+        assert_eq!(claim.import_id, saved.import_id);
+        assert!(catalog.claim_import(&["*".to_string()], now_ms()).unwrap().is_none());
     }
 
     fn save(catalog: &mut Catalog, url: &str) -> ImportRecord {

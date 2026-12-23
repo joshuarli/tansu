@@ -1,6 +1,7 @@
 mod clue;
 mod hunt;
 mod ingest;
+mod source;
 
 use deser::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
@@ -12,6 +13,10 @@ pub use ingest::{
     ClaimImportRequest, ClaimImportResponse, ClientInfo, ClientScope, CompleteImportRequest,
     FailImportRequest, ImportClaim, ImportRecord, ImportState, IngestItem, IngestOutcome,
     IngestRequest, IngestResponse, SaveLinkRequest, TagSuggestions,
+};
+pub use source::{
+    CheckpointSourceRequest, ClaimSourceRequest, ClaimSourceResponse, FailSourceRequest,
+    FinishSourceRequest, SourceClaim, SourceHealth, SourceLease, SourceList, SourceStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -806,6 +811,9 @@ pub enum V2ApiErrorKind {
     },
     ImportLeaseLost {
         import_id: String,
+    },
+    SourceLeaseLost {
+        source: String,
     },
     SaveConflict {
         current: Box<V2NoteDocument>,

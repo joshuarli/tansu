@@ -1,6 +1,7 @@
 pub mod clients;
 pub mod hunts;
 pub mod imports;
+pub mod sources;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

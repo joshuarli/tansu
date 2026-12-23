@@ -3,9 +3,10 @@ use std::time::Instant;
 
 use super::{mcp, parse_v2_body, record_operation, require_webp, respond, v2_json};
 use crate::api_types::{
-    ClaimImportRequest, ClaimImportResponse, ClientInfo, ClientScope, CompleteImportRequest,
-    FailImportRequest, IngestOutcome, IngestRequest, IngestResponse, SaveLinkRequest,
-    V2ApiErrorKind,
+    CheckpointSourceRequest, ClaimImportRequest, ClaimImportResponse, ClaimSourceRequest,
+    ClaimSourceResponse, ClientInfo, ClientScope, CompleteImportRequest, FailImportRequest,
+    FailSourceRequest, FinishSourceRequest, IngestOutcome, IngestRequest, IngestResponse,
+    SaveLinkRequest, V2ApiErrorKind,
 };
 use crate::app::App;
 use crate::catalog::clients::{ApiClient, ClientToken};
@@ -115,8 +116,41 @@ fn dispatch(session: &ClientSession, request: &HttpRequest) -> Result<HttpRespon
             vault.fail_import(import_id, &body)?;
             v2_json(200, &deser_value::value!({}), "failed import")
         }
+        (_, ["sources", ..]) => {
+            session.require(ClientScope::Import)?;
+            sources(session, request, &parts[1..])
+        }
         ("POST", ["mcp"]) => Ok(mcp::handle(session, &request.body)),
         (_, ["mcp"]) => Ok(HttpResponse::text(405, "the MCP endpoint accepts only POST")),
+        _ => Err(V2VaultError::Api(V2ApiErrorKind::NotImplemented)),
+    }
+}
+
+fn sources(session: &ClientSession, request: &HttpRequest, parts: &[&str]) -> Result<HttpResponse, V2VaultError> {
+    let vault = &session.vault;
+    match (request.method.as_str(), parts) {
+        ("GET", []) => v2_json(200, &vault.sources()?, "source list"),
+        ("POST", ["claim"]) => {
+            let body = parse_v2_body::<ClaimSourceRequest>(&request.body)?;
+            let claim = vault.claim_source(&body.sources, &session.client.name)?;
+            v2_json(200, &ClaimSourceResponse { claim }, "source claim")
+        }
+        ("POST", [name, "checkpoint"]) => {
+            let body = parse_v2_body::<CheckpointSourceRequest>(&request.body)?;
+            v2_json(200, &vault.checkpoint_source(name, &body)?, "source lease")
+        }
+        ("POST", [name, "finish"]) => {
+            vault.finish_source(name, &parse_v2_body::<FinishSourceRequest>(&request.body)?)?;
+            v2_json(200, &deser_value::value!({}), "finished source")
+        }
+        ("POST", [name, "fail"]) => {
+            vault.fail_source(name, &parse_v2_body::<FailSourceRequest>(&request.body)?)?;
+            v2_json(200, &deser_value::value!({}), "failed source")
+        }
+        ("DELETE", [name]) => {
+            vault.forget_source(name)?;
+            v2_json(200, &deser_value::value!({}), "forgotten source")
+        }
         _ => Err(V2VaultError::Api(V2ApiErrorKind::NotImplemented)),
     }
 }

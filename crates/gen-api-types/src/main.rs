@@ -72,6 +72,16 @@ fn main() {
     push::<CompleteImportRequest>(&mut output);
     push::<FailImportRequest>(&mut output);
     push::<TagSuggestions>(&mut output);
+    push::<SourceHealth>(&mut output);
+    push::<SourceStatus>(&mut output);
+    push::<SourceList>(&mut output);
+    push::<ClaimSourceRequest>(&mut output);
+    push::<SourceClaim>(&mut output);
+    push::<ClaimSourceResponse>(&mut output);
+    push::<CheckpointSourceRequest>(&mut output);
+    push::<SourceLease>(&mut output);
+    push::<FinishSourceRequest>(&mut output);
+    push::<FailSourceRequest>(&mut output);
     push::<ClueRequest>(&mut output);
     push::<ClueSource>(&mut output);
     push::<ClueCandidate>(&mut output);
