@@ -275,11 +275,18 @@ one.
 | --- | --- | --- |
 | `GET /client` | any | Name, scopes, and vault of this token |
 | `POST /client/items` | `import` | Import 1 to 100 items |
+| `POST /client/items/known` | `import` | Say which of 1 to 100 items were imported before |
 | `POST /client/images` | `import` | Store one WebP image for a later item |
 | `POST /client/imports` | `save` | Save a link to import later |
 | `POST /client/imports/claim` | `import` | Take the next pending link for the given hosts |
 | `POST /client/imports/:id/complete` | `import` | Upload the item for a claimed link |
 | `POST /client/imports/:id/fail` | `import` | Report that a claimed link could not be fetched |
+| `GET /client/sources` | `import` | Health of every scheduled source |
+| `POST /client/sources/claim` | `import` | Take the due source that has waited longest |
+| `POST /client/sources/:name/checkpoint` | `import` | Save the cursor and renew the lease |
+| `POST /client/sources/:name/finish` | `import` | Save the cursor and set the next run |
+| `POST /client/sources/:name/fail` | `import` | Report a failure and the action that fixes it |
+| `DELETE /client/sources/:name` | `import` | Forget a source that was turned off |
 | `POST /client/mcp` | per tool | [MCP](#mcp) |
 
 #### Items
@@ -291,6 +298,10 @@ stored as sent. Each item gets its own result, and one rejected item does not st
 the others. A request that does not decode is refused as a whole. After an
 `internal` error, earlier items may already be saved. Send the same request again;
 saved items come back `unchanged`.
+
+`POST /client/items/known` takes a `source` and `externalIds` and returns the ids that
+were imported before, including items whose note was deleted. A client uses it to skip
+work, such as downloading pictures, for items that will not change.
 
 | Result | Meaning |
 | --- | --- |
@@ -317,7 +328,8 @@ dropped before links are compared. `GET` and
 `POST /api/v2/vaults/:vaultId/imports` list the 100 most recent imports and save a
 link from a browser session. The web app does not call them yet.
 
-A claim holds a link for five minutes under a `leaseId`. When the client dies, the
+A claim names the hosts the client can import from, or `*` for a client that can
+read any page. It holds a link for five minutes under a `leaseId`. When the client dies, the
 lease expires and another client can claim the link. A slow client can still finish
 after expiry until another client claims the link. After that, completing or failing
 with the old lease returns `409 import_lease_lost`. Two clients that finish the same
@@ -326,6 +338,36 @@ link still produce one note, because the item is identified by `source` and
 Completing the same lease twice returns the first result. A retryable failure waits
 1, 4, 16, then 64 minutes. After five attempts, or a failure that is not retryable,
 the import is `failed` and keeps its error.
+
+#### Scheduled sources
+
+A scheduled source is a feed that a client reads again and again, such as
+`x-bookmarks`. The server keeps its cursor and schedule, so any browser can continue
+where another one stopped. The items themselves go through `POST /client/items`.
+
+1. Claim with the names of the sources this client can read. The answer holds one due
+   source, its `cursor`, and a `leaseId`, or `null` when nothing is due. The first
+   claim of a new name registers it as due now.
+2. After each uploaded page, checkpoint with the new cursor. A cursor is text that only
+   the client interprets, at most 64 KiB. A checkpoint also renews the five-minute
+   lease, so a long backfill keeps its claim.
+3. Finish with the final cursor and `nextInMinutes`, from 1 minute to 30 days. Or
+   fail with an `error`, an `action` for the owner such as "Sign in to X in your
+   browser.", and `retryInMinutes`. A failure keeps the last cursor.
+
+When the client dies, the lease expires and the next claim resumes from the last
+checkpoint. A checkpoint, finish or failure whose lease expired or already ended
+returns `409 source_lease_lost` and changes nothing, so a repeated finish or failure
+also gets this answer. Stop the run and claim again.
+
+A source is read at least once: a run that resumes can read the same items again. An
+item keeps the same `source` and `externalId`, so uploading it again does not create a
+second note.
+
+`GET /client/sources` and `GET /api/v2/vaults/:vaultId/sources` report each source's
+`health`, the client that last claimed it, its last success, and when it is due. A
+source stays `failing` until it succeeds. A source that nobody ran for a day after it
+was due is `overdue`. Both carry an `action`. The web app does not show them yet.
 
 #### MCP
 

@@ -247,8 +247,8 @@ a transport that runs in the extension's worker (`joshuarli/extensions:EXT-49`).
    costs one or two requests.
 4. A backfill uploads in chunks against the server cursor and resumes after a
    browser restart.
-5. The extension sends URLs for public media, and the server fetches them. The
-   server refuses private network addresses.
+5. The extension fetches public media, compresses it, and uploads it. The server
+   fetches nothing, so an imported link can never make it reach a private address.
 
 The API reports each source's last sync, the device that ran it, and its health.
 Every failure names one action you can take, such as "Sign in to X in your

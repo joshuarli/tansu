@@ -185,6 +185,60 @@ fn a_token_works_only_on_client_routes_within_its_scopes_until_it_is_revoked() {
 }
 
 #[test]
+fn a_scheduled_source_is_claimed_resumed_and_reported() {
+    let server = Server::start();
+    let laptop = server.add_client("laptop", "import");
+    let post = |path: &str, body: Value| server.call(&laptop, "POST", &format!("/api/v2/client/sources/{path}"), &body);
+    let claim = || post("claim", value!({ "sources": ["x-bookmarks"] })).1;
+    let status = || server.call(&laptop, "GET", "/api/v2/client/sources", &value!({})).1;
+
+    let claimed = claim();
+    let lease = text(&claimed["claim"]["leaseId"]);
+    assert!(claimed["claim"]["cursor"].is_null() && claim()["claim"].is_null());
+    let checkpoint = post("x-bookmarks/checkpoint", value!({ "leaseId": lease.as_str(), "cursor": "page 2" }));
+    assert_eq!(checkpoint.0, 200, "{checkpoint:?}");
+    let failure = |action: &str| value!({ "leaseId": lease.as_str(), "error": "signed out", "action": action, "retryInMinutes": 60 });
+    assert_eq!(post("x-bookmarks/fail", failure(" ")).0, 400);
+    assert_eq!(post("x-bookmarks/fail", failure("Sign in to X in your browser.")).0, 200);
+    let failing = status();
+    assert_eq!(text(&failing["sources"][0]["health"]["action"]), "Sign in to X in your browser.");
+    assert_eq!(text(&failing["sources"][0]["lastClient"]), "laptop");
+    assert!(claim()["claim"].is_null());
+
+    let stale = post("x-bookmarks/finish", value!({ "leaseId": lease.as_str(), "cursor": null, "nextInMinutes": 60 }));
+    assert_eq!((stale.0, text(&stale.1["error"]["code"]).as_str()), (409, "source_lease_lost"));
+    assert_eq!(server.call(&laptop, "DELETE", "/api/v2/client/sources/x-bookmarks", &value!({})).0, 200);
+    let lease = text(&claim()["claim"]["leaseId"]);
+    let finish = |minutes: u32| value!({ "leaseId": lease.as_str(), "cursor": "newest", "nextInMinutes": minutes });
+    assert_eq!(post("x-bookmarks/finish", finish(0)).0, 400);
+    assert_eq!(post("x-bookmarks/finish", finish(60)).0, 200);
+    assert_eq!(text(&status()["sources"][0]["health"]["kind"]), "healthy");
+
+    assert_eq!(post("claim", value!({ "sources": ["Not A Name"] })).0, 400);
+    let agent = server.add_client("agent", "save,read");
+    assert_eq!(server.call(&agent, "GET", "/api/v2/client/sources", &value!({})).0, 403);
+}
+
+#[test]
+fn a_client_learns_which_items_were_imported_before() {
+    let server = Server::start();
+    let client = server.add_client("laptop", "import");
+    let items = value!({ "items": [{
+        "source": "x-bookmarks", "externalId": "1", "title": "Post", "url": null, "capturedAtMs": 1, "markdown": "# Post\n",
+    }] });
+    assert_eq!(server.call(&client, "POST", "/api/v2/client/items", &items).0, 200);
+    let known = |source: &str, ids: Value| {
+        server.call(&client, "POST", "/api/v2/client/items/known", &value!({ "source": source, "externalIds": ids }))
+    };
+    assert_eq!(known("x-bookmarks", value!(["2", "1"])).1, value!({ "externalIds": ["1"] }));
+    assert_eq!(known("youtube", value!(["1"])).1, value!({ "externalIds": [] }));
+    assert_eq!(known("x-bookmarks", value!([])).0, 400);
+    let agent = server.add_client("agent", "save,read");
+    let refused = value!({ "source": "x-bookmarks", "externalIds": ["1"] });
+    assert_eq!(server.call(&agent, "POST", "/api/v2/client/items/known", &refused).0, 403);
+}
+
+#[test]
 fn an_uploaded_image_is_stored_once_for_its_bytes() {
     let server = Server::start();
     let importer = format!("Bearer {}", server.add_client("extension", "import"));

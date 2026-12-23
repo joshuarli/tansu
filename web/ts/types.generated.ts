@@ -109,6 +109,10 @@ export type IngestOutcome = { "kind": "created", noteId: string, path: string, }
 
 export type IngestResponse = { results: Array<IngestOutcome>, };
 
+export type KnownItemsRequest = { source: string, externalIds: Array<string>, };
+
+export type KnownItems = { externalIds: Array<string>, };
+
 export type SaveLinkRequest = { url: string, };
 
 export type ImportState = { "kind": "pending", attempts: number, lastError: string | null, } | { "kind": "leased", leaseExpiresAtMs: number, } | { "kind": "done", outcome: IngestOutcome, } | { "kind": "failed", error: string, };
@@ -126,6 +130,26 @@ export type CompleteImportRequest = { leaseId: string, item: IngestItem, };
 export type FailImportRequest = { leaseId: string, error: string, retryable: boolean, };
 
 export type TagSuggestions = { tags: Array<string>, };
+
+export type SourceHealth = { "kind": "healthy" } | { "kind": "failing", error: string, action: string, failedAtMs: number, } | { "kind": "overdue", action: string, };
+
+export type SourceStatus = { name: string, health: SourceHealth, running: boolean, lastClient: string, lastSuccessAtMs: number | null, dueAtMs: number, };
+
+export type SourceList = { sources: Array<SourceStatus>, };
+
+export type ClaimSourceRequest = { sources: Array<string>, };
+
+export type SourceClaim = { name: string, cursor: string | null, leaseId: string, leaseExpiresAtMs: number, };
+
+export type ClaimSourceResponse = { claim: SourceClaim | null, };
+
+export type CheckpointSourceRequest = { leaseId: string, cursor: string | null, };
+
+export type SourceLease = { leaseExpiresAtMs: number, };
+
+export type FinishSourceRequest = { leaseId: string, cursor: string | null, nextInMinutes: number, };
+
+export type FailSourceRequest = { leaseId: string, error: string, action: string, retryInMinutes: number, };
 
 export type ClueRequest = { fragments: Array<string>, close: Array<string>, dropped: Array<string>, limit: number, };
 
@@ -145,5 +169,5 @@ export type SearchHuntResponse = { recorded: boolean, };
 
 export type V2ApiErrorResponse = { error: V2ApiErrorKind, };
 
-export type V2ApiErrorKind = { "code": "api_version_unsupported", requestedVersion: number | null, supportedVersion: number, } | { "code": "vault_not_found", vaultId: string, } | { "code": "vault_unavailable", vaultId: string, message: string, } | { "code": "server_instance_mismatch", expected: string, received: string, } | { "code": "mutation_id_reuse", mutationId: string, } | { "code": "path_invalid", reason: PathValidationReason, } | { "code": "path_collision", path: string, } | { "code": "note_not_found", noteId: string, } | { "code": "revision_not_found", noteId: string, revision: number, } | { "code": "conflict_draft_not_found", noteId: string, draftId: number, } | { "code": "asset_not_found", name: string, } | { "code": "import_lease_lost", importId: string, } | { "code": "save_conflict", current: V2NoteDocument, draft: V2ConflictDraftMeta, } | { "code": "unresolved_note", noteId: string, reason: UnresolvedReason, } | { "code": "pending_materialization", noteId: string, operationId: string, } | { "code": "source_hash_mismatch", expected: string, received: string, } | { "code": "disk_hash_mismatch", expected: string, received: string, } | { "code": "request_too_large", limitBytes: number, } | { "code": "auth_required" } | { "code": "forbidden" } | { "code": "csrf_rejected" } | { "code": "origin_rejected" } | { "code": "rate_limited", retryAfterMs: number, } | { "code": "not_implemented" } | { "code": "bad_request", message: string, } | { "code": "internal", requestId: string, };
+export type V2ApiErrorKind = { "code": "api_version_unsupported", requestedVersion: number | null, supportedVersion: number, } | { "code": "vault_not_found", vaultId: string, } | { "code": "vault_unavailable", vaultId: string, message: string, } | { "code": "server_instance_mismatch", expected: string, received: string, } | { "code": "mutation_id_reuse", mutationId: string, } | { "code": "path_invalid", reason: PathValidationReason, } | { "code": "path_collision", path: string, } | { "code": "note_not_found", noteId: string, } | { "code": "revision_not_found", noteId: string, revision: number, } | { "code": "conflict_draft_not_found", noteId: string, draftId: number, } | { "code": "asset_not_found", name: string, } | { "code": "import_lease_lost", importId: string, } | { "code": "source_lease_lost", source: string, } | { "code": "save_conflict", current: V2NoteDocument, draft: V2ConflictDraftMeta, } | { "code": "unresolved_note", noteId: string, reason: UnresolvedReason, } | { "code": "pending_materialization", noteId: string, operationId: string, } | { "code": "source_hash_mismatch", expected: string, received: string, } | { "code": "disk_hash_mismatch", expected: string, received: string, } | { "code": "request_too_large", limitBytes: number, } | { "code": "auth_required" } | { "code": "forbidden" } | { "code": "csrf_rejected" } | { "code": "origin_rejected" } | { "code": "rate_limited", retryAfterMs: number, } | { "code": "not_implemented" } | { "code": "bad_request", message: string, } | { "code": "internal", requestId: string, };
 

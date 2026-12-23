@@ -1,6 +1,7 @@
 mod clues;
 mod hunts;
 mod ingest;
+mod sources;
 
 use std::fs::{self, File};
 use std::collections::{HashMap, VecDeque};
