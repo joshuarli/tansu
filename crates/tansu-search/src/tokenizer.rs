@@ -1,25 +1,15 @@
+use std::sync::LazyLock;
+
+use regex::Regex;
 use tantivy::tokenizer::{Token, TokenFilter, TokenStream, Tokenizer};
 use unicode_normalization::UnicodeNormalization;
 
+static SEPARATORS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[\p{P}\p{Z}\p{Cc}\p{S}]+").expect("the separator pattern is valid")
+});
+
 #[derive(Clone)]
-pub struct FerrisearchTokenizer {
-    separator_re: regex::Regex,
-}
-
-impl FerrisearchTokenizer {
-    pub fn new() -> Self {
-        Self {
-            separator_re: regex::Regex::new(r"[\p{P}\p{Z}\p{Cc}\p{S}]+")
-                .expect("Invalid separator regex"),
-        }
-    }
-}
-
-impl Default for FerrisearchTokenizer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub struct FerrisearchTokenizer;
 
 impl Tokenizer for FerrisearchTokenizer {
     type TokenStream<'a> = FerrisearchTokenStream;
@@ -54,7 +44,7 @@ impl Tokenizer for FerrisearchTokenizer {
 
         let mut last_end = 0;
 
-        for mat in self.separator_re.find_iter(text) {
+        for mat in SEPARATORS.find_iter(text) {
             let segment = &text[last_end..mat.start()];
             if !segment.is_empty() {
                 emit_tokens(&mut tokens, segment, last_end, &mut position);
@@ -182,6 +172,9 @@ impl<T: TokenStream> TokenStream for DiacriticFilterStream<T> {
         if !self.inner.advance() {
             return false;
         }
+        if self.inner.token().text.is_ascii() {
+            return true;
+        }
         let stripped: String = self
             .inner
             .token()
@@ -208,7 +201,7 @@ mod tests {
     use super::*;
 
     fn tokenize(text: &str) -> Vec<String> {
-        let mut t = FerrisearchTokenizer::new();
+        let mut t = FerrisearchTokenizer;
         let mut stream = t.token_stream(text);
         let mut out = Vec::new();
         while stream.advance() {
@@ -218,7 +211,7 @@ mod tests {
     }
 
     fn tokenize_with_positions(text: &str) -> Vec<(String, usize, usize, usize)> {
-        let mut t = FerrisearchTokenizer::new();
+        let mut t = FerrisearchTokenizer;
         let mut stream = t.token_stream(text);
         let mut out = Vec::new();
         while stream.advance() {
@@ -280,7 +273,7 @@ mod tests {
     #[test]
     fn strips_diacritics_through_the_filter() {
         use tantivy::tokenizer::TokenFilter;
-        let mut t = DiacriticFilter.transform(FerrisearchTokenizer::new());
+        let mut t = DiacriticFilter.transform(FerrisearchTokenizer);
         let mut stream = t.token_stream("café résumé");
         let mut out = Vec::new();
         while stream.advance() {

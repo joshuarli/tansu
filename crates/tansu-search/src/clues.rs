@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use tantivy::collector::TopDocs;
 use tantivy::query::TermQuery;
 use tantivy::schema::IndexRecordOption;
-use tantivy::{Searcher, TantivyDocument, Term};
+use tantivy::{Searcher, SearcherGeneration, TantivyDocument, Term};
 
 use crate::error::SearchError;
 use crate::index::IndexManager;
@@ -43,34 +43,51 @@ pub struct Clues {
     pub probably_absent: bool,
 }
 
-struct Reading {
+struct Document {
     note_id: String,
     title: String,
     path: String,
     content: String,
+}
+
+struct Reading {
+    document: Document,
     weights: HashMap<String, f32>,
     length: f32,
+}
+
+/// Word rarities, kept until the index changes.
+#[derive(Default)]
+pub(crate) struct Rarities {
+    generation: Option<SearcherGeneration>,
+    words: HashMap<String, f32>,
 }
 
 pub(crate) struct Reader<'a> {
     index: &'a IndexManager,
     searcher: Searcher,
-    rarities: HashMap<String, f32>,
+    rarities: &'a mut HashMap<String, f32>,
 }
 
 impl<'a> Reader<'a> {
-    pub(crate) fn new(index: &'a IndexManager) -> Self {
+    pub(crate) fn new(index: &'a IndexManager, rarities: &'a mut Rarities) -> Self {
+        let searcher = index.reader().searcher();
+        if rarities.generation.as_ref() != Some(searcher.generation()) {
+            rarities.words.clear();
+            rarities.generation = Some(searcher.generation().clone());
+        }
         Self {
             index,
-            searcher: index.reader().searcher(),
-            rarities: HashMap::new(),
+            searcher,
+            rarities: &mut rarities.words,
         }
     }
 
     pub(crate) fn shared_words(&mut self, note_id: &str) -> Result<Option<String>, SearchError> {
-        let Some(reading) = self.read(note_id)? else {
+        let Some(document) = self.document(note_id)? else {
             return Ok(None);
         };
+        let reading = self.read(document)?;
         let mut words = reading.weights.into_iter().collect::<Vec<_>>();
         words.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
         words.truncate(SHARED_WORDS);
@@ -92,15 +109,19 @@ impl<'a> Reader<'a> {
         let highest = relevance.values().copied().fold(0.0, f32::max);
         let mut pool = Vec::new();
         for (note_id, score) in relevance {
-            if let Some(reading) = self.read(&note_id)? {
-                let score = score / highest * (1.0 - HUB_PENALTY * link_share(&reading.content));
-                pool.push((reading, score));
+            if let Some(document) = self.document(&note_id)? {
+                let score = score / highest * (1.0 - HUB_PENALTY * link_share(&document.content));
+                pool.push((document, score));
             }
         }
         pool.sort_by(|left, right| {
             right.1.total_cmp(&left.1).then_with(|| left.0.path.cmp(&right.0.path))
         });
         pool.truncate(POOL);
+        let mut pool = pool
+            .into_iter()
+            .map(|(document, score)| Ok((self.read(document)?, score)))
+            .collect::<Result<Vec<_>, SearchError>>()?;
         let wanted = self.distinctive_words(fragments)?;
         let total = wanted.iter().map(|(_, rarity)| rarity).sum::<f32>();
         let held = |reading: &Reading| {
@@ -135,11 +156,11 @@ impl<'a> Reader<'a> {
                 .map(|(_, reading)| reading)
                 .collect::<Vec<_>>();
             candidates.push(Clue {
-                note_id: reading.note_id.clone(),
-                title: reading.title.clone(),
-                path: reading.path.clone(),
+                note_id: reading.document.note_id.clone(),
+                title: reading.document.title.clone(),
+                path: reading.document.path.clone(),
                 phrase: self.phrase(reading, &others)?,
-                image: first_image(&reading.content),
+                image: first_image(&reading.document.content),
                 missing: wanted
                     .iter()
                     .filter(|(word, _)| !reading.holds(word))
@@ -150,7 +171,7 @@ impl<'a> Reader<'a> {
         Ok(Clues { candidates, probably_absent })
     }
 
-    fn read(&mut self, note_id: &str) -> Result<Option<Reading>, SearchError> {
+    fn document(&self, note_id: &str) -> Result<Option<Document>, SearchError> {
         let fields = self.index.fields();
         let found = self.searcher.search(
             &TermQuery::new(
@@ -163,15 +184,22 @@ impl<'a> Reader<'a> {
             return Ok(None);
         };
         let document = self.searcher.doc::<TantivyDocument>(*address)?;
-        let title = doc_text(&document, fields.title);
-        let path = doc_text(&document, fields.path);
         let mut content = doc_text(&document, fields.content);
         content.truncate(content.floor_char_boundary(MAX_READ_BYTES));
+        Ok(Some(Document {
+            note_id: note_id.to_owned(),
+            title: doc_text(&document, fields.title),
+            path: doc_text(&document, fields.path),
+            content,
+        }))
+    }
+
+    fn read(&mut self, document: Document) -> Result<Reading, SearchError> {
         let mut counts: HashMap<String, f32> = HashMap::new();
-        for (_, word) in tokenize_query_text(&content) {
+        for (_, word) in tokenize_query_text(&document.content) {
             *counts.entry(word).or_default() += 1.0;
         }
-        for (_, word) in tokenize_query_text(&title) {
+        for (_, word) in tokenize_query_text(&document.title) {
             *counts.entry(word).or_default() += 3.0;
         }
         let mut weights = HashMap::with_capacity(counts.len());
@@ -182,14 +210,7 @@ impl<'a> Reader<'a> {
             }
         }
         let length = weights.values().map(|weight| weight * weight).sum::<f32>().sqrt();
-        Ok(Some(Reading {
-            note_id: note_id.to_owned(),
-            title,
-            path,
-            content,
-            weights,
-            length,
-        }))
+        Ok(Reading { document, weights, length })
     }
 
     fn rarity(&mut self, word: &str) -> Result<f32, SearchError> {
@@ -220,12 +241,12 @@ impl<'a> Reader<'a> {
     }
 
     fn phrase(&mut self, reading: &Reading, others: &[&Reading]) -> Result<Option<String>, SearchError> {
-        let title = tokenize_query_text(&reading.title)
+        let title = tokenize_query_text(&reading.document.title)
             .into_iter()
             .map(|(_, word)| word)
             .collect::<HashSet<_>>();
         let mut best: Option<(f32, String)> = None;
-        for sentence in sentences(&reading.content) {
+        for sentence in sentences(&reading.document.content) {
             let words = tokenize_query_text(&sentence)
                 .into_iter()
                 .map(|(_, word)| word)

@@ -119,7 +119,7 @@ impl IndexManager {
     ) -> Result<Self, SearchError> {
         index.tokenizers().register(
             "ferrisearch",
-            DiacriticFilter.transform(FerrisearchTokenizer::new()),
+            DiacriticFilter.transform(FerrisearchTokenizer),
         );
         let reader = index
             .reader_builder()

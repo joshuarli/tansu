@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::clues::{self, Clues};
+use crate::clues::{self, Clues, Rarities};
 use crate::error::SearchError;
 use crate::index::{IndexManager, IndexMutation};
 use crate::overlay;
@@ -25,6 +25,7 @@ pub struct SearchService {
     latest: HashMap<String, (i64, bool)>,
     status: SearchStatus,
     needs_reconciliation: bool,
+    rarities: Rarities,
 }
 
 impl SearchService {
@@ -63,6 +64,7 @@ impl SearchService {
                 degraded: recovered,
             },
             needs_reconciliation: recovered,
+            rarities: Rarities::default(),
         })
     }
 
@@ -156,12 +158,12 @@ impl SearchService {
             .and_then(|described| {
                 let mut alike = Vec::with_capacity(close.len());
                 for note_id in close {
-                    let shared = clues::Reader::new(&self.index).shared_words(note_id)?;
+                    let shared = clues::Reader::new(&self.index, &mut self.rarities).shared_words(note_id)?;
                     if let Some(shared) = shared {
                         alike.push(self.canonical_hits(&shared, options, current, &suppressed)?);
                     }
                 }
-                clues::Reader::new(&self.index).choose(fragments, described, alike, limit)
+                clues::Reader::new(&self.index, &mut self.rarities).choose(fragments, described, alike, limit)
             });
         if let Err(error) = &result {
             mark_search_failure(&mut self.status, &mut self.needs_reconciliation, error);
