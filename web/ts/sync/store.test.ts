@@ -39,7 +39,7 @@ function useFakeIndexedDb() {
 
 describe.each<[string, () => SyncStore]>([
   ["in memory", () => new MemorySyncStore()],
-  ["in IndexedDB", () => new IndexedDbSyncStore(VAULT)],
+  ["in IndexedDB", () => IndexedDbSyncStore.of(VAULT)],
 ])("the sync store %s", (_, open) => {
   useFakeIndexedDb();
 
@@ -126,15 +126,15 @@ describe("the offline copy in IndexedDB", () => {
   }
 
   it("is shared by the tabs of one vault and by no other vault", async () => {
-    await fill(new IndexedDbSyncStore(VAULT));
-    const sameVault = new IndexedDbSyncStore(VAULT);
+    await fill(IndexedDbSyncStore.of(VAULT));
+    const sameVault = IndexedDbSyncStore.of(VAULT);
     await expect(sameVault.text("n1", "h1")).resolves.toBe("one");
-    const other = new IndexedDbSyncStore({ ...VAULT, vaultId: vaultId("vault-2") });
+    const other = IndexedDbSyncStore.of({ ...VAULT, vaultId: vaultId("vault-2") });
     await expect(other.load()).resolves.toStrictEqual({ epoch: null, notes: new Map() });
   });
 
   it("writes nothing when the decision throws", async () => {
-    const store = new IndexedDbSyncStore(VAULT);
+    const store = IndexedDbSyncStore.of(VAULT);
     await fill(store);
     await expect(store.transact(["n1"], () => {
       throw new Error("no decision");
@@ -143,8 +143,8 @@ describe("the offline copy in IndexedDB", () => {
   });
 
   it("is deleted while another tab holds it open, and can be used again", async () => {
-    const store = new IndexedDbSyncStore(VAULT);
-    const otherTab = new IndexedDbSyncStore(VAULT);
+    const store = IndexedDbSyncStore.of(VAULT);
+    const otherTab = IndexedDbSyncStore.of(VAULT);
     await fill(store);
     await otherTab.load();
     await store.delete();

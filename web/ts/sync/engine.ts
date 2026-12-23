@@ -51,6 +51,8 @@ type Session = {
  * can be contacted. The engines of several tabs can share one store.
  */
 export class SyncEngine {
+  /** The epoch of the stored notes, or null before the first contact with the server. */
+  epoch: string | null = null;
   private readonly notes = new Map<string, Note>();
   private readonly waiting = new Set<string>();
   private readonly busy = new Set<string>();
@@ -93,11 +95,11 @@ export class SyncEngine {
     return [...this.notes.values()].filter((note) => this.waiting.has(note.noteId) || this.busy.has(note.noteId));
   }
 
-  async create(path: string, text: string): Promise<string> {
-    const noteId = this.options.newId();
+  /** Creates a note. Repeating a call with the same `noteId` changes nothing. */
+  async create(path: string, text: string, noteId = this.options.newId()): Promise<string> {
     const hash = await canonicalSourceHash(text);
     await this.change([noteId], (draft) => {
-      draft.put(newNote(noteId, path, hash), { sourceHash: hash, text });
+      if (draft.get(noteId) === undefined) draft.put(newNote(noteId, path, hash), { sourceHash: hash, text });
     });
     return noteId;
   }
@@ -124,6 +126,15 @@ export class SyncEngine {
 
   async remove(noteId: string): Promise<void> {
     await this.changeLocally(noteId, { kind: "removed" });
+  }
+
+  /** Forgets conflict drafts that the person has dealt with. The server keeps them. */
+  async dismissDrafts(noteId: string, draftIds: ReadonlySet<number>): Promise<void> {
+    await this.change([noteId], (draft) => {
+      const note = draft.get(noteId);
+      if (note === undefined || !note.conflictDrafts.some((draftId) => draftIds.has(draftId))) return;
+      draft.put({ ...note, conflictDrafts: note.conflictDrafts.filter((draftId) => !draftIds.has(draftId)) });
+    });
   }
 
   /** Synchronizes until `signal` aborts, the session ends or the client is out of date. */
@@ -390,6 +401,7 @@ export class SyncEngine {
       return commit.epoch === state.epoch && writtenIds(commit).length === 0 ? null : commit;
     });
     const { commit, notes, result } = await promise;
+    this.epoch = commit.epoch;
     const read = noteIds === "all" ? [...this.notes.keys()] : noteIds;
     for (const note of commit.put) notes.set(note.noteId, note);
     for (const noteId of commit.removed) notes.delete(noteId);

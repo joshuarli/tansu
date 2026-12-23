@@ -5,6 +5,7 @@ import { type Note, referencedTexts } from "./note.ts";
 import type { Commit, StoredText, SyncState, SyncStore } from "./store.ts";
 
 const DATABASE_VERSION = 1;
+const NAME_PREFIX = "tansu-vault-copy:";
 const VAULT = "vault";
 const NOTES = "notes";
 const TEXTS = "texts";
@@ -17,10 +18,10 @@ export type VaultDetails = Omit<V2VaultBootstrap, "epoch" | "eventVersion" | "no
 /** The offline copy of one vault. Each server and vault has its own database. */
 export class IndexedDbSyncStore implements SyncStore {
   private connection: Promise<IDBDatabase> | null = null;
-  private readonly name: string;
+  constructor(readonly name: string) {}
 
-  constructor(vault: ServerIdentity) {
-    this.name = databaseName(vault);
+  static of({ serverInstanceId, vaultId }: ServerIdentity): IndexedDbSyncStore {
+    return new IndexedDbSyncStore(`${NAME_PREFIX}${JSON.stringify([serverInstanceId, vaultId])}`);
   }
 
   async load(): Promise<SyncState> {
@@ -54,11 +55,15 @@ export class IndexedDbSyncStore implements SyncStore {
     });
   }
 
-  /** Deletes the copy, with every change that has not reached the server. */
-  async delete(): Promise<void> {
+  async close(): Promise<void> {
     const connection = await this.connection?.catch(() => null);
     connection?.close();
     this.connection = null;
+  }
+
+  /** Deletes the copy, with every change that has not reached the server. */
+  async delete(): Promise<void> {
+    await this.close();
     try {
       await requestResult(indexedDB.deleteDatabase(this.name));
     } catch (error) {
@@ -117,8 +122,16 @@ function abort(transaction: IDBTransaction) {
   }
 }
 
-function databaseName({ serverInstanceId, vaultId }: ServerIdentity): string {
-  return `tansu-vault-copy:${JSON.stringify([serverInstanceId, vaultId])}`;
+/** Deletes the offline copies in this browser, except those with a change the server does not have. */
+export async function deleteSentCopies(): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  for (const { name } of await indexedDB.databases()) {
+    if (name === undefined || !name.startsWith(NAME_PREFIX)) continue;
+    const store = new IndexedDbSyncStore(name);
+    const { notes } = await store.load();
+    if ([...notes.values()].every((note) => note.local === null && note.sending === null)) await store.delete();
+    else await store.close();
+  }
 }
 
 async function readState(transaction: IDBTransaction, noteIds: readonly string[] | "all"): Promise<SyncState> {
