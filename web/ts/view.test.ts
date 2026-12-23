@@ -656,5 +656,6 @@ function settings(): Settings {
     autosaveDelayMs: 900,
     undoStackMax: 100,
     imageWebpQuality: 0.8,
+    searchJournal: false,
   };
 }

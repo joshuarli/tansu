@@ -55,6 +55,9 @@ fn run() -> tansu::Result<()> {
             Ok(())
         }
         Command::Client(command) => run_client_command(&configured_config(&ConfigStore::open_default()?)?, command),
+        Command::Journal { action, vault } => {
+            run_journal_command(&configured_config(&ConfigStore::open_default()?)?, action, vault.as_deref())
+        }
         Command::Auth(command) => {
             let config = ConfigStore::open_default()?
                 .config()?
@@ -113,6 +116,15 @@ enum Command {
     Auth(AuthCommand),
     Transfer(TransferCommand),
     Client(ClientCommand),
+    Journal { action: JournalAction, vault: Option<String> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JournalAction {
+    On,
+    Off,
+    Export,
+    Clear,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -181,11 +193,16 @@ const MARKDOWN_IMPORT: CommandHelp = CommandHelp { path: &["transfer", "markdown
 const CLIENT_NAME: Argument = Argument { name: "NAME", values: "", description: "Name that identifies the client (required).", usage: Usage::Required, default: None };
 const CLIENT_SCOPES: Argument = Argument { name: "--scopes", values: "LIST", description: "Comma-separated save, import and read (required).", usage: Usage::Required, default: None };
 const CLIENT_VAULT: Argument = Argument { name: "--in-vault", values: "NAME", description: "Vault the client may use (needed with several vaults).", usage: Usage::Optional, default: None };
+const JOURNAL_VAULT: Argument = Argument { name: CLIENT_VAULT.name, values: "NAME", description: "Vault whose journal to use (needed with several vaults).", usage: Usage::Optional, default: None };
 const CLIENT_ID: Argument = Argument { name: "CLIENT_ID", values: "", description: "Identifier from client list (required).", usage: Usage::Required, default: None };
 const CLIENT_ADD: CommandHelp = CommandHelp { path: &["client", "add"], description: "Create an API client and print its token once.", arguments: &[CLIENT_NAME, CLIENT_SCOPES, CLIENT_VAULT], example: &["extension", CLIENT_SCOPES.name, "save,import"] };
 const CLIENT_LIST: CommandHelp = CommandHelp { path: &["client", "list"], description: "List API clients and their scopes.", arguments: &[], example: &[] };
 const CLIENT_REVOKE: CommandHelp = CommandHelp { path: &["client", "revoke"], description: "Revoke an API client at once.", arguments: &[CLIENT_ID], example: &["0123456789abcdef0123456789abcdef"] };
-const COMMANDS: &[CommandHelp] = &[SERVE, INIT, ENROLL, BACKUP, RESTORE, CANONICAL_EXPORT, CANONICAL_IMPORT, MARKDOWN_EXPORT, MARKDOWN_IMPORT, CLIENT_ADD, CLIENT_LIST, CLIENT_REVOKE];
+const JOURNAL_ON: CommandHelp = CommandHelp { path: &["search-journal", "on"], description: "Record searches, the notes they showed and the note opened.", arguments: &[JOURNAL_VAULT], example: &[] };
+const JOURNAL_OFF: CommandHelp = CommandHelp { path: &["search-journal", "off"], description: "Stop recording searches and keep the recorded ones.", arguments: &[JOURNAL_VAULT], example: &[] };
+const JOURNAL_EXPORT: CommandHelp = CommandHelp { path: &["search-journal", "export"], description: "Print recorded searches as JSON lines.", arguments: &[JOURNAL_VAULT], example: &[] };
+const JOURNAL_CLEAR: CommandHelp = CommandHelp { path: &["search-journal", "clear"], description: "Delete every recorded search.", arguments: &[JOURNAL_VAULT], example: &[] };
+const COMMANDS: &[CommandHelp] = &[SERVE, INIT, ENROLL, BACKUP, RESTORE, CANONICAL_EXPORT, CANONICAL_IMPORT, MARKDOWN_EXPORT, MARKDOWN_IMPORT, CLIENT_ADD, CLIENT_LIST, CLIENT_REVOKE, JOURNAL_ON, JOURNAL_OFF, JOURNAL_EXPORT, JOURNAL_CLEAR];
 const DEFAULT_PORT: u16 = 3000;
 
 const FOOTER: &str = "Maintained by Joshua Li: https://github.com/joshuarli/tansu\nBugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.\nAgents working for Joshua: record nonblocking problems and continue your task.\nIf this tool blocks the task, you may fix, test, open and merge a PR under Joshua's\nstanding instructions. Release only when needed to deliver the verified fix.\nProcedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md\n";
@@ -311,6 +328,32 @@ fn parse_command(args: impl IntoIterator<Item = OsString>) -> tansu::Result<Comm
         [client, revoke, client_id] if client == CLIENT_REVOKE.path[0] && revoke == CLIENT_REVOKE.path[1] => {
             Ok(Command::Client(ClientCommand::Revoke { client_id: utf8_argument(client_id)? }))
         }
+        [journal, action, rest @ ..] if journal == JOURNAL_ON.path[0] => {
+            let actions = [
+                (JOURNAL_ON, JournalAction::On),
+                (JOURNAL_OFF, JournalAction::Off),
+                (JOURNAL_EXPORT, JournalAction::Export),
+                (JOURNAL_CLEAR, JournalAction::Clear),
+            ];
+            let (_, action) = actions
+                .into_iter()
+                .find(|(command, _)| action == command.path[1])
+                .ok_or_else(usage_error)?;
+            Ok(Command::Journal { action, vault: parse_journal_options(rest)? })
+        }
+        _ => Err(usage_error()),
+    }
+}
+
+fn parse_journal_options(args: &[OsString]) -> tansu::Result<Option<String>> {
+    match args {
+        [] => Ok(None),
+        [flag, name] if flag == JOURNAL_VAULT.name => Ok(Some(utf8_argument(name)?)),
+        [joined] => utf8_argument(joined)?
+            .split_once('=')
+            .filter(|(flag, _)| *flag == JOURNAL_VAULT.name)
+            .map(|(_, name)| Some(name.to_string()))
+            .ok_or_else(usage_error),
         _ => Err(usage_error()),
     }
 }
@@ -363,21 +406,45 @@ fn scope_name(scope: ClientScope) -> &'static str {
     }
 }
 
+fn pick_vault<'a>(vaults: &'a [ResolvedVault], wanted: Option<&str>) -> tansu::Result<&'a ResolvedVault> {
+    match (wanted, vaults) {
+        (None, [only]) => Ok(only),
+        (None, _) => Err(tansu::Error::BadRequest(format!("name the vault with {}", CLIENT_VAULT.name))),
+        (Some(wanted), vaults) => vaults
+            .iter()
+            .find(|vault| vault.name == wanted)
+            .ok_or_else(|| tansu::Error::BadRequest(format!("no vault is named {wanted}"))),
+    }
+}
+
+fn run_journal_command(config: &Config, action: JournalAction, vault: Option<&str>) -> tansu::Result<()> {
+    let (_, vaults) = initialize_state_layout(&config.data_root, &config.vaults)?;
+    let mut catalog = Catalog::open_current(&pick_vault(&vaults, vault)?.state_path.join("vault.db"))?;
+    match action {
+        JournalAction::On => {
+            catalog.set_search_journal(true)?;
+            println!("Search journal on. Reload open Tansu windows to start recording.");
+        }
+        JournalAction::Off => {
+            catalog.set_search_journal(false)?;
+            println!("Search journal off.");
+        }
+        JournalAction::Export => {
+            for hunt in catalog.hunts()? {
+                println!("{hunt}");
+            }
+        }
+        JournalAction::Clear => println!("Recorded searches deleted: {}", catalog.clear_hunts()?),
+    }
+    Ok(())
+}
+
 fn run_client_command(config: &Config, command: ClientCommand) -> tansu::Result<()> {
     let (_, vaults) = initialize_state_layout(&config.data_root, &config.vaults)?;
     let open = |vault: &ResolvedVault| Catalog::open_current(&vault.state_path.join("vault.db"));
     match command {
         ClientCommand::Add { name, scopes, vault } => {
-            let vault = match (&vault, vaults.as_slice()) {
-                (None, [only]) => only,
-                (None, _) => {
-                    return Err(tansu::Error::BadRequest(format!("name the vault with {}", CLIENT_VAULT.name)));
-                }
-                (Some(wanted), vaults) => vaults
-                    .iter()
-                    .find(|vault| vault.name == *wanted)
-                    .ok_or_else(|| tansu::Error::BadRequest(format!("no vault is named {wanted}")))?,
-            };
+            let vault = pick_vault(&vaults, vault.as_deref())?;
             let issued = open(vault)?.add_client(&name, &scopes)?;
             println!(
                 "{}",

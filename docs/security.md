@@ -65,6 +65,14 @@ hostile page you saved. Give an agent only the scopes it needs. Tokens do not
 expire. Anyone who holds one can use it from any device that reaches the server
 until you revoke it.
 
+## Search journal
+
+When you turn on `searchJournal`, the vault catalog stores what you searched for, the
+ids of the notes shown, the note you opened, and the times. It never stores note text,
+but a query can itself be private. The journal keeps the newest 20,000 hunts, each with up to 64 queries. It
+stays in the catalog: state backups include it and canonical exports leave it out.
+`tansu search-journal clear` deletes it.
+
 ## Enrollment and sessions
 
 The first credential requires a random, expiring enrollment capability. The

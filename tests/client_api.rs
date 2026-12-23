@@ -249,3 +249,54 @@ fn mcp_answers_the_handshake_and_reports_protocol_errors() {
     let malformed = server.tool(&agent, "search_notes", value!({ "q": "butter" }));
     assert!(!malformed["error"].is_null(), "{malformed:?}");
 }
+
+#[test]
+fn the_search_journal_records_hunts_only_while_it_is_on() {
+    let server = Server::start();
+    let host = format!("http://127.0.0.1:{}", server.port);
+    let web = |method: &str, path: &str, instance: &str, body: &Value| {
+        let headers = [("Origin", host.as_str()), ("X-Tansu-Server-Instance", instance), ("Content-Type", "application/json")];
+        let (status, body) = server.send(method, path, &headers, &deser_json::to_string(body).unwrap());
+        (status, deser_json::from_str::<Value>(&body).unwrap_or_else(|_| value!(body)))
+    };
+    let (_, bootstrap) = web("GET", "/api/v2/bootstrap", "", &value!({}));
+    let instance = text(&bootstrap["serverInstanceId"]);
+    let path = format!("/api/v2/vaults/{}/search/hunts", text(&bootstrap["vaults"][0]["vaultId"]));
+    let hunt = value!({
+        "queries": [{ "query": "buttr", "atMs": 1, "shown": [] }, { "query": "butter", "atMs": 2, "shown": ["n1", "n2"] }],
+        "opened": { "noteId": "n2", "atMs": 3 },
+    });
+    let record = |hunt: &Value| web("POST", &path, &instance, hunt);
+    let journal = |action: &str| stdout(server.cli(&["search-journal", action]));
+
+    assert_eq!(record(&hunt), (200, value!({ "recorded": false })));
+    journal("on");
+    assert_eq!(record(&hunt), (200, value!({ "recorded": true })));
+    let vault = path.strip_suffix("/search/hunts").unwrap();
+    let (_, opened) = web("GET", &format!("{vault}/bootstrap"), &instance, &value!({}));
+    let mut stale = opened["settings"].clone();
+    stale["searchJournal"] = value!(false);
+    let save = value!({ "mutationId": "stale-tab", "settings": stale });
+    let (status, saved) = web("PUT", &format!("{vault}/settings"), &instance, &save);
+    assert_eq!((status, saved["settings"]["searchJournal"].as_bool()), (200, Some(true)), "{saved:?}");
+    let query = |text: &str| value!({ "query": text, "atMs": 1, "shown": [] });
+    for refused in [
+        value!({ "queries": [], "opened": null }),
+        value!({ "queries": [query("")], "opened": null }),
+        value!({ "queries": [query(&"a".repeat(1025))], "opened": null }),
+        value!({ "queries": vec![query("a"); 65], "opened": null }),
+        value!({ "queries": [{ "query": "a", "atMs": 1, "shown": vec!["n"; 21] }], "opened": null }),
+        value!({ "queries": [query("a")], "opened": { "noteId": "n".repeat(65), "atMs": 1 } }),
+        value!({ "queries": [query("a")], "opened": null, "content": "x" }),
+    ] {
+        assert_eq!(record(&refused).0, 400, "{refused:?}");
+    }
+    journal("off");
+    assert_eq!(record(&hunt), (200, value!({ "recorded": false })));
+
+    let exported = journal("export");
+    assert_eq!(exported.lines().count(), 1, "{exported}");
+    assert_eq!(deser_json::from_str::<Value>(&exported).unwrap(), hunt);
+    assert!(journal("clear").contains("1"));
+    assert_eq!(journal("export"), "");
+}

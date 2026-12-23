@@ -1,10 +1,11 @@
+use std::collections::HashSet;
 use std::ops::Range;
 
 use regex::Regex;
 use tantivy::collector::TopDocs;
 use tantivy::query::{
-    BooleanQuery, BoostQuery, FuzzyTermQuery, Occur, PhrasePrefixQuery, PhraseQuery, Query,
-    TermQuery,
+    BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, FuzzyTermQuery, Occur,
+    PhrasePrefixQuery, PhraseQuery, Query, TermQuery,
 };
 use tantivy::schema::{IndexRecordOption, Value};
 use tantivy::tokenizer::{TokenFilter, TokenStream, Tokenizer};
@@ -24,6 +25,9 @@ const MAX_QUERY_BYTES: usize = 1024;
 const MAX_EXCERPT_BYTES: usize = 512;
 const MAX_MATCHES: usize = 100;
 const FUZZY_THRESHOLD: usize = 5;
+const MIN_STEM_BYTES: usize = 4;
+const INEXACT_WEIGHT: f32 = 0.25;
+const OTHER_FIELDS_WEIGHT: f32 = 0.2;
 
 struct ParsedQuery {
     terms: Vec<String>,
@@ -72,6 +76,8 @@ pub(crate) fn execute_at_most(
         .cloned()
         .collect::<Vec<_>>();
     let searcher = index.reader().searcher();
+    let mut marked_terms = all_terms.clone();
+    let mut fuzzy_terms = parsed.terms.clone();
     let (top_docs, fuzziness) = if options.mode == SearchMode::TypoOnly {
         if options.fuzziness == Fuzziness::Disabled {
             return Err(SearchError::InvalidInput { field: "fuzziness" });
@@ -80,6 +86,17 @@ pub(crate) fn execute_at_most(
         (
             searcher.search(
                 &*query,
+                &TopDocs::with_limit(output_limit).order_by_score(),
+            )?,
+            options.fuzziness,
+        )
+    } else if !parsed.terms.is_empty() && all_terms.len() > 1 {
+        let vague = build_vague_query(&searcher, index, &parsed, options)?;
+        marked_terms = vague.marked_terms;
+        fuzzy_terms = vague.misspelled;
+        (
+            searcher.search(
+                &*vague.query,
                 &TopDocs::with_limit(output_limit).order_by_score(),
             )?,
             options.fuzziness,
@@ -106,13 +123,13 @@ pub(crate) fn execute_at_most(
         (results, effective_fuzziness)
     };
 
-    let exact_matcher = exact_matcher(&all_terms);
+    let exact_matcher = exact_matcher(&marked_terms);
     let result_context = SearchResultContext {
         searcher: &searcher,
         index,
         terms: &all_terms,
         exact_matcher: exact_matcher.as_ref(),
-        fuzzy_terms: &parsed.terms,
+        fuzzy_terms: &fuzzy_terms,
         fuzziness,
         options,
     };
@@ -124,6 +141,112 @@ pub(crate) fn execute_at_most(
         .collect::<Result<Vec<_>, SearchError>>()?;
     results.truncate(output_limit);
     Ok(results)
+}
+
+struct VagueQuery {
+    query: Box<dyn Query>,
+    marked_terms: Vec<String>,
+    misspelled: Vec<String>,
+}
+
+fn build_vague_query(
+    searcher: &Searcher,
+    index: &IndexManager,
+    parsed: &ParsedQuery,
+    options: SearchOptions,
+) -> Result<VagueQuery, SearchError> {
+    let fields = index.fields().text_fields();
+    let mut clauses = phrase_clauses(index, parsed, options);
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    let mut misspelled = Vec::new();
+    for (position, term) in parsed.terms.iter().enumerate() {
+        if !seen.insert(term) {
+            continue;
+        }
+        let frequencies = fields
+            .iter()
+            .map(|(_, field)| searcher.doc_freq(&Term::from_field_text(*field, term)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let frequency = frequencies.iter().copied().max().unwrap_or(0);
+        let word_rarity = rarity(searcher.num_docs(), frequency);
+        if frequency > 0 {
+            found.push((term, word_rarity));
+        } else {
+            misspelled.push(term.clone());
+        }
+        let last = position + 1 == parsed.terms.len();
+        let prefix = (last || term.len() >= MIN_STEM_BYTES).then(|| stem(term));
+        let distance = if frequency == 0 {
+            options.fuzziness.distance_for(term)
+        } else {
+            0
+        };
+        let mut places: Vec<Box<dyn Query>> = Vec::new();
+        for ((name, field), field_frequency) in fields.iter().zip(&frequencies) {
+            let boost = field_weight(name, &options.weights).sqrt();
+            let exact = Term::from_field_text(*field, term);
+            places.push(Box::new(BoostQuery::new(
+                Box::new(TermQuery::new(exact.clone(), IndexRecordOption::WithFreqs)),
+                boost * word_rarity / rarity(searcher.num_docs(), *field_frequency),
+            )));
+            if let Some(prefix) = prefix {
+                places.push(Box::new(ConstScoreQuery::new(
+                    Box::new(PhrasePrefixQuery::new(vec![Term::from_field_text(
+                        *field, prefix,
+                    )])),
+                    boost * word_rarity * INEXACT_WEIGHT,
+                )));
+            }
+            if distance > 0 {
+                places.push(Box::new(ConstScoreQuery::new(
+                    Box::new(FuzzyTermQuery::new(exact, distance, true)),
+                    boost * word_rarity * INEXACT_WEIGHT,
+                )));
+            }
+        }
+        let anywhere: Box<dyn Query> = Box::new(
+            DisjunctionMaxQuery::with_tie_breaker(places, OTHER_FIELDS_WEIGHT),
+        );
+        clauses.push((Occur::Should, anywhere.box_clone()));
+        clauses.push((
+            Occur::Should,
+            Box::new(ConstScoreQuery::new(anywhere, word_rarity)),
+        ));
+    }
+    let rarest = found
+        .iter()
+        .map(|(_, rarity)| *rarity)
+        .fold(0.0, f32::max);
+    let distinctive = found
+        .into_iter()
+        .filter(|(_, rarity)| *rarity >= rarest / 2.0)
+        .flat_map(|(term, _)| [term.clone(), stem(term).to_owned()]);
+    Ok(VagueQuery {
+        query: Box::new(BooleanQuery::new(clauses)),
+        marked_terms: parsed
+            .phrases
+            .concat()
+            .into_iter()
+            .chain(distinctive)
+            .chain(misspelled.iter().cloned())
+            .collect(),
+        misspelled,
+    })
+}
+
+fn rarity(documents: u64, frequency: u64) -> f32 {
+    (1.0 + (documents.saturating_sub(frequency) as f32 + 0.5) / (frequency as f32 + 0.5)).ln()
+}
+
+fn stem(term: &str) -> &str {
+    ["ing", "es", "ed", "s", "e"]
+        .iter()
+        .find_map(|suffix| {
+            term.strip_suffix(suffix)
+                .filter(|stem| stem.len() >= MIN_STEM_BYTES)
+        })
+        .unwrap_or(term)
 }
 
 fn build_search_query(
@@ -197,6 +320,17 @@ fn build_search_query(
         })
         .collect::<Vec<_>>();
 
+    must_clauses.extend(phrase_clauses(index, parsed, options));
+    Box::new(BooleanQuery::new(must_clauses))
+}
+
+fn phrase_clauses(
+    index: &IndexManager,
+    parsed: &ParsedQuery,
+    options: SearchOptions,
+) -> Vec<(Occur, Box<dyn Query>)> {
+    let fields = index.fields();
+    let mut must_clauses = Vec::new();
     for phrase in &parsed.phrases {
         let field_queries = fields
             .text_fields()
@@ -221,7 +355,7 @@ fn build_search_query(
             Box::new(BooleanQuery::new(field_queries)) as Box<dyn Query>,
         ));
     }
-    Box::new(BooleanQuery::new(must_clauses))
+    must_clauses
 }
 
 #[derive(Clone, Copy)]
@@ -712,7 +846,7 @@ mod tests {
             (
                 vec![doc("a", "hello world"), doc("b", "hello only")],
                 "hello world",
-                vec!["a"],
+                vec!["a", "b"],
             ),
             (vec![doc("a", "hello world")], "", vec![]),
             (vec![doc("a", "hello world")], " \t\n ", vec![]),
@@ -742,6 +876,67 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(ids, expected, "query: {query:?}");
         }
+    }
+
+    #[test]
+    fn finds_notes_from_half_remembered_words() {
+        let long = format!("broiled salmon {}", "filler words about nothing ".repeat(400));
+        let cases: Vec<(Vec<DocumentInput>, &str, Vec<&str>)> = vec![
+            (
+                vec![
+                    doc("fish", "which fish to buy: sockeye salmon is best"),
+                    doc("other", "which is what to do"),
+                    doc("none", "unrelated"),
+                ],
+                "which salmon was best again",
+                vec!["fish", "other"],
+            ),
+            (
+                vec![doc("a", "roasting peppers slowly"), doc("b", "roads")],
+                "roasted pepper",
+                vec!["a"],
+            ),
+            (
+                vec![doc("a", "chocolate cake"), doc("b", "carrot cake")],
+                "chocolte cake",
+                vec!["a", "b"],
+            ),
+            (
+                vec![doc("long", &long), doc("short", "broiled salmon")],
+                "broiled salmon",
+                vec!["short", "long"],
+            ),
+            (
+                vec![doc("a", "quick brown fox"), doc("b", "brown quick dog")],
+                "\"quick brown\" dog",
+                vec!["a"],
+            ),
+        ];
+        for (docs, query, expected) in cases {
+            let index = setup_index(docs);
+            let options = SearchOptions {
+                fuzziness: Fuzziness::OneEdit,
+                ..SearchOptions::default()
+            };
+            let ids = results(&index, query, options)
+                .into_iter()
+                .map(|hit| hit.note_id)
+                .collect::<Vec<_>>();
+            assert_eq!(ids, expected, "query: {query:?}");
+        }
+    }
+
+    #[test]
+    fn excerpts_start_at_the_distinctive_word() {
+        let mut docs = (0..20)
+            .map(|number| doc(&format!("n{number}"), "what to do"))
+            .collect::<Vec<_>>();
+        let content = format!("what to do {}then buy salmon", "and so on ".repeat(80));
+        docs.push(doc("fish", &content));
+        let index = setup_index(docs);
+        let hit = &results(&index, "what salmon to buy", options())[0];
+        assert_eq!(hit.note_id, "fish");
+        assert!(hit.excerpt.contains("salmon"), "{}", hit.excerpt);
     }
 
     #[test]

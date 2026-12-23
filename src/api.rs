@@ -2,7 +2,7 @@ pub(crate) mod client;
 mod mcp;
 
 use crate::api_types::{
-    SaveLinkRequest, V2ApiErrorKind, V2ApiErrorResponse,
+    SaveLinkRequest, SearchHunt, V2ApiErrorKind, V2ApiErrorResponse,
     V2CreateNoteRequest, V2DeleteNoteRequest, V2RenameNoteRequest, V2RestoreConflictRequest,
     V2RestoreRevisionRequest, V2SaveNoteDeltaRequest, V2SaveNoteRequest, V2SearchRequest,
     V2SettingsRequest,
@@ -285,6 +285,10 @@ fn dispatch_v2_api(app: &App, request: &HttpRequest) -> std::result::Result<Http
             let started = Instant::now();
             let results = record_operation("note.search", started, |results: &crate::api_types::V2SearchResponse| vec![("results", results.hits.len() as u64)], vault.v2_search(body))?;
             v2_json(200, &results, "search results")
+        }
+        ("POST", ["search", "hunts"]) => {
+            let hunt = parse_v2_body::<SearchHunt>(&request.body)?;
+            v2_json(200, &vault.record_hunt(&hunt)?, "recorded hunt")
         }
         ("POST", ["images"]) => {
             require_webp(request)?;

@@ -1,4 +1,6 @@
 import type {
+  SearchHunt,
+  SearchHuntResponse,
   Settings,
   V2ApiErrorKind,
   V2ApiErrorResponse,
@@ -103,6 +105,7 @@ export type V2VaultClient = {
   ) => Promise<V2MutationResponse>;
   saveSettings: (request: V2SettingsRequest, signal?: AbortSignal) => Promise<V2SettingsResponse>;
   search: (request: V2SearchRequest, signal?: AbortSignal) => Promise<V2SearchResponse>;
+  recordHunt: (hunt: SearchHunt, signal?: AbortSignal) => Promise<SearchHuntResponse>;
   uploadImage: (mutationId: string, image: Blob, signal?: AbortSignal) => Promise<V2ImageUploadResponse>;
   loadAsset: (name: string, signal?: AbortSignal) => Promise<Blob>;
   connectEvents: (afterEventVersion: number, handlers: V2EventHandlers) => V2EventSubscription;
@@ -337,6 +340,7 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
           return result;
         },
         search: (body, signal) => send("/search", "POST", body, decodeV2SearchResponse, signal, undefined, false),
+        recordHunt: (hunt, signal) => send("/search/hunts", "POST", hunt, decodeSearchHuntResponse, signal),
         uploadImage: async (mutationId, image, signal) => {
           assertMutationIdValue(mutationId);
           const csrf = readCsrfCookie();
@@ -769,6 +773,7 @@ function decodeSettings(value: unknown): Settings {
     autosaveDelayMs: integer(field(body, "autosaveDelayMs"), "autosaveDelayMs"),
     undoStackMax: positiveSafeInteger(field(body, "undoStackMax"), "undoStackMax"),
     imageWebpQuality: finiteNumber(field(body, "imageWebpQuality"), "imageWebpQuality", 0, 1),
+    searchJournal: boolean(field(body, "searchJournal"), "searchJournal"),
   };
 }
 
@@ -787,6 +792,11 @@ function decodeV2SettingsResponse(value: unknown): V2SettingsResponse {
     mutationId: mutationId(field(body, "mutationId")),
     settings: decodeSettings(field(body, "settings")),
   };
+}
+
+function decodeSearchHuntResponse(value: unknown): SearchHuntResponse {
+  const body = record(value, "search hunt response");
+  return { recorded: boolean(field(body, "recorded"), "recorded") };
 }
 
 function decodeV2SearchResponse(value: unknown): V2SearchResponse {

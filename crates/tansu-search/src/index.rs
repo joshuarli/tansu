@@ -15,7 +15,7 @@ use crate::schema::{FieldHandles, build_schema, doc_text};
 use crate::tokenizer::{DiacriticFilter, FerrisearchTokenizer};
 use crate::types::{DocumentInput, NoteIdentity};
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const ANALYZER_VERSION: u32 = 2;
 const MAX_SHARED_WRITER_MEMORY_BUDGET: usize = 64 * 1024 * 1024;
 const WRITER_MEMORY_BUDGET: usize = 15_000_000;

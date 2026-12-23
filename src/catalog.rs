@@ -1,4 +1,5 @@
 pub mod clients;
+pub mod hunts;
 pub mod imports;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1128,12 +1129,17 @@ impl Catalog {
     }
 
     pub fn save_settings(&mut self, settings: &ValidatedSettings) -> Result<()> {
+        self.write_settings(settings)?;
+        self.set_search_dirty(true, false)?;
+        self.advance_sync()
+    }
+
+    fn write_settings(&self, settings: &ValidatedSettings) -> Result<()> {
         self.conn.execute(
             "INSERT INTO settings(key, value) VALUES('settings', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![deser_json::to_string(settings.as_settings())?],
         )?;
-        self.set_search_dirty(true, false)?;
-        self.advance_sync()
+        Ok(())
     }
 
     pub fn put_asset(&mut self, name: &str, blob_hash: &str, media_type: &str) -> Result<()> {

@@ -1,9 +1,11 @@
+mod hunt;
 mod ingest;
 
 use deser::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 use ts_rs::TS;
 
+pub use hunt::{HuntOpened, HuntQuery, SearchHunt, SearchHuntResponse};
 pub use ingest::{
     ClaimImportRequest, ClaimImportResponse, ClientInfo, ClientScope, CompleteImportRequest,
     FailImportRequest, ImportClaim, ImportRecord, ImportState, IngestItem, IngestOutcome,
@@ -98,6 +100,7 @@ pub struct Settings {
     #[ts(type = "number")]
     pub undo_stack_max: usize,
     pub image_webp_quality: f32,
+    pub search_journal: bool,
 }
 
 pub const AUTOSAVE_DELAY_MS_RANGE: RangeInclusive<u64> = 150..=3_600_000;
@@ -137,6 +140,12 @@ impl ValidatedSettings {
 
     pub fn into_settings(self) -> Settings {
         self.0
+    }
+
+    #[must_use]
+    pub fn with_search_journal(mut self, enabled: bool) -> Self {
+        self.0.search_journal = enabled;
+        self
     }
 }
 
@@ -244,6 +253,7 @@ impl Default for Settings {
             autosave_delay_ms: 900,
             undo_stack_max: 200,
             image_webp_quality: 0.85,
+            search_journal: false,
         }
     }
 }
@@ -935,7 +945,7 @@ mod wire_format_tests {
 
     #[test]
     fn default_settings_serialize_to_the_stored_json() {
-        let text = r#"{"excludedFolders":[],"searchTitleWeight":10.0,"searchHeadingWeight":5.0,"searchTagWeight":2.0,"searchContentWeight":1.0,"recencyBoost":0.0,"autosaveDelayMs":900,"undoStackMax":200,"imageWebpQuality":0.85}"#;
+        let text = r#"{"excludedFolders":[],"searchTitleWeight":10.0,"searchHeadingWeight":5.0,"searchTagWeight":2.0,"searchContentWeight":1.0,"recencyBoost":0.0,"autosaveDelayMs":900,"undoStackMax":200,"imageWebpQuality":0.85,"searchJournal":false}"#;
         assert_eq!(deser_json::to_string(&Settings::default()).unwrap(), text);
         let parsed: Settings = deser_json::from_str(text).unwrap();
         assert_eq!(deser_json::to_string(&parsed).unwrap(), text);

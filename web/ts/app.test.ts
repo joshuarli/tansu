@@ -28,6 +28,7 @@ import { SharedLockManager } from "./app/workspace-ownership.ts";
 import type { EditorConfig } from "./editor/tansu-extensions.ts";
 import { createCodeMirrorEditor, type EditorHandle, type EditorSession, type EditorSnapshot } from "./editor/codemirror-adapter.ts";
 import type {
+  SearchHunt,
   Settings,
   V2BootstrapResponse,
   V2ConflictDraftDocument,
@@ -113,6 +114,66 @@ describe("v2 desktop shell", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     document.body.replaceChildren();
+  });
+
+  describe("search journal", () => {
+    async function seedSearch(searchJournal: boolean) {
+      const butter = noteMeta("butter", "butter.md", "Cultured Butter", [], 1, await canonicalSourceHash("# Cultured Butter\n"));
+      const client = configureVault([butter]);
+      client.bootstrap.mockResolvedValue({ ...vaultBootstrap([butter]), settings: { ...settings(), searchJournal } });
+      client.search.mockResolvedValue(searchResponse([{
+        identity: { kind: "canonical", noteId: butter.noteId, revision: butter.revision, sourceHash: butter.sourceHash },
+        title: butter.title, path: butter.path, score: 1, excerpt: "Cultured Butter", excerptRanges: [], sourceRange: null,
+      }]));
+      useFakeTimers();
+      const { app, root } = mountApp();
+      await app.boot();
+      const search = async (query: string) => {
+        const calls = client.search.mock.calls.length;
+        if (root.querySelector(".command-panel") === null) {
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, cancelable: true }));
+          await until(() => root.querySelector(".command-panel") !== null);
+        }
+        const input = root.querySelector<HTMLInputElement>(".command-input")!;
+        input.value = query;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(60);
+        await until(() => client.search.mock.calls.length > calls);
+        await flushAsync();
+      };
+      return { client, root, search };
+    }
+
+    it("records one hunt with every query once a result is opened or search is closed", async () => {
+      const { client, root, search } = await seedSearch(true);
+      await search("buttr");
+      await search("butter");
+      expect(client.recordHunt).not.toHaveBeenCalled();
+      root.querySelector<HTMLButtonElement>(".palette-note-row")!.click();
+      await until(() => client.recordHunt.mock.calls.length === 1);
+      const shown = ["butter"];
+      expect(client.recordHunt.mock.calls[0]![0]).toStrictEqual({
+        queries: [
+          { query: "buttr", atMs: expect.any(Number), shown },
+          { query: "butter", atMs: expect.any(Number), shown },
+        ],
+        opened: { noteId: "butter", atMs: expect.any(Number) },
+      });
+      await until(() => root.querySelector(".command-panel") === null);
+
+      await search("cream");
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      await until(() => client.recordHunt.mock.calls.length === 2);
+      expect(client.recordHunt.mock.calls[1]![0]).toMatchObject({ queries: [{ query: "cream", shown }], opened: null });
+    });
+
+    it("sends nothing while the journal is off", async () => {
+      const { client, root, search } = await seedSearch(false);
+      await search("butter");
+      root.querySelector<HTMLButtonElement>(".palette-note-row")!.click();
+      await until(() => root.querySelector(".command-panel") === null);
+      expect(client.recordHunt).not.toHaveBeenCalled();
+    });
   });
 
   describe("local tag suggestions", () => {
@@ -3268,6 +3329,7 @@ function createTestClient() {
     restoreConflictDraft: vi.fn(async (_note: string, _draft: number, request: Parameters<V2VaultClient["restoreConflictDraft"]>[2]) => accepted(request.mutationId, null)),
     saveSettings: vi.fn(async (request: V2SettingsRequest) => ({ mutationId: request.mutationId, settings: request.settings })),
     search: vi.fn(async (_request: V2SearchRequest, _signal?: AbortSignal) => searchResponse([])),
+    recordHunt: vi.fn(async (_hunt: SearchHunt) => ({ recorded: true })),
     uploadImage: vi.fn(async (mutationId: string) => ({ mutationId, name: "z-images/a.webp", markdown: "![[a.webp]]" })),
     loadAsset: vi.fn(async () => new Blob(["image"], { type: "image/webp" })),
     eventHandlers: null as Parameters<V2VaultClient["connectEvents"]>[1] | null,
@@ -3496,7 +3558,7 @@ function accepted(mutationId: string, meta: V2NoteMeta | null): V2MutationRespon
 function conflictDraft(id: string) { return { draftId: 9, noteId: id, baseRevision: 1, baseSourceHash: HASH_A, sourceHash: HASH_B, createdAtMs: 1 }; }
 function searchHit(meta: V2NoteMeta) { return { identity: { kind: "canonical" as const, noteId: meta.noteId, revision: meta.revision, sourceHash: meta.sourceHash }, title: meta.title, path: meta.path, score: 1, excerpt: meta.title, excerptRanges: [{ startUtf16: 0, endUtf16: meta.title.length }], sourceRange: null }; }
 function searchResponse(hits: V2SearchResponse["hits"], overlayCoverage: V2SearchResponse["overlayCoverage"] = { status: "complete" }): V2SearchResponse { return { hits, overlayCoverage }; }
-function settings(): Settings { return { excludedFolders: [], searchTitleWeight: 3, searchHeadingWeight: 2, searchTagWeight: 2, searchContentWeight: 1, recencyBoost: 0, autosaveDelayMs: 900, undoStackMax: 100, imageWebpQuality: 0.8 }; }
+function settings(): Settings { return { excludedFolders: [], searchTitleWeight: 3, searchHeadingWeight: 2, searchTagWeight: 2, searchContentWeight: 1, recencyBoost: 0, autosaveDelayMs: 900, undoStackMax: 100, imageWebpQuality: 0.8, searchJournal: false }; }
 function workspaceTabFromSeed(tab: TestSessionTab): WorkspaceTab { return { kind: "saved", noteId: tab.noteId, title: tab.title, path: tab.path, selection: tab.cursorOffset === null ? null : { anchor: tab.cursorOffset, head: tab.cursorOffset }, scrollTop: 0, mode: tab.sourceMode ? "source" : "live" }; }
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: unknown) => void; const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; }); return { promise, resolve, reject }; }
 async function flushAsync(): Promise<void> {
