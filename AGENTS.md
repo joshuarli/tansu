@@ -45,6 +45,7 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 - CLI flags, help, usage and settings or auth runtime error exits: `tests/cli_help.rs`; serving startup failures: none.
 - HTTP API and JSON wire formats: `src/api.rs` route tests; authentication and origin: `src/http.rs` tests.
 - Markdown, note identity, snapshots and conflicts: `src/vault.rs` tests; file and asset paths: `src/paths.rs` tests.
+- Sync engine: `web/ts/sync/` tests; against a crashing server: `make test-sync`; large model scenarios: `make test-sync-model`.
 - Merge of concurrent edits: `crates/tansu-note-core/src/merge.rs` tests and the Lean proof (`make test-formal`).
 - Search query and indexing: `crates/tansu-search/src/search.rs` tests; index failure isolation: `src/vault.rs` tests.
 - Editor behavior: `web/ts/editor/tests/`; Loupe reader: `extension-loupe/test/` and `make test-loupe-browser`; saving from the browser: `joshuarli/extensions`.

@@ -1,0 +1,480 @@
+import {
+  applyNoteEvent,
+  beginSending,
+  isVisible,
+  newNote,
+  nextStep,
+  type Note,
+  type NoteEvent,
+  referencedTexts,
+  serverNote,
+  visiblePath,
+  visibleText,
+} from "./note.js";
+import { handle, interruptedCreate, type ModelServer, newServer, read, restored, versionOf } from "./model-server.js";
+
+type Client = {
+  name: string;
+  epoch: number;
+  ids: number;
+  cursor: number;
+  notes: Record<string, Note>;
+  response: { noteId: string; event: NoteEvent | "epochChanged" } | null;
+};
+
+type Budget = {
+  edits: number;
+  creates: number;
+  renames: number;
+  deletes: number;
+  losses: number;
+  restores: number;
+  outsideEdits: number;
+};
+
+type World = {
+  server: ModelServer;
+  backup: ModelServer | null;
+  clients: Client[];
+  /** Each edit writes a new token in one region; its parent is the token it replaced. */
+  parents: Record<string, string | null>;
+  /** Tokens that a person deleted, or that no surviving device or server held after a restore. */
+  released: string[];
+  budget: Budget;
+};
+
+type Step = { name: string; world: World };
+
+const FIRST_NOTE = "shared";
+const PATH = "a.md";
+
+function start(budget: Partial<Budget>): World {
+  const server = newServer();
+  handle(server, FIRST_NOTE, { kind: "create", mutationId: "first", path: PATH, sourceHash: "x0|y0" });
+  const version = versionOf(server, FIRST_NOTE);
+  if (version === null) throw new Error("the first note exists");
+  const note = settled(applyNoteEvent(serverNote(FIRST_NOTE, version), { kind: "read", version }, "unused"));
+  const client = (name: string): Client => ({
+    name,
+    epoch: 1,
+    ids: 0,
+    cursor: server.events.length,
+    notes: { [FIRST_NOTE]: note },
+    response: null,
+  });
+  return {
+    server,
+    backup: null,
+    clients: [client("A"), client("B")],
+    parents: { x0: null, y0: null },
+    released: [],
+    budget: { edits: 0, creates: 0, renames: 0, deletes: 0, losses: 0, restores: 0, outsideEdits: 0, ...budget },
+  };
+}
+
+function settled(notes: Note[]): Note {
+  const [note] = notes;
+  if (note === undefined || notes.length !== 1) throw new Error("one note is left");
+  return note;
+}
+
+/** Worlds are plain JSON, and this is several times faster than `structuredClone`. */
+function copy<T>(value: T): T {
+  const json = JSON.stringify(value);
+  return JSON.parse(json) as T;
+}
+
+function selected<T>(record: Record<string, T>, keep: (key: string) => boolean): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).filter(([key]) => keep(key)));
+}
+
+function nextId(client: Client): string {
+  client.ids += 1;
+  return `${client.name}${client.ids}`;
+}
+
+function apply(client: Client, noteId: string, event: NoteEvent) {
+  const note = client.notes[noteId];
+  if (note === undefined) throw new Error(`the client has no note ${noteId}`);
+  const newNoteId = `n${client.name}${client.ids + 1}`;
+  const next = applyNoteEvent(note, event, newNoteId);
+  if (next.some((kept) => kept.noteId === newNoteId)) client.ids += 1;
+  client.notes = selected(client.notes, (key) => key !== noteId);
+  for (const kept of next) client.notes[kept.noteId] = kept;
+}
+
+function enterEpoch(world: World, client: Client) {
+  const from = String(client.epoch);
+  for (const noteId of Object.keys(client.notes)) {
+    apply(client, noteId, { kind: "epochChanged", from, listed: versionOf(world.server, noteId) });
+  }
+  for (const noteId of Object.keys(world.server.notes)) {
+    const version = versionOf(world.server, noteId);
+    if (version !== null && client.notes[noteId] === undefined) {
+      client.notes[noteId] = serverNote(noteId, version);
+    }
+  }
+  client.response = null;
+  client.epoch = world.server.epoch;
+  client.cursor = world.server.events.length;
+}
+
+function receiveEvent(world: World, client: Client) {
+  if (client.epoch !== world.server.epoch) return enterEpoch(world, client);
+  const event = world.server.events[client.cursor];
+  if (event === undefined) throw new Error("an event is waiting");
+  client.cursor += 1;
+  if (client.notes[event.noteId] === undefined) {
+    if (event.kind === "changed") client.notes[event.noteId] = serverNote(event.noteId, event.version);
+    return;
+  }
+  apply(
+    client,
+    event.noteId,
+    event.kind === "changed"
+      ? { kind: "serverChanged", version: event.version }
+      : { kind: "serverDeleted" },
+  );
+}
+
+function hasEvent(world: World, client: Client): boolean {
+  return client.epoch !== world.server.epoch || client.cursor < world.server.events.length;
+}
+
+function receiveResponse(world: World, client: Client) {
+  const { response } = client;
+  if (response === null) throw new Error("a response is waiting");
+  client.response = null;
+  if (response.event === "epochChanged") {
+    if (client.epoch !== world.server.epoch) enterEpoch(world, client);
+  } else if (client.notes[response.noteId] !== undefined) {
+    apply(client, response.noteId, response.event);
+  }
+}
+
+function request(world: World, client: Client, noteId: string, arrives: boolean) {
+  const note = client.notes[noteId];
+  if (note === undefined) throw new Error("the note exists");
+  if (nextStep(note) === "read") {
+    const event = client.epoch === world.server.epoch ? read(world.server, noteId) : "epochChanged";
+    client.response = { noteId, event };
+    return;
+  }
+  if (note.sending === null) client.ids += 1;
+  const begun = beginSending(note, `m${client.name}${client.ids}`);
+  client.notes[noteId] = begun;
+  if (!arrives) return;
+  const event =
+    client.epoch === world.server.epoch || begun.sending.kind === "recover"
+      ? handle(world.server, noteId, begun.sending)
+      : "epochChanged";
+  client.response = { noteId, event };
+}
+
+function requestInterruptedCreate(world: World, client: Client, noteId: string) {
+  const note = client.notes[noteId];
+  if (note === undefined) throw new Error("the note exists");
+  if (note.sending === null) client.ids += 1;
+  const begun = beginSending(note, `m${client.name}${client.ids}`);
+  const { sending } = begun;
+  if (sending.kind !== "create") throw new Error("the request creates a note");
+  client.notes[noteId] = begun;
+  if (client.epoch !== world.server.epoch) {
+    client.response = { noteId, event: "epochChanged" };
+    return;
+  }
+  const event = interruptedCreate(world.server, noteId, sending, "xo|yo");
+  if (versionOf(world.server, noteId)?.sourceHash === "xo|yo") Object.assign(world.parents, { xo: null, yo: null });
+  client.response = { noteId, event };
+}
+
+function steps(world: World): Step[] {
+  const found: Step[] = [];
+  const step = (name: string, change: (next: World) => void) => {
+    const next = copy(world);
+    change(next);
+    found.push({ name, world: next });
+  };
+  const spend = (kind: keyof Budget, name: string, change: (next: World) => void) => {
+    if (world.budget[kind] === 0) return;
+    step(name, (next) => {
+      next.budget[kind] -= 1;
+      change(next);
+    });
+  };
+  const { budget } = world;
+  const unedited = Object.values(world.parents).every((parent) => parent === null);
+  const regions = unedited ? [0] : [0, 1];
+  if (budget.restores > 0 && world.backup === null) {
+    step("back up", (next) => {
+      next.backup = copy(next.server);
+    });
+  }
+  if (world.backup !== null) spend("restores", "restore", restore);
+  for (const [index, client] of world.clients.entries()) {
+    const at = (next: World): Client => next.clients[index] as Client;
+    if (client.response !== null) {
+      step(`${client.name} receives a response`, (next) => receiveResponse(next, at(next)));
+      spend("losses", `${client.name} loses a response`, (next) => {
+        at(next).response = null;
+      });
+    }
+    if (hasEvent(world, client)) step(`${client.name} receives an event`, (next) => receiveEvent(next, at(next)));
+    spend("creates", `${client.name} creates a note`, (next) => {
+      const creator = at(next);
+      const id = nextId(creator);
+      next.parents[`x${id}`] = null;
+      next.parents[`y${id}`] = null;
+      creator.notes[`n${id}`] = newNote(`n${id}`, "b.md", `x${id}|y${id}`);
+    });
+    for (const [noteId, note] of Object.entries(client.notes)) {
+      if (client.response === null && nextStep(note) !== "idle") {
+        step(`${client.name} requests ${noteId}`, (next) => request(next, at(next), noteId, true));
+        if (note.sending?.kind === "create" || (note.sending === null && note.server.state === "absent")) {
+          spend("outsideEdits", `${client.name} requests ${noteId} and another program edits its file`, (next) =>
+            requestInterruptedCreate(next, at(next), noteId),
+          );
+        }
+        if (note.sending === null && nextStep(note) === "send") {
+          spend("losses", `${client.name} loses a request for ${noteId}`, (next) =>
+            request(next, at(next), noteId, false),
+          );
+        }
+      }
+      if (!isVisible(note)) continue;
+      const text = visibleText(note);
+      if (text !== null) {
+        for (const region of regions) {
+          spend("edits", `${client.name} edits region ${region} of ${noteId}`, (next) => edit(next, at(next), noteId, text, region));
+        }
+        spend("deletes", `${client.name} deletes ${noteId}`, (next) => {
+          next.released.push(...text.split("|"));
+          apply(at(next), noteId, { kind: "removed" });
+        });
+      }
+      spend("renames", `${client.name} renames ${noteId}`, (next) =>
+        apply(at(next), noteId, { kind: "renamed", path: `c${client.name}.md` }),
+      );
+    }
+  }
+  return found;
+}
+
+function edit(world: World, client: Client, noteId: string, text: string, region: number) {
+  const regions = text.split("|");
+  const replaced = regions[region];
+  if (replaced === undefined) throw new Error("the region exists");
+  const token = `${replaced.slice(0, 1)}${nextId(client)}`;
+  world.parents[token] = replaced;
+  regions[region] = token;
+  apply(client, noteId, { kind: "edited", sourceHash: regions.join("|") });
+}
+
+function restore(world: World) {
+  if (world.backup === null) throw new Error("a backup exists");
+  world.server = restored(world.backup, world.server.epoch + 1);
+  for (const client of world.clients) client.response = null;
+  const held = heldTokens(world);
+  world.released.push(...Object.keys(world.parents).filter((token) => !held.has(token)));
+}
+
+function heldTokens(world: World): Set<string> {
+  const texts = [
+    ...world.server.snapshots.map((snapshot) => snapshot.slice(snapshot.indexOf(":") + 1)),
+    ...world.server.drafts,
+    ...world.clients.flatMap((client) =>
+      Object.values(client.notes).flatMap((note) => [...referencedTexts(note)]),
+    ),
+  ];
+  return new Set(texts.flatMap((text) => text.split("|")));
+}
+
+function shownTokens(world: World): Set<string> {
+  const live = Object.values(world.server.notes).filter((note) => !note.deleted);
+  return new Set([...live.map((note) => note.text), ...world.server.drafts].flatMap((text) => text.split("|")));
+}
+
+/** A token is safe when it, or an edit made over it, is present or was released. */
+function lostTokens(world: World, present: Set<string>): string[] {
+  const safe = new Set<string>();
+  for (const token of [...present, ...world.released]) {
+    for (let at: string | null = token; at !== null && !safe.has(at); at = world.parents[at] ?? null) {
+      safe.add(at);
+    }
+  }
+  return Object.keys(world.parents).filter((token) => !safe.has(token));
+}
+
+/** Drops what no later step can read, so that equivalent worlds have one key. */
+function keyOf(world: World): string {
+  const { server, clients } = world;
+  const current = clients.filter((client) => client.epoch === server.epoch);
+  const seen = Math.min(server.events.length, ...current.map((client) => client.cursor));
+  server.events.splice(0, seen);
+  for (const client of clients) client.cursor = client.epoch === server.epoch ? client.cursor - seen : 0;
+  const unanswered = new Set(
+    clients.flatMap((client) =>
+      Object.values(client.notes).flatMap(({ sending }) =>
+        sending === null || sending.kind === "recover" ? [] : [sending.mutationId],
+      ),
+    ),
+  );
+  server.outcomes = selected(server.outcomes, (id) => unanswered.has(id));
+  server.epochBases = selected(server.epochBases, (from) =>
+    clients.some((client) => client.epoch <= Number(from) || recoversFrom(client, from)),
+  );
+  if (world.budget.restores === 0) world.backup = null;
+  server.snapshots = server.snapshots.toSorted();
+  for (const client of clients) client.notes = sorted(client.notes);
+  server.notes = sorted(server.notes);
+  world.parents = sorted(world.parents);
+  world.released = [...new Set(world.released)].toSorted();
+  return JSON.stringify(world);
+}
+
+function recoversFrom(client: Client, epoch: string): boolean {
+  return Object.values(client.notes).some(
+    ({ sending }) => sending?.kind === "recover" && sending.epoch === epoch,
+  );
+}
+
+function sorted<T>(record: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).toSorted(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/** Two 32-bit FNV-1a hashes; a collision among a million worlds has a chance of about 1 in 10^7. */
+function digest(key: string): string {
+  let first = 0x811c9dc5;
+  let second = 0x1000193;
+  for (let index = 0; index < key.length; index += 1) {
+    const code = key.charCodeAt(index);
+    first = Math.imul(first ^ code, 0x01000193);
+    second = Math.imul(second ^ (code + index), 0x5bd1e995);
+    second ^= second >>> 15;
+  }
+  return `${(first >>> 0).toString(36)}.${(second >>> 0).toString(36)}`;
+}
+
+function drainStep(world: World): World | null {
+  const next = copy(world);
+  for (const client of next.clients) {
+    if (client.response !== null) {
+      receiveResponse(next, client);
+      return next;
+    }
+    if (hasEvent(next, client)) {
+      receiveEvent(next, client);
+      return next;
+    }
+    const waiting = Object.values(client.notes).find((note) => nextStep(note) !== "idle");
+    if (waiting !== undefined) {
+      request(next, client, waiting.noteId, true);
+      return next;
+    }
+  }
+  return null;
+}
+
+function convergenceProblem(world: World): string | null {
+  const lost = lostTokens(world, shownTokens(world));
+  if (lost.length > 0) return `${lost.join(", ")} is not in a note or a conflict draft`;
+  const onServer = Object.entries(world.server.notes)
+    .filter(([, note]) => !note.deleted)
+    .map(([noteId, note]) => `${noteId} ${note.path} ${note.text}`)
+    .toSorted();
+  for (const client of world.clients) {
+    const shown = Object.values(client.notes)
+      .filter(isVisible)
+      .map((note) => `${note.noteId} ${visiblePath(note)} ${visibleText(note)}`)
+      .toSorted();
+    if (shown.join("\n") !== onServer.join("\n")) {
+      return `${client.name} shows [${shown.join(", ")}] and the server has [${onServer.join(", ")}]`;
+    }
+  }
+  return null;
+}
+
+type Visit = { from: string | null; step: string };
+
+function explore(budget: Partial<Budget>): number {
+  const firstKey = keyOf(start(budget));
+  const visits = new Map<string, Visit>([[digest(firstKey), { from: null, step: "start" }]]);
+  const converging = new Set<string>();
+  let frontier = [firstKey];
+  while (frontier.length > 0) {
+    const found: string[] = [];
+    for (const key of frontier) {
+      const id = digest(key);
+      try {
+        check(key, converging);
+        for (const { name, world } of steps(JSON.parse(key) as World)) {
+          const nextKey = keyOf(world);
+          const nextId = digest(nextKey);
+          if (visits.has(nextId)) continue;
+          visits.set(nextId, { from: id, step: name });
+          found.push(nextKey);
+        }
+      } catch (error) {
+        throw new Error(`after ${traceTo(id, visits).join(", ")}`, { cause: error });
+      }
+    }
+    frontier = found;
+  }
+  return visits.size;
+}
+
+function check(key: string, converging: Set<string>) {
+  const world = JSON.parse(key) as World;
+  const lost = lostTokens(world, heldTokens(world));
+  if (lost.length > 0) throw new Error(`${lost.join(", ")} is lost`);
+  const drained: string[] = [];
+  let at = world;
+  for (let id = digest(key); !converging.has(id); id = digest(keyOf(at))) {
+    drained.push(id);
+    if (drained.length > 200) throw new Error("the clients never settle");
+    const next = drainStep(at);
+    if (next === null) {
+      const problem = convergenceProblem(at);
+      if (problem !== null) throw new Error(problem);
+      break;
+    }
+    at = next;
+  }
+  for (const id of drained) converging.add(id);
+}
+
+function traceTo(id: string, visits: Map<string, Visit>): string[] {
+  const visit = visits.get(id);
+  if (visit === undefined) throw new Error("the world was visited");
+  return visit.from === null ? [visit.step] : [...traceTo(visit.from, visits), visit.step];
+}
+
+describe("two devices and a server", () => {
+  const scenarios: [string, Partial<Budget>][] = [
+    ["edits with lost messages", { edits: 2, losses: 1 }],
+    ["an edit, a delete and a lost message", { edits: 1, deletes: 1, losses: 1 }],
+    ["an edit and a rename", { edits: 1, renames: 1, losses: 1 }],
+    ["two renames", { renames: 2 }],
+    ["new notes at one path", { creates: 2 }],
+    ["a new note with an edit", { creates: 1, edits: 1 }],
+    ["an edit, a lost message and a restore", { edits: 1, losses: 1, restores: 1 }],
+    ["a new note and a restore", { creates: 1, restores: 1 }],
+    ["an interrupted create and a lost message", { creates: 1, losses: 1, outsideEdits: 1 }],
+    ["an interrupted create and an edit", { creates: 1, edits: 1, outsideEdits: 1 }],
+  ];
+  const large: [string, Partial<Budget>][] = [
+    ["a new note with an edit and a lost message", { creates: 1, edits: 1, losses: 1 }],
+    ["edits and a restore", { edits: 2, restores: 1 }],
+    ["a rename, an edit and a restore", { edits: 1, renames: 1, restores: 1 }],
+    ["a delete, an edit and a restore", { edits: 1, deletes: 1, restores: 1 }],
+    ["an interrupted create, an edit and a lost message", { creates: 1, edits: 1, losses: 1, outsideEdits: 1 }],
+    ["an interrupted create and a delete", { creates: 1, deletes: 1, losses: 1, outsideEdits: 1 }],
+  ];
+  it.each(process.env["TANSU_SYNC_MODEL"] === "full" ? [...scenarios, ...large] : scenarios)(
+    "lose nothing and converge after %s",
+    (_name, budget) => {
+      expect(explore(budget)).toBeGreaterThan(20);
+    },
+    900_000,
+  );
+});

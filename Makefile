@@ -79,12 +79,12 @@ test-ci: web-build
 	  -e CARGO_TARGET_DIR=/target -w /work tansu-rust-check \
 	  sh -c 'cargo check --locked --workspace --target x86_64-unknown-linux-musl && cargo test --locked --workspace --target x86_64-unknown-linux-musl'
 
-# CI's Linux job: the debug server binary the end-to-end tests run, built in the
-# tansu-rust-check image.
+# CI's Linux job: the debug server binaries the end-to-end tests and the sync
+# simulation run, built in the tansu-rust-check image.
 build-e2e-server:
 	docker run --rm --platform linux/amd64 $(KACHE_DOCKER_ARGS) -v "$(CURDIR):/work" -v "$(CURDIR)/.work/tmp/cargo-target:/target" \
 	  -e CARGO_TARGET_DIR=/target -w /work tansu-rust-check \
-	  cargo build --locked --bin tansu --target x86_64-unknown-linux-musl
+	  sh -c 'cargo build --locked --bin tansu --target x86_64-unknown-linux-musl && cargo build --locked --bin tansu --features failure-points --target x86_64-unknown-linux-musl --target-dir /target/sync'
 
 test-ts: setup
 	pnpm run test
@@ -128,6 +128,15 @@ test-sqlite-static: web-build
 	mkdir -p "$(CURDIR)/.work/tmp"
 	TMPDIR="$(CURDIR)/.work/tmp" scripts/build-sqlite-static.sh "$(SQLITE_STATIC_DIR)"
 	TMPDIR="$(CURDIR)/.work/tmp" CARGO_TARGET_DIR="$(CURDIR)/.work/target-sqlite-static" SQLITE3_STATIC=1 SQLITE3_LIB_DIR="$(SQLITE_STATIC_DIR)/lib" SQLITE3_INCLUDE_DIR="$(SQLITE_STATIC_DIR)/include" LIBSQLITE3_SYS_USE_PKG_CONFIG=0 cargo test --locked --lib auth::tests
+
+# TANSU_SYNC_SEEDS=FIRST-LAST selects the seeds.
+test-sync: web-build
+	mkdir -p "$(CURDIR)/.work/tmp"
+	cargo build --locked --bin tansu --features failure-points --target-dir "$(CURDIR)/.work/target-sync"
+	TMPDIR="$(CURDIR)/.work/tmp" TANSU_SYNC_SERVER_BINARY="$(CURDIR)/.work/target-sync/debug/tansu" pnpm run test:sync
+
+test-sync-model: setup
+	TANSU_SYNC_MODEL=full pnpm exec vitest run web/ts/sync/model.test.ts
 
 test-formal:
 	cd formal && lake build --wfail
@@ -185,7 +194,7 @@ bench-full: setup
 	TMPDIR="$(CURDIR)/.work/tmp" node bench/integrated-bench.mjs --browser=chromium,webkit --warmups=5 --runs=20
 	$(PERF_GATE_AFTER)
 
-.PHONY: auth-recovery-drill bench bench-full build-e2e-server build-linux-musl-aarch64 build-linux-musl-docker build-linux-musl-x86_64 dev dev-config dev-serve check lint loupe notes setup test-loupe-browser types types-check types-generated ts test test-ci test-e2e-chromium test-e2e-webkit update-e2e-baselines-linux test-formal test-rs test-sqlite-static test-acceptance web-build publish-mynpm
+.PHONY: auth-recovery-drill bench bench-full build-e2e-server build-linux-musl-aarch64 build-linux-musl-docker build-linux-musl-x86_64 dev dev-config dev-serve check lint loupe notes setup test-loupe-browser types types-check types-generated ts test test-ci test-e2e-chromium test-e2e-webkit update-e2e-baselines-linux test-formal test-rs test-sqlite-static test-sync test-sync-model test-acceptance web-build publish-mynpm
 
 # Publish the TS dependency closure to our private npm registry as well.
 STUFF ?= stuff

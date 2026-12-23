@@ -19,6 +19,7 @@
     "types": "cargo run --quiet -p gen-api-types",
     "types:check": "cargo run --quiet -p gen-api-types -- --check",
     "test:rs": "pnpm run build && cargo test -q --workspace",
+    "test:sync": "vitest run --config vitest.sync.config.ts",
     "test:app-interleavings": "vitest run web/ts/app.test.ts -t interleavings",
     "test:acceptance": "pnpm run test:app-interleavings && pnpm run test:browser -t acceptance:",
     "test:e2e:chromium": "TANSU_E2E_BROWSER=chromium pnpm run test:browser",

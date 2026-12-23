@@ -1451,12 +1451,13 @@ fn append_vault_event_tx(
 }
 
 pub fn now_ms() -> i64 {
-    SystemTime::now()
+    let now: i64 = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .try_into()
-        .unwrap_or(i64::MAX)
+        .unwrap_or(i64::MAX);
+    now.saturating_add(crate::failure_point::clock_offset_ms())
 }
 
 pub fn generate_note_id() -> String {

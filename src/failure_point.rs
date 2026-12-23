@@ -43,6 +43,23 @@ pub(crate) fn check(point: FailurePoint) -> Result<()> {
     Ok(())
 }
 
+/// How far `TANSU_CLOCK_OFFSET_MS` moves the clock.
+#[cfg(all(feature = "failure-points", not(test)))]
+pub(crate) fn clock_offset_ms() -> i64 {
+    static OFFSET: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| {
+        std::env::var("TANSU_CLOCK_OFFSET_MS").map_or(0, |value| {
+            value.parse().expect("TANSU_CLOCK_OFFSET_MS is a whole number of milliseconds")
+        })
+    });
+    *OFFSET
+}
+
+#[cfg(not(all(feature = "failure-points", not(test))))]
+#[inline]
+pub(crate) fn clock_offset_ms() -> i64 {
+    0
+}
+
 #[cfg(any(test, feature = "failure-points"))]
 fn error_at(point: FailurePoint) -> Error {
     match point {

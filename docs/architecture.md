@@ -105,6 +105,30 @@ merging it. After each recovery the base moves to the recovered copy, so an olde
 copy from another client is superseded. See
 [Recovery after a restore](api.md#recovery-after-a-restore).
 
+## Sync engine
+
+`web/ts/sync/` keeps a local copy of a vault in the browser. The web app does not use
+it yet. An edit is stored locally first, and the engine sends it when it can reach the
+server.
+
+- `note.ts` holds the rules as a pure function from a note and an event to its next
+  state. It does no I/O, so the model check runs the same code as the browser.
+- `store.ts` names the durable state. Notes and the texts they refer to change in one
+  transaction.
+- `engine.ts` runs a session: it reads the vault's note list, applies events after it,
+  sends waiting changes, and reads missing texts.
+
+A request is stored with its mutation ID before it is sent, and repeated unchanged
+until the server answers it. The server keeps mutation outcomes, so a repeated request
+cannot apply twice. A save asks the server to merge. When the server refuses, the
+engine shows the server's text, and the submitted text stays in a conflict draft on the
+server. An edit of a note that was deleted elsewhere continues as a new note.
+
+Every session starts from a complete note list, because startup reconciliation can
+change notes without a retained event. When the vault's epoch has changed, the engine
+sends the versions it holds to the [recovery route](api.md#recovery-after-a-restore)
+before anything else.
+
 ## Imports from clients
 
 The server fetches no web pages. A saved link waits in the vault catalog until the
