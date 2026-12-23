@@ -894,8 +894,10 @@ async fn handle_client_request(
     let session = blocking::unblock(move || {
         api::client::ClientSession::authenticate(&app, authorization.as_deref())
     }).await;
-    let Some(session) = session else {
-        return refuse(V2ApiErrorKind::AuthRequired);
+    let session = match session {
+        Ok(Some(session)) => session,
+        Ok(None) => return refuse(V2ApiErrorKind::AuthRequired),
+        Err(_) => return refuse(V2ApiErrorKind::Internal { request_id: request_id.clone() }),
     };
     let body = match collect_body(body, &headers, state.limits).await {
         Ok(body) => body,

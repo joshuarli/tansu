@@ -27,7 +27,7 @@ fn built_help_is_offline_complete_and_has_one_footer() {
     assert_eq!(invalid.status.code(), Some(1));
     assert!(invalid.stdout.is_empty());
     assert!(!String::from_utf8(invalid.stderr).unwrap().contains(footer));
-    for path in [&["config"][..], &["config", "init"], &["auth"], &["auth", "enroll"], &["auth", "backup"], &["auth", "restore"], &["transfer"], &["transfer", "canonical-export"], &["transfer", "canonical-import"], &["transfer", "markdown-export"], &["transfer", "markdown-import"]] {
+    for path in [&["config"][..], &["config", "init"], &["auth"], &["auth", "enroll"], &["auth", "backup"], &["auth", "restore"], &["transfer"], &["transfer", "canonical-export"], &["transfer", "canonical-import"], &["transfer", "markdown-export"], &["transfer", "markdown-import"], &["client"], &["client", "add"], &["client", "list"], &["client", "revoke"]] {
         for flag in ["-h", "--help"] {
             let output = Command::new(binary).args(path).arg(flag).env_clear().output().unwrap();
             assert!(output.status.success(), "{path:?} {flag}");

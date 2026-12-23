@@ -302,18 +302,8 @@ fn parse_command(args: impl IntoIterator<Item = OsString>) -> tansu::Result<Comm
             }))
         }
         [client, add, name, rest @ ..] if client == CLIENT_ADD.path[0] && add == CLIENT_ADD.path[1] => {
-            let (scopes, vault) = match rest {
-                [flag, scopes] if flag == CLIENT_SCOPES.name => (scopes, None),
-                [flag, scopes, vault_flag, vault] if flag == CLIENT_SCOPES.name && vault_flag == CLIENT_VAULT.name => {
-                    (scopes, Some(utf8_argument(vault)?))
-                }
-                _ => return Err(usage_error()),
-            };
-            Ok(Command::Client(ClientCommand::Add {
-                name: utf8_argument(name)?,
-                scopes: parse_scopes(&utf8_argument(scopes)?)?,
-                vault,
-            }))
+            let (scopes, vault) = parse_client_options(rest)?;
+            Ok(Command::Client(ClientCommand::Add { name: utf8_argument(name)?, scopes, vault }))
         }
         [client, list] if client == CLIENT_LIST.path[0] && list == CLIENT_LIST.path[1] => {
             Ok(Command::Client(ClientCommand::List))
@@ -327,6 +317,26 @@ fn parse_command(args: impl IntoIterator<Item = OsString>) -> tansu::Result<Comm
 
 fn utf8_argument(value: &OsString) -> tansu::Result<String> {
     value.to_str().map(str::to_string).ok_or_else(usage_error)
+}
+
+fn parse_client_options(args: &[OsString]) -> tansu::Result<(Vec<ClientScope>, Option<String>)> {
+    let (mut scopes, mut vault) = (None, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let arg = utf8_argument(arg)?;
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, value.to_string()),
+            None => (arg.as_str(), utf8_argument(args.next().ok_or_else(usage_error)?)?),
+        };
+        if name == CLIENT_SCOPES.name && scopes.is_none() {
+            scopes = Some(parse_scopes(&value)?);
+        } else if name == CLIENT_VAULT.name && vault.is_none() {
+            vault = Some(value);
+        } else {
+            return Err(usage_error());
+        }
+    }
+    Ok((scopes.ok_or_else(usage_error)?, vault))
 }
 
 fn parse_scopes(list: &str) -> tansu::Result<Vec<ClientScope>> {

@@ -16,25 +16,36 @@ pub struct ImportUrl {
     host: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidLink(pub &'static str);
+
+impl std::fmt::Display for InvalidLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for InvalidLink {}
+
 impl ImportUrl {
-    pub fn parse(input: &str) -> std::result::Result<Self, &'static str> {
+    pub fn parse(input: &str) -> std::result::Result<Self, InvalidLink> {
         let input = input.trim();
         let input = input.split_once('#').map_or(input, |(before, _)| before);
         if input.len() > MAX_URL_BYTES {
-            return Err("link is too long");
+            return Err(InvalidLink("link is too long"));
         }
         if input.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err("link contains whitespace");
+            return Err(InvalidLink("link contains whitespace"));
         }
-        let (scheme, rest) = input.split_once("://").ok_or("link must start with http:// or https://")?;
+        let (scheme, rest) = input.split_once("://").ok_or(InvalidLink("link must start with http:// or https://"))?;
         let scheme = scheme.to_ascii_lowercase();
         if scheme != "http" && scheme != "https" {
-            return Err("link must start with http:// or https://");
+            return Err(InvalidLink("link must start with http:// or https://"));
         }
         let end = rest.find(['/', '?']).unwrap_or(rest.len());
         let (authority, path) = rest.split_at(end);
         if authority.contains(['@', '\\']) {
-            return Err("link must not contain credentials");
+            return Err(InvalidLink("link must not contain credentials"));
         }
         let authority = authority.to_ascii_lowercase();
         let host = match authority.rsplit_once(':') {
@@ -42,7 +53,7 @@ impl ImportUrl {
             _ => authority.as_str(),
         };
         if host.is_empty() {
-            return Err("link has no host");
+            return Err(InvalidLink("link has no host"));
         }
         let path = if path.is_empty() { "/" } else { path };
         Ok(Self { url: format!("{scheme}://{authority}{path}"), host: host.to_string() })
@@ -265,6 +276,18 @@ mod tests {
         );
         assert_eq!(save(&mut catalog, "https://example.com/a").state, ImportState::Done { outcome });
         assert!(catalog.claim_import(&hosts(), i64::MAX / 2).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_slow_runner_can_finish_after_expiry_until_another_runner_claims() {
+        let (_dir, mut catalog) = catalog();
+        save(&mut catalog, "https://example.com/a");
+        let claim = catalog.claim_import(&hosts(), now_ms()).unwrap().unwrap();
+        catalog.conn.execute("UPDATE imports SET lease_expires_at_ms=1", []).unwrap();
+        assert_eq!(catalog.import_lease(&claim.import_id, &claim.lease_id).unwrap(), LeaseStatus::Held);
+        let outcome = IngestOutcome::Unchanged { note_id: "n".into(), path: "n.md".into() };
+        assert!(catalog.finish_import(&claim.import_id, &claim.lease_id, &outcome).unwrap());
+        assert!(catalog.claim_import(&hosts(), now_ms()).unwrap().is_none());
     }
 
     #[test]

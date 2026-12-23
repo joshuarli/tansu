@@ -10,6 +10,7 @@ use crate::api_types::{
 use crate::app::App;
 use crate::catalog::clients::{ApiClient, ClientToken};
 use crate::http::{HttpRequest, HttpResponse};
+use crate::Error;
 use crate::vault::{V2VaultError, VaultRuntime};
 
 pub(crate) const PATH: &str = "/api/v2/client";
@@ -21,11 +22,17 @@ pub(crate) struct ClientSession {
 }
 
 impl ClientSession {
-    pub(crate) fn authenticate(app: &App, authorization: Option<&str>) -> Option<Self> {
-        let token = authorization?.strip_prefix("Bearer ").and_then(ClientToken::parse)?;
-        let vault = app.vault_by_id(token.vault_id).ok()?;
-        let client = vault.authenticate_client(token.client_id, token.secret).ok()??;
-        Some(Self { vault, client })
+    pub(crate) fn authenticate(app: &App, authorization: Option<&str>) -> crate::Result<Option<Self>> {
+        let Some(token) = authorization.and_then(|value| value.strip_prefix("Bearer ")).and_then(ClientToken::parse) else {
+            return Ok(None);
+        };
+        let vault = match app.vault_by_id(token.vault_id) {
+            Ok(vault) => vault,
+            Err(Error::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let client = vault.authenticate_client(token.client_id, token.secret)?;
+        Ok(client.map(|client| Self { vault, client }))
     }
 
     pub(super) fn allows(&self, scope: ClientScope) -> bool {

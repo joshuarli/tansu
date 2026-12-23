@@ -11,7 +11,7 @@ use crate::api_types::{
     V2NotePrecondition,
 };
 use crate::catalog::clients::ApiClient;
-use crate::catalog::imports::{ImportUrl, LeaseStatus};
+use crate::catalog::imports::{ImportUrl, InvalidLink, LeaseStatus};
 use crate::catalog::{ProvenanceRow, generate_note_id, now_ms};
 use crate::paths::normalize_note_path;
 
@@ -131,7 +131,7 @@ impl VaultRuntime {
     }
 
     pub fn save_link(&self, url: &str) -> V2Result<ImportRecord> {
-        let link = ImportUrl::parse(url).map_err(bad_request)?;
+        let link = ImportUrl::parse(url).map_err(|InvalidLink(message)| bad_request(message))?;
         Ok(self.lock_catalog().save_import(&link)?)
     }
 
@@ -161,7 +161,8 @@ impl VaultRuntime {
         let mut catalog = self.lock_catalog();
         let recorded = match &outcome {
             IngestOutcome::Rejected { message } => {
-                catalog.fail_import(import_id, &request.lease_id, message, true)?
+                let retryable = validate_item(&request.item).is_ok();
+                catalog.fail_import(import_id, &request.lease_id, message, retryable)?
             }
             _ => catalog.finish_import(import_id, &request.lease_id, &outcome)?,
         };
@@ -252,7 +253,7 @@ fn validate_item(item: &IngestItem) -> Result<(), &'static str> {
         return Err("title must be 1 to 500 bytes");
     }
     if let Some(url) = &item.url {
-        ImportUrl::parse(url)?;
+        ImportUrl::parse(url).map_err(|InvalidLink(message)| message)?;
     }
     if item.captured_at_ms < 0 {
         return Err("capturedAtMs must not be negative");
@@ -449,6 +450,18 @@ mod tests {
             Err(V2VaultError::Api(V2ApiErrorKind::ImportLeaseLost { .. })),
         ));
         assert_eq!(vault.v2_notes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_invalid_item_fails_its_import_without_retries() {
+        let vault = test_vault_with_notes(&[]);
+        let saved = vault.save_link("https://www.youtube.com/watch?v=abc").unwrap();
+        let claim = vault.claim_import(&["www.youtube.com".to_string()]).unwrap().unwrap();
+        let request = CompleteImportRequest { lease_id: claim.lease_id, item: item("abc", "", "text") };
+        let outcome = vault.complete_import(&saved.import_id, &request).unwrap();
+        assert!(matches!(outcome, IngestOutcome::Rejected { .. }));
+        let record = vault.import_record(&saved.import_id).unwrap().unwrap();
+        assert!(matches!(record.state, crate::api_types::ImportState::Failed { .. }));
     }
 
     #[test]

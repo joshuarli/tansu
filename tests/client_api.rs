@@ -185,6 +185,23 @@ fn a_token_works_only_on_client_routes_within_its_scopes_until_it_is_revoked() {
 }
 
 #[test]
+fn a_server_fault_is_not_reported_as_a_bad_token() {
+    let server = Server::start();
+    let token = stdout(server.cli(&["client", "add", "agent", "--in-vault=Notes", "--scopes=read"])).trim().to_string();
+    let database = walk(server.root.path()).into_iter().find(|path| path.ends_with("vault.db")).unwrap();
+    rusqlite::Connection::open(database).unwrap().execute_batch("ALTER TABLE api_clients RENAME TO broken").unwrap();
+    let (status, body) = server.call(&token, "GET", "/api/v2/client", &value!({}));
+    assert_eq!((status, text(&body["error"]["code"]).as_str()), (500, "internal"));
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).unwrap().flat_map(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() { walk(&path) } else { vec![path] }
+    }).collect()
+}
+
+#[test]
 fn mcp_answers_the_handshake_and_reports_protocol_errors() {
     let server = Server::start();
     let agent = server.add_client("agent", "read");

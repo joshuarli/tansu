@@ -260,7 +260,9 @@ Every item becomes its own note at `imports/<title>.md`, with a number added whe
 that path is taken. `source` and `externalId` together identify the item, so the same
 video reached through two links is one item. `markdown` is at most 8 MiB and is
 stored as sent. Each item gets its own result, and one rejected item does not stop
-the others:
+the others. A request that does not decode is refused as a whole. After an
+`internal` error, earlier items may already be saved. Send the same request again;
+saved items come back `unchanged`.
 
 | Result | Meaning |
 | --- | --- |
@@ -278,13 +280,16 @@ imports treat every restored note as edited.
 
 Saving a link records a pending import and returns it. Saving the same link again
 returns the existing record, and retries it when it had failed. The fragment is
-dropped before links are compared. The web app uses `GET` and
-`POST /api/v2/vaults/:vaultId/imports` for the 100 most recent imports and for
-saving a link.
+dropped before links are compared. `GET` and
+`POST /api/v2/vaults/:vaultId/imports` list the 100 most recent imports and save a
+link from a browser session. The web app does not call them yet.
 
 A claim holds a link for five minutes under a `leaseId`. When the client dies, the
-lease expires and another client can claim the link. Completing or failing an
-import with a lease that is no longer held returns `409 import_lease_lost`.
+lease expires and another client can claim the link. A slow client can still finish
+after expiry until another client claims the link. After that, completing or failing
+with the old lease returns `409 import_lease_lost`. Two clients that finish the same
+link still produce one note, because the item is identified by `source` and
+`externalId`.
 Completing the same lease twice returns the first result. A retryable failure waits
 1, 4, 16, then 64 minutes. After five attempts, or a failure that is not retryable,
 the import is `failed` and keeps its error.
