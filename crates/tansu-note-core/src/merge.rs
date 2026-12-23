@@ -10,7 +10,8 @@ struct Change<'a> {
 }
 
 /// Merges two edits of the same base. Returns `None` when both sides changed the same or adjoining
-/// text in different ways, so a caller never has to guess which side to keep.
+/// text in different ways, so a caller never has to guess which side to keep. A side that rewrote
+/// most of a long note counts as one change to all of it.
 ///
 /// `formal/TansuFormal/Merge.lean` proves the properties of `merge_changes`.
 pub fn merge_sources(base: &str, ours: &str, theirs: &str) -> Option<String> {
@@ -134,13 +135,11 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
             loop {
                 let mut following = rest[end..].chars();
                 let Some(next) = following.next() else { break };
-                if is_word_char(next) {
-                    end += next.len_utf8();
-                } else if is_joiner(next) && following.next().is_some_and(is_word_char) {
-                    end += next.len_utf8();
-                } else {
+                let joins = is_joiner(next) && following.next().is_some_and(is_word_char);
+                if !joins && !is_word_char(next) {
                     break;
                 }
+                end += next.len_utf8();
             }
         }
         let (word, remaining) = rest.split_at(end);

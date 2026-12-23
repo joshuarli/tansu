@@ -1780,11 +1780,16 @@ impl VaultRuntime {
         submitted: &SubmittedSource,
         plan: &SavePlan,
     ) -> V2Result<Option<SubmittedSource>> {
-        let base = match history::read_snapshot(&self.state_root, note_id, &precondition.base_source_hash) {
-            Ok(base) => base,
-            Err(_) => return Ok(None),
+        let base = match history::read_snapshot_bytes_for_reconciliation(
+            &self.state_root,
+            note_id,
+            &precondition.base_source_hash,
+        ) {
+            Ok(bytes) => SourceDocument::from_disk(&bytes).map_err(crate::Error::from)?,
+            Err(history::SnapshotReadError::Missing(_) | history::SnapshotReadError::Corrupt(_)) => return Ok(None),
+            Err(history::SnapshotReadError::Other(error)) => return Err(error.into()),
         };
-        let Some(merged) = tansu_note_core::merge_sources(&base, submitted.content(), &on_disk.source) else {
+        let Some(merged) = tansu_note_core::merge_sources(&base.source, submitted.content(), &on_disk.source) else {
             return Ok(None);
         };
         history::write_snapshot_bytes(
@@ -5091,6 +5096,24 @@ pub(crate) mod tests {
             fs::read_to_string(vault.root.join("M.md")).unwrap(),
             MERGE_BOTH.replace('\n', "\r\n")
         );
+    }
+
+    #[test]
+    fn a_stale_delta_save_merges_when_its_json_asks() {
+        let vault = test_vault();
+        let base = v2_create(&vault, "M.md", MERGE_BASE);
+        v2_save(&vault, &base, "theirs", MERGE_THEIRS).unwrap();
+        let mut request = v2_delta(&base, "ours", "two there", MERGE_OURS);
+        request.edits[0].start.line = 4;
+        request.edits[0].end = TextPosition { line: 4, character: 3 };
+        request.merge = true;
+        let json = deser_json::to_string(&request).unwrap();
+        assert!(json.contains(r#""merge":true"#), "{json}");
+
+        let request = deser_json::from_str(&json).unwrap();
+        let response = vault.v2_save_note_delta(&base.note_id, request).unwrap();
+        assert!(matches!(response.outcome, V2MutationOutcome::Accepted { .. }), "{response:?}");
+        assert_eq!(vault.v2_open_note(&base.note_id).unwrap().content, MERGE_BOTH);
     }
 
     #[test]

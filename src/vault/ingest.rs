@@ -8,7 +8,6 @@ use super::{
 use crate::api_types::{
     CompleteImportRequest, FailImportRequest, ImportClaim, ImportRecord, IngestItem, IngestOutcome,
     KnownItemsRequest, NoteEventSource, TagSuggestions, V2ApiErrorKind, V2MutationOutcome, V2MutationResponse,
-    V2NotePrecondition,
 };
 use crate::catalog::clients::ApiClient;
 use crate::catalog::imports::{ImportUrl, InvalidLink, LeaseStatus};
@@ -310,7 +309,7 @@ fn lease_lost(import_id: &str) -> V2VaultError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api_types::{V2DeleteNoteRequest, V2SaveNoteRequest};
+    use crate::api_types::{V2DeleteNoteRequest, V2NotePrecondition, V2SaveNoteRequest};
     use crate::vault::tests::test_vault_with_notes;
 
     fn item(external_id: &str, title: &str, markdown: &str) -> IngestItem {
