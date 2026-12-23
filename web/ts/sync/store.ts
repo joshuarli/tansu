@@ -26,7 +26,7 @@ export interface SyncStore {
   text(noteId: string, sourceHash: string): Promise<string | null>;
   /**
    * Calls `decide` with the epoch and the named notes, and writes its commit in the same
-   * transaction. `decide` returns null to write nothing.
+   * transaction. `decide` returns null to write nothing. A commit that fails writes nothing.
    */
   transact(noteIds: readonly string[] | "all", decide: (state: SyncState) => Commit | null): Promise<void>;
 }
@@ -110,13 +110,15 @@ export class MemorySyncStore implements SyncStore {
     }
     const commit = decide({ epoch: this.epoch, notes });
     if (commit === null) return;
-    this.epoch = commit.epoch;
-    for (const { noteId, sourceHash, text } of commit.texts) this.keep(noteId, sourceHash, text);
+    const texts = [...commit.texts];
     for (const { from, to, sourceHash } of commit.copies) {
-      const text = this.texts.get(from)?.get(sourceHash);
+      const written = texts.find((text) => text.noteId === from && text.sourceHash === sourceHash);
+      const text = written?.text ?? this.texts.get(from)?.get(sourceHash);
       if (text === undefined) throw new Error(`the text of ${from} is missing`);
-      this.keep(to, sourceHash, text);
+      texts.push({ noteId: to, sourceHash, text });
     }
+    this.epoch = commit.epoch;
+    for (const { noteId, sourceHash, text } of texts) this.keep(noteId, sourceHash, text);
     for (const noteId of commit.removed) {
       this.notes.delete(noteId);
       this.texts.delete(noteId);

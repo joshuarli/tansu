@@ -82,13 +82,19 @@ async function meta(noteId: string, revision: number, text: string): Promise<V2N
   };
 }
 
-async function running(server: FakeServer, use: (engine: SyncEngine, end: Promise<SyncEnd>) => Promise<void>) {
+const soon = () => new Promise<void>((resolve) => { setTimeout(resolve, 1); });
+
+async function running(
+  server: FakeServer,
+  use: (engine: SyncEngine, end: Promise<SyncEnd>) => Promise<void>,
+  wait: () => Promise<void> = soon,
+) {
   let ids = 0;
   const engine = await SyncEngine.open({
     store: new MemorySyncStore(),
     api: createV2ApiClient({ fetch: server.fetch }),
     vault: { serverInstanceId: serverInstanceId("server-1"), vaultId: vaultId("vault-1") },
-    wait: () => new Promise((resolve) => { setTimeout(resolve, 1); }),
+    wait,
     newId: () => {
       ids += 1;
       return `id-${ids}`;
@@ -165,6 +171,15 @@ describe("the sync engine", () => {
       await until(() => server.requests.some((request) => request.includes("/events")));
       expect(failures).toBeLessThan(0);
     });
+  });
+
+  it("reports a retry timer that fails", async () => {
+    const server = new FakeServer((path) =>
+      path === "/notes" ? json({ error: { code: "internal", requestId: "r1" } }, 500) : undefined);
+    await running(server, async (engine, end) => {
+      await engine.create("a.md", "mine");
+      await expect(end).resolves.toMatchObject({ reason: "incompatible", error: new Error("no timer") });
+    }, () => Promise.reject(new Error("no timer")));
   });
 
   it("stops when the session has ended", async () => {

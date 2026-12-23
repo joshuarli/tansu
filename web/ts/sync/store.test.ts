@@ -61,6 +61,22 @@ describe("the sync store", () => {
     await expect(store.text("n1", "h2")).resolves.toBeNull();
   });
 
+  it("writes nothing when a commit copies a missing text", async () => {
+    const store = new MemorySyncStore();
+    await change(store, ["n1"], (draft) => {
+      draft.epoch = "e1";
+      draft.put(readNote("n1", version(1, "h1")));
+    });
+    await expect(change(store, ["n1"], (draft) => {
+      draft.epoch = "e2";
+      draft.apply(draft.get("n1")!, { kind: "edited", sourceHash: "h2" });
+      draft.apply(draft.get("n1")!, { kind: "serverDeleted" });
+    })).rejects.toThrow("the text of n1 is missing");
+    const { epoch, notes } = await store.load();
+    expect(epoch).toBe("e1");
+    expect([...notes.values()]).toStrictEqual([readNote("n1", version(1, "h1"))]);
+  });
+
   it("shows a transaction only the notes it names, and writes nothing without a commit", async () => {
     const store = new MemorySyncStore();
     await change(store, "all", (draft) => {

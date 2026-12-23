@@ -258,10 +258,15 @@ export class SyncEngine {
     const attempt = (this.attempts.get(noteId) ?? 0) + 1;
     this.attempts.set(noteId, attempt);
     this.resting.add(noteId);
-    void this.options.wait(retryDelay(attempt), session.signal).then(() => {
-      this.resting.delete(noteId);
-      this.pump();
-    });
+    const task = this.options
+      .wait(retryDelay(attempt), session.signal)
+      .catch(session.fail)
+      .finally(() => {
+        this.resting.delete(noteId);
+        session.tasks.delete(task);
+        this.pump();
+      });
+    session.tasks.add(task);
   }
 
   private async send(session: Session, noteId: string): Promise<void> {

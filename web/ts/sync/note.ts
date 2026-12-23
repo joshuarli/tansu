@@ -35,6 +35,17 @@ export type ServerState =
   | { state: "live"; version: ServerVersion }
   | { state: "deleted"; revision: number; path: string };
 
+/** The server's reason for refusing a request that only a new local change can replace. */
+export type Problem =
+  | "bad_request"
+  | "disk_hash_mismatch"
+  | "mutation_id_reuse"
+  | "path_invalid"
+  | "request_too_large"
+  | "revision_mismatch"
+  | "source_hash_mismatch"
+  | "unresolved_note";
+
 export type Note = {
   noteId: string;
   server: ServerState;
@@ -42,7 +53,7 @@ export type Note = {
   base: Base | null;
   local: LocalChange | null;
   sending: Sending | null;
-  problem: string | null;
+  problem: Problem | null;
   conflictDrafts: number[];
 };
 
@@ -57,7 +68,7 @@ export type NoteEvent =
   | { kind: "conflicted"; current: ServerVersion; draftId: number }
   | { kind: "recovered" }
   | { kind: "rejected"; reason: "pathTaken" | "noteIdTaken" | "stale" | "notFound" }
-  | { kind: "blocked"; problem: string }
+  | { kind: "blocked"; problem: Problem }
   | { kind: "epochChanged"; from: string; listed: ServerVersion | null };
 
 export function newNote(noteId: string, path: string, sourceHash: string): Note {

@@ -126,10 +126,11 @@ jobs:
         env:
           TMPDIR: ${{ github.workspace }}/.work/tmp
 
+      - name: Build the development frontend
+        run: pnpm run build:dev
+
       - name: Build e2e and sync server binaries
-        run: |
-          pnpm run build:dev
-          make build-e2e-server
+        run: make build-e2e-server
 
       - uses: laputa-systems/buildlib/kache-save@v0.16.1
         with:
