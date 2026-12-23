@@ -23,8 +23,8 @@ describe("search metrics", () => {
 
   it("ranks start at one and a missing note scores nothing", () => {
     const hits = [
-      { noteId: "a", path: "a.md" },
-      { noteId: "b", path: "b.md" },
+      { identity: { kind: "canonical", noteId: "a" }, path: "a.md" },
+      { identity: { kind: "canonical", noteId: "b" }, path: "b.md" },
     ];
     expect(rankOf(hits, { path: "b.md" })).toBe(2);
     expect(rankOf(hits, { noteId: "a" })).toBe(1);

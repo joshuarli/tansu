@@ -23,7 +23,7 @@ export function firstAttempt(queries) {
 
 export function rankOf(hits, target) {
   const index = hits.findIndex((hit) =>
-    target.noteId === undefined ? hit.path === target.path : hit.noteId === target.noteId,
+    target.noteId === undefined ? hit.path === target.path : hit.identity.noteId === target.noteId,
   );
   return index === -1 ? null : index + 1;
 }
