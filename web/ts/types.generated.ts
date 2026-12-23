@@ -127,6 +127,14 @@ export type FailImportRequest = { leaseId: string, error: string, retryable: boo
 
 export type TagSuggestions = { tags: Array<string>, };
 
+export type ClueRequest = { fragments: Array<string>, close: Array<string>, dropped: Array<string>, limit: number, };
+
+export type ClueSource = { name: string, url: string | null, capturedAtMs: number | null, };
+
+export type ClueCandidate = { noteId: string, title: string, path: string, updatedAtMs: number, image: string | null, phrase: string | null, source: ClueSource | null, missing: Array<string>, };
+
+export type ClueResponse = { candidates: Array<ClueCandidate>, probablyAbsent: boolean, };
+
 export type HuntQuery = { query: string, atMs: number, shown: Array<string>, };
 
 export type HuntOpened = { noteId: string, atMs: number, };

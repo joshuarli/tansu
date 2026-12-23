@@ -792,6 +792,21 @@ impl Catalog {
         }))
     }
 
+    pub fn provenance(&self, note_id: &str) -> Result<ProvenanceRow> {
+        Ok(self.conn.query_row(
+            "SELECT provenance_source, provenance_external_id, provenance_captured_at_ms, provenance_original_url FROM notes WHERE note_id=?1",
+            params![note_id],
+            |row| {
+                Ok(ProvenanceRow {
+                    source: row.get(0)?,
+                    external_id: row.get(1)?,
+                    captured_at_ms: row.get(2)?,
+                    original_url: row.get(3)?,
+                })
+            },
+        )?)
+    }
+
     pub fn note_row_by_id(&self, note_id: &str) -> Result<Option<NoteRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT note_id, path, title, tags_json, seq, content_hash, visible_hash, updated_at_ms, tombstoned, unresolved_reason FROM notes WHERE note_id=?1",

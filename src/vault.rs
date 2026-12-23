@@ -1,3 +1,4 @@
+mod clues;
 mod hunts;
 mod ingest;
 

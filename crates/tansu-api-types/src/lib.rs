@@ -1,3 +1,4 @@
+mod clue;
 mod hunt;
 mod ingest;
 
@@ -5,6 +6,7 @@ use deser::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 use ts_rs::TS;
 
+pub use clue::{ClueCandidate, ClueRequest, ClueResponse, ClueSource};
 pub use hunt::{HuntOpened, HuntQuery, SearchHunt, SearchHuntResponse};
 pub use ingest::{
     ClaimImportRequest, ClaimImportResponse, ClientInfo, ClientScope, CompleteImportRequest,

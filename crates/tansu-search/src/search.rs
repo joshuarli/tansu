@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use regex::Regex;
 use tantivy::collector::TopDocs;
@@ -25,7 +26,11 @@ const MAX_QUERY_BYTES: usize = 1024;
 const MAX_EXCERPT_BYTES: usize = 512;
 const MAX_MATCHES: usize = 100;
 const FUZZY_THRESHOLD: usize = 5;
-const MIN_STEM_BYTES: usize = 4;
+pub(crate) const MIN_STEM_BYTES: usize = 4;
+static WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[^\p{P}\p{Z}\p{Cc}\p{S}]+").expect("the word pattern is valid")
+});
+
 const INEXACT_WEIGHT: f32 = 0.25;
 const OTHER_FIELDS_WEIGHT: f32 = 0.2;
 
@@ -235,11 +240,11 @@ fn build_vague_query(
     })
 }
 
-fn rarity(documents: u64, frequency: u64) -> f32 {
+pub(crate) fn rarity(documents: u64, frequency: u64) -> f32 {
     (1.0 + (documents.saturating_sub(frequency) as f32 + 0.5) / (frequency as f32 + 0.5)).ln()
 }
 
-fn stem(term: &str) -> &str {
+pub(crate) fn stem(term: &str) -> &str {
     ["ing", "es", "ed", "s", "e"]
         .iter()
         .find_map(|suffix| {
@@ -537,8 +542,8 @@ fn parse_query(input: &str) -> ParsedQuery {
     ParsedQuery { terms, phrases }
 }
 
-fn tokenize_query_text(input: &str) -> Vec<(usize, String)> {
-    let mut tokenizer = DiacriticFilter.transform(FerrisearchTokenizer::new());
+pub(crate) fn tokenize_query_text(input: &str) -> Vec<(usize, String)> {
+    let mut tokenizer = DiacriticFilter.transform(FerrisearchTokenizer);
     let mut stream = tokenizer.token_stream(input);
     let mut tokens = Vec::new();
     while stream.advance() {
@@ -583,7 +588,6 @@ fn find_fuzzy_matches(content: &str, terms: &[String], fuzziness: Fuzziness) -> 
     if terms.is_empty() || content.is_empty() || fuzziness == Fuzziness::Disabled {
         return Vec::new();
     }
-    let word_regex = regex::Regex::new(r"[^\p{P}\p{Z}\p{Cc}\p{S}]+").unwrap();
     let (normalized, mapping) = strip_diacritics_with_mapping(content);
     let term_distances = terms
         .iter()
@@ -591,7 +595,7 @@ fn find_fuzzy_matches(content: &str, terms: &[String], fuzziness: Fuzziness) -> 
         .filter(|(_, distance)| *distance > 0)
         .collect::<Vec<_>>();
     let mut matches = Vec::new();
-    for word in word_regex.find_iter(&normalized) {
+    for word in WORDS.find_iter(&normalized) {
         if matches.len() >= MAX_MATCHES {
             break;
         }
