@@ -1207,7 +1207,7 @@ export class TansuApp {
     tab.conflict = snapshot.conflict;
     if (this.state.conflictDraft?.draft.noteId === tab.noteId &&
       (value.status === "clean" || value.status === "conflict" &&
-        value.conflictDraft?.draftId !== this.state.conflictDraft.draft.draftId)) {
+        value.conflictDraft.draftId !== this.state.conflictDraft.draft.draftId)) {
       this.state.conflictDraft = null;
     }
     if (snapshot.title !== undefined && !this.pendingRenames.has(tab.noteId)) tab.title = snapshot.title;
@@ -2162,7 +2162,7 @@ export class TansuApp {
     const status = tab?.kind === "saved" ? tab.session?.state : undefined;
     const identity = this.identity;
     const client = this.vaultClient;
-    if (tab?.kind !== "saved" || status?.status !== "conflict" || status.conflictDraft === null ||
+    if (tab?.kind !== "saved" || status?.status !== "conflict" ||
       identity === null || client === null) return;
     this.revisionRequestToken += 1;
     if (this.state.activeOverlay === "revisions") this.state.activeOverlay = null;
@@ -2174,7 +2174,7 @@ export class TansuApp {
     const draft = await client.openConflictDraft(tab.noteId, status.conflictDraft.draftId);
     if (!this.isCurrentTab(tab, identity, client) || activeTab(this.state) !== tab ||
       tab.session?.state.status !== "conflict" ||
-      tab.session.state.conflictDraft?.draftId !== draft.draft.draftId) return;
+      tab.session.state.conflictDraft.draftId !== draft.draft.draftId) return;
     this.state.conflictDraft = draft;
     this.render();
   }
@@ -2203,25 +2203,11 @@ export class TansuApp {
     const { meta } = status.canonical;
     const precondition = { baseRevision: meta.revision, baseSourceHash: meta.sourceHash, baseDiskHash: meta.diskHash };
     const conflictDraft = this.state.conflictDraft;
-    let content = status.draft.source;
-    if (status.conflictDraft !== null) {
-      if (conflictDraft === null || conflictDraft.draft.draftId !== status.conflictDraft.draftId ||
-        conflictDraft.draft.noteId !== tab.noteId) return;
-      content = conflictDraft.content;
-    }
+    if (conflictDraft === null || conflictDraft.draft.draftId !== status.conflictDraft.draftId ||
+      conflictDraft.draft.noteId !== tab.noteId) return;
     await this.documents.for(tab.noteId).track((async () => {
-      let response: V2MutationResponse;
-      if (status.conflictDraft === null) {
-        response = await client.saveNote(tab.noteId, {
-          mutationId: mutationId(),
-          precondition,
-          content,
-          sourceHash: await canonicalSourceHash(content),
-        });
-      } else {
-        response = await client.restoreConflictDraft(tab.noteId, status.conflictDraft.draftId, { mutationId: mutationId(), precondition });
-      }
-      await this.handleMutation(response, { identity, client, tab, session }, status.draft.localRevision, content);
+      const response = await client.restoreConflictDraft(tab.noteId, status.conflictDraft.draftId, { mutationId: mutationId(), precondition });
+      await this.handleMutation(response, { identity, client, tab, session }, status.draft.localRevision, conflictDraft.content);
     })());
     if (this.isCurrentTab(tab, identity, client)) this.state.conflictDraft = null;
   }

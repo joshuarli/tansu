@@ -503,19 +503,26 @@ describe("document sessions", () => {
     expect(session.exportSource()).toBe("# Unsaved\n");
   });
 
-  it("opens a recovery conflict when the canonical base has advanced", () => {
+  it("saves a recovered draft over its own base when the canonical text has advanced", async () => {
     const services = sessionServices();
     const session = new DocumentSession(identity, 4, workspace, services);
     const canonical = document(2, "# Canonical\n", 2);
-    session.recover(canonical, draftRecord(1, "# Recovered\n"));
+    const checkpoint = draftRecord(1, "# Recovered\n");
+    session.recover(canonical, checkpoint);
 
-    expect(session.state.status).toBe("conflict");
-    if (session.state.status === "conflict") {
-      expect(session.state.canonical).toStrictEqual(canonical);
-      expect(session.state.draft.source).toBe("# Recovered\n");
-    }
+    expect(session.state.status).toBe("dirty");
     expect(session.exportSource()).toBe("# Recovered\n");
     expect(services.save).not.toHaveBeenCalled();
+
+    await session.save();
+    expect(services.save).toHaveBeenCalledWith(identity, expect.objectContaining({
+      content: "# Recovered\n",
+      precondition: {
+        baseRevision: 1,
+        baseSourceHash: checkpoint.baseSourceHash,
+        baseDiskHash: checkpoint.baseDiskHash,
+      },
+    }));
   });
 
   it("cleans a recovered draft when the canonical content already includes it", () => {
@@ -560,18 +567,18 @@ describe("document sessions", () => {
     expect(services.clearCheckpoint).toHaveBeenCalledWith(identity, 2, "mutation-recovered");
   });
 
-  it("preserves a conflict draft when an accepted restore is stale", () => {
+  it("preserves a recovered draft when an accepted restore is stale", () => {
     const services = sessionServices();
     const session = new DocumentSession(identity, 4, workspace, services);
     session.recover(document(2, "# Canonical\n", 2), draftRecord(1, "# Recovered\n"));
 
     expect(session.applyAcceptedMutation(document(3, "# Recovered\n", 3), 1)).toBeFalsy();
-    expect(session.state.status).toBe("conflict");
+    expect(session.state.status).toBe("dirty");
     expect(session.exportSource()).toBe("# Recovered\n");
     expect(services.clearCheckpoint).not.toHaveBeenCalled();
   });
 
-  it("reconciles server revisions while preserving edits and opening newer conflicts", () => {
+  it("keeps an edit over the text it was typed on when newer server text arrives", () => {
     const session = new DocumentSession(identity, 1, workspace, sessionServices());
     session.loaded(document(1, "# One\n", 1), { anchor: 6, head: 6 });
     expect(session.reconcile(document(2, "# One\n", 2))).toBe("unchanged");
@@ -582,16 +589,13 @@ describe("document sessions", () => {
     expect(session.state.status).toBe("dirty");
     expect(session.exportSource()).toBe("# Local draft\n");
 
-    const firstConflict = document(4, "# External change\n", 4);
-    expect(session.reconcile(firstConflict)).toBe("conflict");
-    expect(session.reconcile(document(3, "# Older external\n", 5))).toBe("unchanged");
-    const newerConflict = document(5, "# Newer external change\n", 6);
-    expect(session.reconcile(newerConflict)).toBe("conflict");
-    expect(session.state.status).toBe("conflict");
-    if (session.state.status === "conflict") {
-      expect(session.state.canonical).toBe(newerConflict);
-      expect(session.state.draft.source).toBe("# Local draft\n");
-    }
+    expect(session.reconcile(document(4, "# External change\n", 4))).toBe("unchanged");
+    expect(session.state).toMatchObject({
+      status: "dirty",
+      acceptedRevision: 3,
+      base: { revision: 3 },
+      draft: { source: "# Local draft\n" },
+    });
   });
 
   it("reloads clean content and clamps its saved selection to the new source", () => {

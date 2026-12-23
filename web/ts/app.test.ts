@@ -739,7 +739,7 @@ describe("v2 desktop shell", () => {
     load.resolve(documentFor(newer, "# Canonical\n"));
     await boot;
     expect(editor.getSnapshot()?.source).toBe("# Local edit\n");
-    expect(root.textContent).toContain("Save conflict");
+    expect(root.textContent).not.toContain("Save conflict");
   });
 
   it("clamps an imported cursor after its note is shortened", async () => {
@@ -1530,7 +1530,7 @@ describe("v2 desktop shell", () => {
 
   it("renames and pins locally, then deletes with a V2 precondition", async () => {
     const note = noteMeta("note-1", "one.md", "One");
-    const renamed = noteMeta(note.noteId, "renamed.md", "Renamed", [], 2, HASH_B);
+    const renamed = noteMeta(note.noteId, "renamed.md", "Renamed", [], 2, HASH_A);
     const client = configureVault([note]);
     client.openNote.mockResolvedValue(documentFor(note, "# One\n"));
     client.renameNote.mockResolvedValue(accepted("rename", renamed));
@@ -1550,7 +1550,7 @@ describe("v2 desktop shell", () => {
     root.querySelector<HTMLButtonElement>('[title="Delete note"]')?.click();
     root.querySelector<HTMLButtonElement>(".note-dialog-panel .danger-button")?.click();
     await flushAsync();
-    expect(client.deleteNote).toHaveBeenCalledWith(note.noteId, expect.objectContaining({ precondition: { baseRevision: 2, baseSourceHash: HASH_B, baseDiskHash: DISK_HASH } }));
+    expect(client.deleteNote).toHaveBeenCalledWith(note.noteId, expect.objectContaining({ precondition: { baseRevision: 2, baseSourceHash: HASH_A, baseDiskHash: DISK_HASH } }));
     expect(root.querySelector(".note-dialog-panel")).toBeNull();
     await until(() => root.querySelector(".tab.active") === null);
   });
@@ -2054,37 +2054,6 @@ describe("v2 desktop shell", () => {
 
     expect(root.querySelector(".tab")).toBeNull();
     expect(client.saveNote).toHaveBeenCalledWith(note.noteId, expect.objectContaining({ content: "# Closed early\n" }));
-  });
-
-  it("restores a locally detected conflict against the canonical revision", async () => {
-    const note = noteMeta("note-1", "one.md", "One");
-    const restored = noteMeta(note.noteId, note.path, note.title, [], 3, HASH_B);
-    const client = configureVault([note], workspaceSeed([
-      { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: 1, sourceMode: false },
-    ], note.noteId));
-    await storeCachedBody(note, "# Cached\n");
-    const load = deferred<V2NoteDocument>();
-    client.openNote.mockReturnValueOnce(load.promise).mockResolvedValue(documentFor(restored, "# Local edit\n"));
-    client.saveNote.mockImplementation(async (_id, request) => accepted(request.mutationId, restored));
-    const { app, root } = mountApp();
-    const boot = app.boot();
-    await until(() => editorMock.instances[0]?.getSnapshot()?.source === "# Cached\n");
-    editorMock.instances[0]!.simulateEdit("# Local edit\n");
-    await flushEditorCapture();
-    const newer = noteMeta(note.noteId, note.path, note.title, [], 2, HASH_B);
-    load.resolve(documentFor(newer, "# Canonical\n"));
-    await boot;
-    expect(root.textContent).toContain("Save conflict");
-
-    root.querySelector<HTMLButtonElement>('[title="Restore conflict draft"]')?.click();
-    await flushAsync();
-
-    expect(client.restoreConflictDraft).not.toHaveBeenCalled();
-    expect(client.saveNote).toHaveBeenCalledWith(note.noteId, expect.objectContaining({
-      content: "# Local edit\n",
-      precondition: { baseRevision: 2, baseSourceHash: HASH_B, baseDiskHash: DISK_HASH },
-    }));
-    expect(root.textContent).not.toContain("Save conflict");
   });
 
   it("saves a conflict merge against the latest canonical while retaining newer in-flight edits", async () => {

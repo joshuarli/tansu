@@ -78,7 +78,7 @@ export type DocumentSessionState =
     draft: DirtyDraft;
     inFlight: InFlightSave & { operationId: string };
   })
-  | (LoadedFields & { status: "conflict"; draft: DirtyDraft; canonical: V2NoteDocument; conflictDraft: V2ConflictDraftMeta | null })
+  | (LoadedFields & { status: "conflict"; draft: DirtyDraft; canonical: V2NoteDocument; conflictDraft: V2ConflictDraftMeta })
   | (LoadedFields & { status: "unavailable"; draft: DirtyDraft; reason: UnavailableReason })
   | (LoadedFields & { status: "auth-locked"; draft: CleanDraft | DirtyDraft });
 
@@ -217,8 +217,7 @@ export class DocumentSession {
     const titleDraft = checkpoint.titleDraft;
     const titleRevision = checkpoint.titleRevision ?? 0;
     const titleMutationId = checkpoint.titleMutationId ?? null;
-    const baseMatches = savedBase.revision === canonicalBase.revision &&
-      savedBase.sourceHash === canonicalBase.sourceHash && savedBase.diskHash === canonicalBase.diskHash;
+    const base = savedBase.sourceHash === canonicalBase.sourceHash ? canonicalBase : savedBase;
     if (checkpoint.source === document.content) {
       this.set({
         status: "clean",
@@ -239,31 +238,12 @@ export class DocumentSession {
       }
       return;
     }
-    if (!baseMatches) {
-      this.set({
-        status: "conflict",
-        identity: this.identity,
-        generation: this.generation,
-        acceptedRevision: canonicalBase.revision,
-        base: savedBase,
-        title: document.meta.title,
-        titleDraft,
-        titleRevision,
-        titleMutationId,
-        path: document.meta.path,
-        draft,
-        canonical: document,
-        conflictDraft: null,
-        storage: { kind: "available" },
-      });
-      return;
-    }
     this.set({
       status: "dirty",
       identity: this.identity,
       generation: this.generation,
-      acceptedRevision: canonicalBase.revision,
-      base: canonicalBase,
+      acceptedRevision: base.revision,
+      base,
       title: document.meta.title,
       titleDraft,
       titleRevision,
@@ -375,7 +355,7 @@ export class DocumentSession {
     }
     const titleAccepted = state.titleRevision === acceptedTitleRevision &&
       state.titleMutationId === acceptedTitleMutationId;
-    const base = baseFromMeta(meta);
+    const base = meta.sourceHash === state.base.sourceHash ? baseFromMeta(meta) : state.base;
     const titleDraft = titleAccepted ? null : state.titleDraft;
     this.set({
       ...state,
@@ -399,56 +379,6 @@ export class DocumentSession {
   }
 
   reconcile(document: V2NoteDocument): "unchanged" | "reloaded" | "conflict" {
-    return this.reconcileCanonical(document);
-  }
-
-  reconcileMutationConflict(
-    outcome: Extract<V2MutationOutcome, { state: "conflict" }>,
-  ): "unchanged" | "reloaded" | "conflict" {
-    if (outcome.current.meta.noteId !== this.identity.noteId) {
-      throw new SessionProtocolError("Conflict response canonical identity does not match the document session");
-    }
-    if (outcome.draft.noteId !== this.identity.noteId) {
-      throw new SessionProtocolError("Conflict response draft identity does not match the document session");
-    }
-    const state = this.current;
-    if (state.status === "loading" || state.status === "unavailable" && state.draft === null) return "unchanged";
-    const draft: DirtyDraft = state.draft.mutationId === null
-      ? {
-        localRevision: incrementSafeInteger(state.draft.localRevision, "localRevision"),
-        source: state.draft.source,
-        selection: state.draft.selection,
-        mutationId: validMutationId(this.services.createMutationId()),
-      }
-      : state.draft;
-    const canonical = state.status === "conflict" &&
-        state.canonical.meta.revision > outcome.current.meta.revision
-      ? state.canonical
-      : outcome.current;
-    this.set({
-      status: "conflict",
-      identity: this.identity,
-      generation: this.generation,
-      acceptedRevision: state.acceptedRevision,
-      base: state.base,
-      title: state.title,
-      titleDraft: state.titleDraft,
-      titleRevision: state.titleRevision,
-      titleMutationId: state.titleMutationId,
-      path: state.path,
-      draft,
-      canonical,
-      conflictDraft: outcome.draft,
-      storage: state.storage,
-    });
-    if (state.draft.mutationId === null) this.checkpoint(state.base, draft, "structural");
-    return "conflict";
-  }
-
-  private reconcileCanonical(
-    document: V2NoteDocument,
-    conflictDraft?: V2ConflictDraftMeta,
-  ): "unchanged" | "reloaded" | "conflict" {
     if (document.meta.noteId !== this.identity.noteId) {
       throw new SessionProtocolError("Reconciled document note identity does not match the session");
     }
@@ -460,19 +390,12 @@ export class DocumentSession {
       return "unchanged";
     }
     if (this.current.status === "conflict") {
-      if (document.meta.revision <= this.current.canonical.meta.revision) {
-        if (conflictDraft !== undefined && conflictDraft !== this.current.conflictDraft) {
-          this.set({ ...this.current, conflictDraft });
-          return "conflict";
-        }
-        return "unchanged";
-      }
+      if (document.meta.revision <= this.current.canonical.meta.revision) return "unchanged";
       this.set({
         ...this.current,
         title: document.meta.title,
         path: document.meta.path,
         canonical: document,
-        ...(conflictDraft === undefined ? {} : { conflictDraft }),
       });
       return "conflict";
     }
@@ -539,6 +462,34 @@ export class DocumentSession {
       } as DocumentSessionState);
       return "unchanged";
     }
+    if (state.status === "unavailable") return this.resumeUnavailable(state, document, canonicalBase);
+    this.set({ ...state, title: document.meta.title, path: document.meta.path } as DocumentSessionState);
+    return "unchanged";
+  }
+
+  reconcileMutationConflict(
+    outcome: Extract<V2MutationOutcome, { state: "conflict" }>,
+  ): "unchanged" | "reloaded" | "conflict" {
+    if (outcome.current.meta.noteId !== this.identity.noteId) {
+      throw new SessionProtocolError("Conflict response canonical identity does not match the document session");
+    }
+    if (outcome.draft.noteId !== this.identity.noteId) {
+      throw new SessionProtocolError("Conflict response draft identity does not match the document session");
+    }
+    const state = this.current;
+    if (state.status === "loading" || state.status === "unavailable" && state.draft === null) return "unchanged";
+    const draft: DirtyDraft = state.draft.mutationId === null
+      ? {
+        localRevision: incrementSafeInteger(state.draft.localRevision, "localRevision"),
+        source: state.draft.source,
+        selection: state.draft.selection,
+        mutationId: validMutationId(this.services.createMutationId()),
+      }
+      : state.draft;
+    const canonical = state.status === "conflict" &&
+        state.canonical.meta.revision > outcome.current.meta.revision
+      ? state.canonical
+      : outcome.current;
     this.set({
       status: "conflict",
       identity: this.identity,
@@ -550,11 +501,12 @@ export class DocumentSession {
       titleRevision: state.titleRevision,
       titleMutationId: state.titleMutationId,
       path: state.path,
-      draft: state.draft as DirtyDraft,
-      canonical: document,
-      conflictDraft: conflictDraft ?? null,
+      draft,
+      canonical,
+      conflictDraft: outcome.draft,
       storage: state.storage,
     });
+    if (state.draft.mutationId === null) this.checkpoint(state.base, draft, "structural");
     return "conflict";
   }
 
@@ -563,11 +515,13 @@ export class DocumentSession {
     document: V2NoteDocument,
     canonicalBase: SessionBase,
   ): "unchanged" | "reloaded" {
+    const sourceMatches = state.draft.source === document.content;
+    const base = sourceMatches || canonicalBase.sourceHash === state.base.sourceHash ? canonicalBase : state.base;
     const fields = {
       identity: state.identity,
       generation: state.generation,
-      acceptedRevision: canonicalBase.revision,
-      base: canonicalBase,
+      acceptedRevision: base.revision,
+      base,
       title: document.meta.title,
       titleDraft: state.titleDraft,
       titleRevision: state.titleRevision,
@@ -575,7 +529,6 @@ export class DocumentSession {
       path: document.meta.path,
       storage: state.storage,
     };
-    const sourceMatches = state.draft.source === document.content;
     if (sourceMatches) {
       this.set({ ...fields, status: "clean", draft: { ...state.draft, mutationId: null } });
       this.clearCheckpoint(state.draft.localRevision, state.draft.mutationId);
