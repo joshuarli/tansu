@@ -1,4 +1,4 @@
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, ToSql, TransactionBehavior, params};
 
 use crate::api_types::{ImportClaim, ImportRecord, ImportState, IngestOutcome};
 use crate::catalog::{Catalog, generate_note_id, now_ms};
@@ -110,7 +110,11 @@ impl Catalog {
     }
 
     pub fn claim_import(&mut self, hosts: &[String], now: i64) -> Result<Option<ImportClaim>> {
-        let hosts = deser_json::to_string(&hosts)?;
+        let placeholders = vec!["?"; hosts.len()].join(",");
+        let lease_id = generate_note_id();
+        let expires = now + LEASE_MS;
+        let mut values: Vec<&dyn ToSql> = vec![&lease_id, &expires, &now];
+        values.extend(hosts.iter().map(|host| host as &dyn ToSql));
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "UPDATE imports SET state='failed', error='every attempt lost its lease', updated_at_ms=?1
@@ -119,14 +123,14 @@ impl Catalog {
         )?;
         let claim = tx
             .query_row(
-                "UPDATE imports SET state='leased', attempts=attempts+1, lease_id=?1, lease_expires_at_ms=?2, updated_at_ms=?3
+                &format!("UPDATE imports SET state='leased', attempts=attempts+1, lease_id=?1, lease_expires_at_ms=?2, updated_at_ms=?3
                  WHERE import_id=(
                    SELECT import_id FROM imports
-                   WHERE host IN (SELECT value FROM json_each(?4))
+                   WHERE host IN ({placeholders})
                      AND ((state='pending' AND available_at_ms<=?3) OR (state='leased' AND lease_expires_at_ms<=?3))
                    ORDER BY available_at_ms, created_at_ms, import_id LIMIT 1)
-                 RETURNING import_id, url, lease_id, lease_expires_at_ms",
-                params![generate_note_id(), now + LEASE_MS, now, hosts],
+                 RETURNING import_id, url, lease_id, lease_expires_at_ms"),
+                values.as_slice(),
                 |row| {
                     Ok(ImportClaim {
                         import_id: row.get(0)?,
