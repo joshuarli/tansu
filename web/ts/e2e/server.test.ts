@@ -522,10 +522,10 @@ describe("real server harness", () => {
     );
     await page.locator(".note-dialog-panel .danger-button").click();
     await page.waitForSelector(".note-dialog-panel", { state: "detached", timeout: 5_000 });
-    const afterDelete = await v2Request(vaultOneId, "/bootstrap").then((response) => response.json());
-    expect(
-      afterDelete.notes.some((note: { path: string }) => note.path === "renamed-note.md"),
-    ).toBeFalsy();
+    await expect.poll(async () => {
+      const { notes } = await v2Request(vaultOneId, "/bootstrap").then((response) => response.json());
+      return notes.some((note: { path: string }) => note.path === "renamed-note.md");
+    }).toBeFalsy();
     await page.close();
   });
 
