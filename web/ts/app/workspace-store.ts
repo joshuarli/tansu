@@ -1,4 +1,5 @@
 import type { V2NoteDocument, V2NoteMeta } from "../types.generated.ts";
+import { ClientStorageFailureError, requestResult, storageFailure, transactionDone } from "./browser-storage.ts";
 import { localDraftId, type DocumentIdentity, type LocalDraftId, type ServerIdentity, type WorkspaceId } from "./identity.ts";
 
 const DATABASE_NAME = "tansu-client-state-v2";
@@ -94,18 +95,6 @@ export type LocalDraftJournalRecord = {
   selection: { anchor: number; head: number } | null;
   checkpointedAtMs: number;
 };
-
-export type ClientStorageFailureKind = "unavailable" | "quota" | "transaction" | "corrupt";
-
-export class ClientStorageFailureError extends Error {
-  readonly kind: ClientStorageFailureKind;
-
-  constructor(kind: ClientStorageFailureKind, message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "ClientStorageFailureError";
-    this.kind = kind;
-  }
-}
 
 class StoredCheckpointRejectedError extends ClientStorageFailureError {
   constructor() {
@@ -1228,29 +1217,6 @@ function draftIdentityKey(
   id: string,
 ): string {
   return JSON.stringify([kind, identity.serverInstanceId, identity.vaultId, workspace, id]);
-}
-
-function requestResult<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("IndexedDB request failed"));
-  });
-}
-
-function transactionDone(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error ?? new Error("IndexedDB transaction aborted"));
-    transaction.onerror = () => reject(transaction.error ?? new Error("IndexedDB transaction failed"));
-  });
-}
-
-function storageFailure(error: unknown): ClientStorageFailureError {
-  if (error instanceof ClientStorageFailureError) {
-    return error;
-  }
-  const name = error instanceof DOMException ? error.name : "";
-  return new ClientStorageFailureError(name === "QuotaExceededError" ? "quota" : "transaction", "Browser storage operation failed", { cause: error });
 }
 
 function object(value: unknown, name: string): Record<string, unknown> {

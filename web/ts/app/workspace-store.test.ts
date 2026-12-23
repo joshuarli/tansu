@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 
+import { ClientStorageFailureError } from "./browser-storage.ts";
 import {
-  ClientStorageFailureError,
   DraftJournal,
   createWorkspaceId,
   cacheNoteBody,
