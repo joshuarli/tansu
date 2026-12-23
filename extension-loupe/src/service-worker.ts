@@ -9,7 +9,6 @@ import type {
 } from "./extension-messages.ts";
 import { getErrorMessage, logLoupeError } from "./error-logging.ts";
 import { sanitizeDownloadFilename } from "./download-filename.ts";
-import { runFocusTansuTab, runSendToTansu } from "./tansu-send.ts";
 import { listWasmExtractors, parsePageWithWasm } from "./defuddle-wasm-client.ts";
 
 chrome.action.onClicked.addListener(async (tab) => {
@@ -24,23 +23,6 @@ chrome.action.onClicked.addListener(async (tab) => {
       tabId: tab.id,
       tabUrl: tab.url,
     });
-    await chrome.action.setTitle({ tabId: tab.id, title: "Loupe is unavailable on this page" });
-  }
-});
-
-chrome.commands.onCommand.addListener(async (command, tab) => {
-  if (command !== "send-to-tansu" || !tab?.id) {
-    return;
-  }
-
-  try {
-    await sendMessageToContentScript(tab.id, tab.url, { action: "sendPageToTansu" });
-  } catch (error) {
-    logLoupeError("Loupe could not send the page to Tansu", error, {
-      tabId: tab.id,
-      tabUrl: tab.url,
-    });
-    await chrome.action.setBadgeText({ tabId: tab.id, text: "!" });
     await chrome.action.setTitle({ tabId: tab.id, title: "Loupe is unavailable on this page" });
   }
 });
@@ -67,21 +49,6 @@ chrome.runtime.onMessage.addListener((request: ServiceWorkerRequest, sender, sen
           error: getErrorMessage(error),
         } satisfies DownloadReaderFixturesResponse);
       });
-    return true;
-  }
-
-  if (request.action === "sendToTansu") {
-    void runSendToTansu(request).then(sendResponse);
-    return true;
-  }
-
-  if (request.action === "openTansuTab") {
-    void runFocusTansuTab().then(sendResponse);
-    return true;
-  }
-
-  if (request.action === "openOptions") {
-    void chrome.runtime.openOptionsPage().then(() => sendResponse({ ok: true }));
     return true;
   }
 

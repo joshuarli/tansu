@@ -1,4 +1,4 @@
-import type { LoupeParsedPage, SendToTansuRequest } from "./tansu-schemas.ts";
+import type { LoupeParsedPage } from "./parsed-page.ts";
 
 export interface ListExtractorsResponse {
   extractorNames: string[];
@@ -34,32 +34,17 @@ export interface OpenObsidianUrlRequest {
 
 export type OpenObsidianUrlResponse = { ok: true } | { ok: false; error: string };
 
-export interface OpenOptionsRequest {
-  action: "openOptions";
-}
-
-export interface OpenTansuTabRequest {
-  action: "openTansuTab";
-}
-
 export interface ToggleReaderMessage {
   action: "toggle";
 }
 
-export interface SendPageToTansuMessage {
-  action: "sendPageToTansu";
-}
-
-export type ContentScriptMessage = ToggleReaderMessage | SendPageToTansuMessage;
+export type ContentScriptMessage = ToggleReaderMessage;
 
 export type ServiceWorkerRequest =
   | ParsePageRequest
   | ListExtractorsRequest
   | DownloadReaderFixturesRequest
-  | OpenObsidianUrlRequest
-  | SendToTansuRequest
-  | OpenOptionsRequest
-  | OpenTansuTabRequest;
+  | OpenObsidianUrlRequest;
 
 export type ParsePageResponse =
   | { ok: true; parsedPage: LoupeParsedPage }

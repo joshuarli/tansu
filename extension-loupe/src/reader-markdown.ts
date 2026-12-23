@@ -1,4 +1,4 @@
-import type { LoupeParsedPage } from "./tansu-schemas.ts";
+import type { LoupeParsedPage } from "./parsed-page.ts";
 import { formatFrontmatterDate } from "./published-date.ts";
 
 export interface ReaderMarkdownMetadata {

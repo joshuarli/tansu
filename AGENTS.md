@@ -31,7 +31,6 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 - Development and testing: [development](docs/development.md), [testing](docs/testing.md), [fixtures](docs/fixtures.md)
 - Browser support and performance: [browser support](docs/browser-support.md), [performance](docs/performance.md)
 - Editor behavior: [editor](docs/editor.md)
-- Browser extension import: [extension import](docs/extension-import.md)
 - Loupe browser extension: [Loupe](docs/loupe.md)
 - Security and deployment: [security](docs/security.md), [deployment](docs/deployment.md)
 - Logging: [logging](docs/logging.md)
@@ -47,7 +46,7 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 - HTTP API and JSON wire formats: `src/api.rs` route tests; authentication and origin: `src/http.rs` tests.
 - Markdown, note identity, snapshots and conflicts: `src/vault.rs` tests; file and asset paths: `src/paths.rs` tests.
 - Search query and indexing: `crates/tansu-search/src/search.rs` tests; index failure isolation: `src/vault.rs` tests.
-- Editor behavior: `web/ts/editor/tests/`; extension import and messaging: `extension-loupe/test/` and `make test-e2e-loupe`.
+- Editor behavior: `web/ts/editor/tests/`; Loupe reader: `extension-loupe/test/` and `make test-loupe-browser`; saving from the browser: `joshuarli/extensions`.
 - Configuration and history formats: `src/config.rs` and `src/history.rs` tests; complete format compatibility: none.
 - Performance: `make bench` runs the integrated Chromium workload with warmups and five runs.
 - Components: application and integration tests (`src/`, `tests/`); shared crates (`crates/`); editor (`web/ts/editor/` excluding vendor); web application (`web/ts/app/`, `app.ts` and its test); other web UI and e2e; Loupe; scripts, bench, deployment, containers and build configuration.

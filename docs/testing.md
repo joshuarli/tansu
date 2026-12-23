@@ -10,7 +10,6 @@ The main targets are in the root `Makefile`:
 | `make test-e2e-webkit` | Browser end-to-end tests in Playwright WebKit |
 | `make test-acceptance` | Save, recovery, and browser behavior against the real server |
 | `make test-loupe-browser` | Loupe reader UI tests in Playwright Chromium |
-| `make test-e2e-loupe` | Loupe-to-Tansu import integration in a fixture server |
 
 `make test` installs the locked frontend dependencies before building and
 running tests. Install the Rust toolchain and the Node and pnpm versions named
@@ -94,7 +93,6 @@ Branch coverage of the Rust unit tests (all workspace crates 71.0%, lines 90.9%)
 | `src/paths.rs` | 205 of 206 | 141 | 54 | 10 | see below |
 | `src/auth.rs` and `src/http.rs` (origin, session, CSRF, rate limit) | 212 of 248 | 172 | 18 | 22 | see below |
 | `web/ts/editor` block, format, frontmatter, tags, clipboard | 362 | 235 | 127 | 0 | 38 |
-| `extension-loupe/src/tansu-import.ts` | 82 | 66 | 16 | 0 | 11 |
 
 Mutants are scored against the unit tests that existed when each run started.
 "Missed after" reruns the missed mutants of the gaps below against the new tests.
@@ -171,12 +169,6 @@ Open and unmeasured:
   the browser suites; the handler header byte limit is unreachable because
   hyper's `max_buf_size` counts wire bytes, which strictly exceed the handler's
   name-plus-value sum.
-- `extension-loupe/src/tansu-send.ts` now has 22 unit tests in
-  `extension-loupe/test/tansu-send.test.ts` covering every branch (spot
-  mutations of the tab predicate and the readiness mapping fail); the
-  image-preparation failure branch is defensive by design and the no-id
-  activation guard is unreachable through the exports. `make test-e2e-loupe`
-  was not run.
 - `tests/`, the browser end-to-end and acceptance suites, wiki-link and URL-card
   DOM glue, and scroll and reveal code in `codemirror-adapter.ts` (37 of 81 mutants in
   the session API survive) were not measured.

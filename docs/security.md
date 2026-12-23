@@ -65,13 +65,6 @@ hostile page you saved. Give an agent only the scopes it needs. Tokens do not
 expire. Anyone who holds one can use it from any device that reaches the server
 until you revoke it.
 
-## Extension import
-
-The page-side import receiver adds no server endpoint and no CORS access. It
-accepts only same-window, same-origin `postMessage` events. It treats their
-payloads as hostile, validates and caps them, then creates notes through the
-existing authenticated writes. See [extension import](extension-import.md).
-
 ## Enrollment and sessions
 
 The first credential requires a random, expiring enrollment capability. The

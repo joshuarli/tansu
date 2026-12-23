@@ -1,6 +1,6 @@
 import init, { list_extractors, parse_page } from "../.generated/defuddle-wasm/defuddle_wasm.js";
 import { Schema } from "effect";
-import { LoupeParsedPageSchema, type LoupeParsedPage } from "./tansu-schemas.ts";
+import { LoupeParsedPageSchema, type LoupeParsedPage } from "./parsed-page.ts";
 import { assertPageSnapshotWithinLimit } from "./page-snapshot.ts";
 
 let defuddleWasmInitialization: Promise<void> | undefined;

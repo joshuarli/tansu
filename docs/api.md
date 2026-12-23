@@ -5,8 +5,8 @@ Rust DTOs in `crates/tansu-api-types/src/lib.rs` are the source of truth. Genera
 The transport accepts HTTP/1 and cleartext HTTP/2 prior knowledge; it
 does not support h2c upgrades.
 
-Tools other than the web app use the [client API](#client-api). Loupe does not use it
-yet. See [extension import](extension-import.md).
+Tools other than the web app, including the browser extension that saves pages and
+videos, use the [client API](#client-api).
 
 ## Service health
 
