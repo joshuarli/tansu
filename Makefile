@@ -47,7 +47,7 @@ lint: lint-ts lint-rs
 lint-ts: types-check
 	pnpm run lint
 
-lint-rs:
+lint-rs: web-build
 	cargo clippy --workspace --all-targets --message-format=short --target x86_64-unknown-linux-musl -- \
 		-D warnings \
 		-A clippy::too_many_arguments \
@@ -57,10 +57,10 @@ lint-rs:
 		-A clippy::type_complexity \
 		-A clippy::needless_borrow
 
-types: web-build
+types: setup
 	cargo run --quiet -p gen-api-types
 
-types-check: web-build
+types-check: setup
 	cargo run --quiet -p gen-api-types -- --check
 
 types-generated:
@@ -74,7 +74,7 @@ test: types-check test-ts test-rs
 
 # CI's Linux job: Rust check and tests for the supported musl target, in the
 # tansu-rust-check image the workflow builds first.
-test-ci:
+test-ci: web-build
 	docker run --rm --platform linux/amd64 $(KACHE_DOCKER_ARGS) -v "$(CURDIR):/work" -v "$(CURDIR)/.work/tmp/cargo-target:/target" \
 	  -e CARGO_TARGET_DIR=/target -w /work tansu-rust-check \
 	  sh -c 'cargo check --locked --workspace --target x86_64-unknown-linux-musl && cargo test --locked --workspace --target x86_64-unknown-linux-musl'

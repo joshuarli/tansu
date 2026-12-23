@@ -22,8 +22,9 @@ Oxlint uses its `tsrs-lint` backend for type-aware rules.
 
 The supported Rust targets are `aarch64-apple-darwin`,
 `x86_64-unknown-linux-musl`, and `aarch64-unknown-linux-musl`. CI runs the web
-half with `pnpm run check:web`, then runs `cargo check` and the Rust tests in the
-musl image from `docker/rust-check.Dockerfile`. Reproduce that half with:
+half with `pnpm run check:web`, which needs no frontend build. It then runs
+`cargo check` and the Rust tests in the musl image from
+`docker/rust-check.Dockerfile`. Reproduce that half with:
 
 ```sh
 pnpm run build
