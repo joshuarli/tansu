@@ -252,7 +252,7 @@ repository. `x-archive-cli` and the bctl appliance stay as the owner's backfill 
 
 1. For each tenant and source, the server stores a cursor, the last success
    time, a health status, and the next due time.
-2. The extension wakes on `chrome.alarms`, every five minutes at most.
+2. The extension wakes on `chrome.alarms`, every minute.
    It asks the server which sources are due, fetches with your session, and
    uploads items in small batches.
 3. A routine poll stops at the first page that is already archived, so it
