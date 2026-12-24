@@ -280,16 +280,11 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
         body: unknown,
         decode: Decoder<T>,
         signal?: AbortSignal,
-        extraHeaders?: HeadersInit,
-        csrfProtected = true,
       ) => {
-        const outgoing = new Headers(headers());
-        new Headers(extraHeaders).forEach((value, key) => outgoing.set(key, value));
+        const outgoing = headers();
         outgoing.set("Content-Type", "application/json");
-        if (csrfProtected) {
-          const csrf = readCsrfCookie();
-          if (csrf !== null) outgoing.set("X-Tansu-CSRF", csrf);
-        }
+        const csrf = readCsrfCookie();
+        if (csrf !== null) outgoing.set("X-Tansu-CSRF", csrf);
         return getJson(
           request,
           `${vaultPath}${path}`,
@@ -392,8 +387,8 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
           }
           return result;
         },
-        search: (body, signal) => send("/search", "POST", body, decodeV2SearchResponse, signal, undefined, false),
-        findClues: (body, signal) => send("/search/clues", "POST", body, decodeClueResponse, signal, undefined, false),
+        search: (body, signal) => send("/search", "POST", body, decodeV2SearchResponse, signal),
+        findClues: (body, signal) => send("/search/clues", "POST", body, decodeClueResponse, signal),
         recordHunt: (hunt, signal) => send("/search/hunts", "POST", hunt, decodeSearchHuntResponse, signal),
         uploadImage: async (mutationId, image, signal) => {
           assertMutationIdValue(mutationId);
