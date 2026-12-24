@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, rm, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { build } from "vite";
@@ -22,6 +23,7 @@ const bundles = await build({
     "process.env.NODE_ENV": JSON.stringify(mode),
     "process.env.TANSU_LOGS": JSON.stringify(logMode),
     "process.env.TANSU_SKIN": JSON.stringify(skin),
+    "process.env.TANSU_WEB_HMR": JSON.stringify(hmr ? "1" : "0"),
     "process.env.TANSU_WEBP_ENCODER_URL": JSON.stringify(`${encoderBaseUrl}/encode.js`),
   },
   build: {
@@ -79,6 +81,35 @@ if (hmr) {
   const hmrClient = resolve(root, "dev-hmr.js");
   await copyFile(hmrClient, resolve(dist, "dev-hmr.js"));
   pageAssets.push({ url: "/dev-hmr.js", file: "dev-hmr.js", contentType: "text/javascript; charset=utf-8", immutable: false });
+}
+
+if (!hmr) {
+  const page = await readFile(resolve(dist, "index.html"), "utf8");
+  const assets = [...new Set(pageAssets.filter(({ immutable }) => immutable).map(({ url }) => url))]
+    .filter((url) => !url.startsWith("/assets/setup."))
+    .toSorted();
+  const id = createHash("sha256").update(JSON.stringify([page, assets])).digest("hex").slice(0, 12);
+  await build({
+    configFile: false,
+    root,
+    define: { TANSU_SHELL: JSON.stringify({ id, page, assets }) },
+    build: {
+      outDir: dist,
+      emptyOutDir: false,
+      target: "esnext",
+      minify: mode === "production",
+      rolldownOptions: {
+        input: resolve(root, "ts/shell/shell-worker.ts"),
+        output: { format: "iife", entryFileNames: "shell-worker.js" },
+      },
+    },
+  });
+  pageAssets.push({
+    url: "/shell-worker.js",
+    file: "shell-worker.js",
+    contentType: "text/javascript; charset=utf-8",
+    immutable: false,
+  });
 }
 
 for (const { source, file } of encoderAssets) {

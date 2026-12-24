@@ -17,6 +17,7 @@ import {
 import type { WorkspaceWriteGate } from "./workspace-ownership.ts";
 import type { WorkspaceId } from "./identity.ts";
 import { enrollPasskey, loginWithPasskey } from "./passkeys.ts";
+import { forgettingFetch } from "../sync/known-vaults.ts";
 import { createLocalApi } from "../sync/local-api.ts";
 import { createV2ApiClient, type V2ApiClient } from "./v2-api.ts";
 
@@ -54,7 +55,7 @@ function gateWrite<Args extends unknown[]>(
   return (...args) => gate.run(() => write(...args), false);
 }
 
-const api = createLocalApi(createV2ApiClient());
+const api = createLocalApi(createV2ApiClient({ fetch: forgettingFetch(globalThis.fetch.bind(globalThis)) }));
 
 export const defaultServices: AppServices = {
   api,
