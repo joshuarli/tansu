@@ -146,6 +146,13 @@ function hiddenRanges(versions: VersionsState | null): DecorationSet {
     choice === null && !isFrontmatter && to > from ? [Decoration.mark({}).range(from, to)] : []), true);
 }
 
+/** A cursor at hidden lines would be drawn as tall as the pair, and typing there is refused. */
+function cursorIsHidden(state: EditorState): boolean {
+  const { head } = state.selection.main;
+  return state.field(versionsField)?.differences.some(({ choice, from, isFrontmatter, to }) =>
+    choice === null && !isFrontmatter && to > from && head >= from && head < to) === true;
+}
+
 class PairWidget extends WidgetType {
   constructor(readonly difference: Difference, readonly asideLabel: string) {
     super();
@@ -326,6 +333,8 @@ export function noteVersions(): Extension {
     Prec.highest(EditorView.decorations.compute([versionsField, "doc"], (state) =>
       decorationsOf(state.field(versionsField), state.doc))),
     EditorView.atomicRanges.of((view) => hiddenRanges(view.state.field(versionsField))),
+    EditorView.editorAttributes.compute([versionsField, "selection"], (state): Record<string, string> =>
+      cursorIsHidden(state) ? { class: "version-hides-cursor" } : {}),
     invertedEffects.of((transaction) => {
       const before = transaction.startState.field(versionsField);
       return transaction.effects.flatMap((effect) => {

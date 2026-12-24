@@ -409,8 +409,13 @@
 .version-pair {
   display: grid;
   gap: 8px;
-  margin-inline: -12px;
   padding-block: 4px 10px;
+}
+
+@media (max-width: 539px) {
+  .version-pair {
+    margin-inline: -12px;
+  }
 }
 
 .version-choice {
@@ -451,6 +456,10 @@
 
 .version-both {
   justify-self: start;
+}
+
+.version-hides-cursor .cm-cursorLayer {
+  visibility: hidden;
 }
 
 .version-kept {

@@ -141,6 +141,14 @@ describe("two versions of a note", () => {
     expect(view.dom.querySelector(".version-kept")).toBeNull();
   });
 
+  it("shows no cursor beside the lines that a pair hides", () => {
+    const { press, view } = open(ASIDE, NOW);
+    view.dispatch({ selection: { anchor: ASIDE.indexOf("Finish") } });
+    expect(view.dom.classList.contains("version-hides-cursor")).toBeTruthy();
+    press("In the note now");
+    expect(view.dom.classList.contains("version-hides-cursor")).toBeFalsy();
+  });
+
   it("takes a choice back with the editor's own undo", () => {
     const { pairs, press, source, view } = open(ASIDE, NOW);
     press("In the note now");
