@@ -1,13 +1,10 @@
 import { createCodeMirrorEditor, type EditorHandle } from "../editor/codemirror-adapter.ts";
 import type { EditorConfig } from "../editor/tansu-extensions.ts";
 import {
-  cacheNoteBody,
   clearDraftCheckpoint,
   clearTitleDraftCheckpoint,
   createWorkspaceId,
-  deleteCachedNoteBodies,
   DraftJournal,
-  getCachedNoteBody,
   getDraftCheckpoint,
   getLocalDraftCheckpoint,
   getWorkspaceState,
@@ -43,9 +40,6 @@ export type AppServices = {
     getDraftCheckpoint: typeof getDraftCheckpoint;
     getLocalDraftCheckpoint: typeof getLocalDraftCheckpoint;
     promoteLocalDraftCheckpoint: typeof promoteLocalDraftCheckpoint;
-    cacheNoteBody: typeof cacheNoteBody;
-    deleteCachedNoteBodies: typeof deleteCachedNoteBodies;
-    getCachedNoteBody: typeof getCachedNoteBody;
   };
   storage: {
     requestPersistent: () => Promise<boolean>;
@@ -87,9 +81,6 @@ export const defaultServices: AppServices = {
     getDraftCheckpoint,
     getLocalDraftCheckpoint,
     promoteLocalDraftCheckpoint,
-    cacheNoteBody,
-    deleteCachedNoteBodies,
-    getCachedNoteBody,
   },
   storage: {
     requestPersistent: async () => navigator.storage?.persist() ?? false,

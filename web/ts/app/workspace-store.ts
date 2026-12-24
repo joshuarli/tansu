@@ -3,23 +3,10 @@ import { ClientStorageFailureError, requestResult, storageFailure, transactionDo
 import { localDraftId, type DocumentIdentity, type LocalDraftId, type ServerIdentity, type WorkspaceId } from "./identity.ts";
 
 const DATABASE_NAME = "tansu-client-state-v2";
-const DATABASE_VERSION = 1;
-const CLEAN_NOTES = "cleanNotes";
+const DATABASE_VERSION = 2;
+const V1_NOTE_BODIES = "cleanNotes";
 const WORKSPACES = "workspaces";
 const DRAFTS = "draftJournal";
-const BY_NOTE_IDENTITY = "by-note-identity";
-const BY_CACHE_TIME = "by-cache-time";
-const MAX_CLEAN_NOTES = 300;
-
-export type CachedNoteBody = {
-  formatVersion: 2;
-  serverInstanceId: string;
-  vaultId: string;
-  noteId: string;
-  sourceHash: string;
-  content: string;
-  cachedAtMs: number;
-};
 
 type WorkspaceTabFields = {
   title: string;
@@ -352,83 +339,6 @@ export class DraftJournal {
     const failure = this.failures.values().next().value;
     if (failure !== undefined) return failure;
     return new ClientStorageFailureError("transaction", "A draft checkpoint could not be stored");
-  }
-}
-
-export async function getCachedNoteBody(
-  identity: DocumentIdentity,
-  meta: Pick<V2NoteMeta, "noteId" | "sourceHash">,
-): Promise<CachedNoteBody | null> {
-  if (meta.noteId !== identity.noteId) {
-    throw new ClientStorageFailureError("corrupt", "Cache lookup note identity does not match its key");
-  }
-  const db = await openDatabase();
-  try {
-    const transaction = db.transaction(CLEAN_NOTES, "readonly");
-    const done = transactionDone(transaction);
-    const request = transaction.objectStore(CLEAN_NOTES).get([
-      2,
-      identity.serverInstanceId,
-      identity.vaultId,
-      identity.noteId,
-      meta.sourceHash,
-    ]) as IDBRequest<unknown>;
-    const [value] = await Promise.all([requestResult(request), done]);
-    if (value === undefined) {
-      return null;
-    }
-    const cached = decodeCachedNoteBody(value);
-    if (cached.serverInstanceId !== identity.serverInstanceId || cached.vaultId !== identity.vaultId ||
-      cached.noteId !== identity.noteId || cached.sourceHash !== meta.sourceHash) {
-      throw corrupt("Cached note identity does not match its storage key");
-    }
-    return cached;
-  } catch (error) {
-    throw storageFailure(error);
-  } finally {
-    db.close();
-  }
-}
-
-export async function cacheNoteBody(identity: DocumentIdentity, document: V2NoteDocument): Promise<void> {
-  const note = decodeV2NoteDocument(document);
-  if (note.meta.noteId !== identity.noteId) {
-    throw new ClientStorageFailureError("corrupt", "Cache write note identity does not match its key");
-  }
-  const entry: CachedNoteBody = {
-    formatVersion: 2,
-    serverInstanceId: identity.serverInstanceId,
-    vaultId: identity.vaultId,
-    noteId: identity.noteId,
-    sourceHash: note.meta.sourceHash,
-    content: note.content,
-    cachedAtMs: Date.now(),
-  };
-  const db = await openDatabase();
-  try {
-    const transaction = db.transaction(CLEAN_NOTES, "readwrite");
-    const store = transaction.objectStore(CLEAN_NOTES);
-    store.put(entry);
-    deleteOtherHashes(store, identity, entry.sourceHash);
-    pruneCleanCache(store);
-    await transactionDone(transaction);
-  } catch (error) {
-    throw storageFailure(error);
-  } finally {
-    db.close();
-  }
-}
-
-export async function deleteCachedNoteBodies(identity: DocumentIdentity): Promise<void> {
-  const db = await openDatabase();
-  try {
-    const transaction = db.transaction(CLEAN_NOTES, "readwrite");
-    deleteOtherHashes(transaction.objectStore(CLEAN_NOTES), identity);
-    await transactionDone(transaction);
-  } catch (error) {
-    throw storageFailure(error);
-  } finally {
-    db.close();
   }
 }
 
@@ -1030,20 +940,6 @@ function sameCreateRequest(left: LocalCreateRequest | null, right: LocalCreateRe
     left?.content === right?.content && left?.sourceHash === right?.sourceHash;
 }
 
-export function decodeCachedNoteBody(value: unknown): CachedNoteBody {
-  const body = object(value, "cached note");
-  version(body["formatVersion"], 2, "cached note");
-  return {
-    formatVersion: 2,
-    serverInstanceId: identityString(body["serverInstanceId"], "serverInstanceId"),
-    vaultId: identityString(body["vaultId"], "vaultId"),
-    noteId: identityString(body["noteId"], "noteId"),
-    sourceHash: sourceHash(body["sourceHash"], "sourceHash", "source"),
-    content: text(body["content"], "content"),
-    cachedAtMs: safeInteger(body["cachedAtMs"], "cachedAtMs"),
-  };
-}
-
 function decodeV2NoteDocument(value: V2NoteDocument): V2NoteDocument {
   const body = object(value, "note document");
   const meta = object(body["meta"], "note metadata");
@@ -1129,13 +1025,12 @@ function openDatabase(): Promise<IDBDatabase> {
       return;
     }
     const request = factory.open(DATABASE_NAME, DATABASE_VERSION);
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = ({ oldVersion }) => {
       const db = request.result;
-      const clean = db.createObjectStore(CLEAN_NOTES, {
-        keyPath: ["formatVersion", "serverInstanceId", "vaultId", "noteId", "sourceHash"],
-      });
-      clean.createIndex(BY_NOTE_IDENTITY, ["serverInstanceId", "vaultId", "noteId"]);
-      clean.createIndex(BY_CACHE_TIME, "cachedAtMs");
+      if (oldVersion === 1) {
+        db.deleteObjectStore(V1_NOTE_BODIES);
+        return;
+      }
       db.createObjectStore(WORKSPACES, {
         keyPath: ["formatVersion", "serverInstanceId", "vaultId", "workspaceId"],
       });
@@ -1151,45 +1046,6 @@ function openDatabase(): Promise<IDBDatabase> {
       resolve(db);
     };
   });
-}
-
-function deleteOtherHashes(store: IDBObjectStore, identity: DocumentIdentity, keep?: string): void {
-  const cursor = store.index(BY_NOTE_IDENTITY).openCursor(IDBKeyRange.only([
-    identity.serverInstanceId,
-    identity.vaultId,
-    identity.noteId,
-  ]));
-  cursor.onsuccess = () => {
-    const current = cursor.result;
-    if (current === null) {
-      return;
-    }
-    const entry = current.value as CachedNoteBody;
-    if (entry.sourceHash !== keep) {
-      current.delete();
-    }
-    current.continue();
-  };
-}
-
-function pruneCleanCache(store: IDBObjectStore): void {
-  const count = store.count();
-  count.onsuccess = () => {
-    let remaining = count.result - MAX_CLEAN_NOTES;
-    if (remaining <= 0) {
-      return;
-    }
-    const cursor = store.index(BY_CACHE_TIME).openCursor();
-    cursor.onsuccess = () => {
-      const current = cursor.result;
-      if (current === null || remaining <= 0) {
-        return;
-      }
-      current.delete();
-      remaining -= 1;
-      current.continue();
-    };
-  };
 }
 
 function workspaceKey(identity: ServerIdentity, workspace: WorkspaceId): IDBValidKey {

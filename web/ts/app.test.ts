@@ -7,10 +7,7 @@ import { startApp, TansuApp } from "./app.ts";
 import "./app/tag-feature.ts";
 import { defaultServices, type AppServices } from "./app/services.ts";
 import {
-  cacheNoteBody,
-  deleteCachedNoteBodies,
   DraftJournal,
-  getCachedNoteBody,
   getDraftCheckpoint,
   getLocalDraftCheckpoint,
   getWorkspaceState,
@@ -23,7 +20,7 @@ import {
 } from "./app/workspace-store.ts";
 import { canonicalSourceHash } from "./source-hash.ts";
 import { V2ApiError, type V2VaultBootstrap, type V2VaultClient, type V2VaultSnapshot } from "./app/v2-api.ts";
-import { localDraftId, noteId, serverInstanceId, vaultId, workspaceId } from "./app/identity.ts";
+import { localDraftId, serverInstanceId, vaultId, workspaceId } from "./app/identity.ts";
 import { SharedLockManager } from "./app/workspace-ownership.ts";
 import type { EditorConfig } from "./editor/tansu-extensions.ts";
 import { createCodeMirrorEditor, type EditorHandle, type EditorSession, type EditorSnapshot } from "./editor/codemirror-adapter.ts";
@@ -809,27 +806,6 @@ describe("v2 desktop shell", () => {
     expect(root.querySelector(".search-panel")).not.toBeNull();
   });
 
-  it("uses a valid cached document immediately and preserves a local edit when canonical content changes", async () => {
-    const note = noteMeta("note-1", "one.md", "One");
-    const client = configureVault([note], workspaceSeed([
-      { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: 1, sourceMode: false },
-    ], note.noteId));
-    await storeCachedBody(note, "# Cached\n");
-    const load = deferred<V2NoteDocument>();
-    client.openNote.mockReturnValue(load.promise);
-    const { app, root } = mountApp();
-    const boot = app.boot();
-    await until(() => editorMock.instances[0]?.getSnapshot()?.source === "# Cached\n");
-    const editor = editorMock.instances[0]!;
-    editor.simulateEdit("# Local edit\n");
-    await flushEditorCapture();
-    const newer = noteMeta(note.noteId, note.path, note.title, [], 2, HASH_B);
-    load.resolve(documentFor(newer, "# Canonical\n"));
-    await boot;
-    expect(editor.getSnapshot()?.source).toBe("# Local edit\n");
-    expect(root.textContent).not.toContain("Save conflict");
-  });
-
   it("clamps an imported cursor after its note is shortened", async () => {
     const note = noteMeta("note-1", "one.md", "One");
     const client = configureVault([note], workspaceSeed([
@@ -841,40 +817,7 @@ describe("v2 desktop shell", () => {
     expect(editorMock.instances[0]?.getSnapshot()?.selection).toStrictEqual({ anchor: 5, head: 5 });
   });
 
-  it("ignores a stale cached body and stays loading until V2 content arrives", async () => {
-    const note = noteMeta("note-1", "one.md", "One");
-    configureVault([note], workspaceSeed([
-      { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: null, sourceMode: false },
-    ], note.noteId));
-    await storeCachedBody({ ...note, sourceHash: HASH_B }, "# Stale\n");
-    const load = deferred<V2NoteDocument>();
-    testClient().openNote.mockReturnValue(load.promise);
-    const { app, root } = mountApp();
-    const boot = app.boot();
-    await flushAsync();
-    expect(editorMock.instances).toHaveLength(0);
-    expect(root.textContent).toContain("Loading");
-    load.resolve(documentFor(note, "# Canonical\n"));
-    await boot;
-    expect(editorMock.instances[0]?.getSnapshot()?.source).toBe("# Canonical\n");
-  });
-
-  it("opens a note from a recent row using valid cache before the network response", async () => {
-    const note = noteMeta("note-1", "one.md", "One");
-    const client = configureVault([note, noteMeta("note-2", "two.md", "Two")]);
-    const load = deferred<V2NoteDocument>();
-    client.openNote.mockReturnValue(load.promise);
-    await storeCachedBody(note, "# Cached recent\n");
-    const { app, root } = mountApp();
-    await app.boot();
-    await openRecentNote(root);
-    await until(() => editorMock.instances[0]?.getSnapshot()?.source === "# Cached recent\n");
-    expect(client.openNote).toHaveBeenCalledWith(note.noteId, expect.any(AbortSignal));
-    load.resolve(documentFor(note, "# Cached recent\n"));
-    await flushAsync();
-  });
-
-  it("keeps the loading state on a cache miss until the note opens", async () => {
+  it("keeps the loading state until the note opens", async () => {
     const note = noteMeta("note-1", "one.md", "One");
     const client = configureVault([note, noteMeta("note-2", "two.md", "Two")]);
     const load = deferred<V2NoteDocument>();
@@ -937,41 +880,29 @@ describe("v2 desktop shell", () => {
     expect(editor.getSnapshot()).toBeNull();
   });
 
-  it("reopens a closed tab from cache before its network response", async () => {
+  it("reopens a closed tab with its selection and mode", async () => {
     const note = noteMeta("note-1", "one.md", "One");
     const client = configureVault([note, noteMeta("note-2", "two.md", "Two")], workspaceSeed([], null, [
       { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: 3, sourceMode: true },
     ]));
-    const load = deferred<V2NoteDocument>();
-    client.openNote.mockReturnValue(load.promise);
-    await storeCachedBody(note, "# Cached reopen\n");
+    client.openNote.mockResolvedValue(documentFor(note, "# Reopened\n"));
     const { app, root } = mountApp();
     await app.boot();
     await runCommand(root, "reopen");
-    await until(() => editorMock.instances[0]?.getSnapshot()?.source === "# Cached reopen\n");
+    await until(() => editorMock.instances[0]?.getSnapshot()?.source === "# Reopened\n");
     expect(editorMock.instances[0]?.getSnapshot()).toMatchObject({ mode: "source", selection: { anchor: 3, head: 3 } });
-    load.resolve(documentFor(note, "# Cached reopen\n"));
-    await flushAsync();
   });
 
-  it("does not reread cache or replace an already-loaded tab", async () => {
+  it("does not load an already-loaded tab again", async () => {
     const note = noteMeta("note-1", "one.md", "One");
-    const services = createServices();
-    const readCache = vi.spyOn(services.workspace, "getCachedNoteBody");
     const client = configureVault([note], workspaceSeed([
       { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: null, sourceMode: false },
     ], note.noteId));
     client.openNote.mockResolvedValue(documentFor(note, "# Canonical\n"));
-    const root = document.createElement("div");
-    document.body.append(root);
-    const app = new TansuApp(root, services);
-    apps.push(app);
-    app.bindGlobalEvents();
+    const { app, root } = mountApp();
     await app.boot();
-    readCache.mockClear();
     await openRecentNote(root);
     await flushAsync();
-    expect(readCache).not.toHaveBeenCalled();
     expect(client.openNote).toHaveBeenCalledTimes(1);
     expect(editorMock.instances[0]?.getSnapshot()?.source).toBe("# Canonical\n");
   });
@@ -1102,7 +1033,7 @@ describe("v2 desktop shell", () => {
     expect(oldClient.connectEvents).toHaveBeenCalledTimes(2);
   });
 
-  it("discards a pending old-vault cache read after switching vaults", async () => {
+  it("discards a pending old-vault draft read after switching vaults", async () => {
     const first = noteMeta("first", "first.md", "First");
     const second = noteMeta("second", "second.md", "Second");
     const oldClient = configureVault([first], workspaceSeed([
@@ -1112,25 +1043,17 @@ describe("v2 desktop shell", () => {
       { noteId: second.noteId, title: second.title, path: second.path, cursorOffset: null, sourceMode: false },
     ], second.noteId), "vault-2");
     const services = createServices();
-    const pendingCache = deferred<Awaited<ReturnType<typeof services.workspace.getCachedNoteBody>>>();
-    const cachedBodyRead = vi.spyOn(services.workspace, "getCachedNoteBody").mockReturnValueOnce(pendingCache.promise);
+    const pendingDraft = deferred<DraftJournalRecord | null>();
+    const draftRead = vi.spyOn(services.workspace, "getDraftCheckpoint").mockReturnValueOnce(pendingDraft.promise);
     const root = document.createElement("div");
     document.body.append(root);
     const app = new TansuApp(root, services);
     const oldBoot = app.boot();
-    await until(() => cachedBodyRead.mock.calls.length === 1);
+    await until(() => draftRead.mock.calls.length === 1);
     expect(oldClient.openNote).not.toHaveBeenCalled();
     await app.boot("vault-2");
     expect(newClient.openNote).toHaveBeenCalledWith(second.noteId, expect.any(AbortSignal));
-    pendingCache.resolve({
-      formatVersion: 2,
-      serverInstanceId: "server-1",
-      vaultId: DEFAULT_VAULT,
-      noteId: first.noteId,
-      sourceHash: first.sourceHash,
-      content: "# Old cached\n",
-      cachedAtMs: 1,
-    });
+    pendingDraft.resolve(null);
     await oldBoot;
     expect(oldClient.openNote).not.toHaveBeenCalled();
     expect(editorMock.instances[0]?.getSnapshot()?.noteId).toBe("saved:second");
@@ -1336,25 +1259,6 @@ describe("v2 desktop shell", () => {
     expect(getSnapshot).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(getSnapshot).toHaveBeenCalled();
-  });
-
-  it("caches the canonical document returned by a successful save", async () => {
-    const note = noteMeta("note-1", "one.md", "One");
-    const client = configureVault([note], workspaceSeed([
-      { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: null, sourceMode: false },
-    ], note.noteId));
-    client.openNote.mockResolvedValue(documentFor(note, "# One\n"));
-    client.saveNote.mockImplementation(async (_id, request) =>
-      accepted(request.mutationId, noteMeta(note.noteId, note.path, note.title, [], 2, request.sourceHash))
-    );
-    const { app, root } = mountApp();
-    await app.boot();
-    await deleteCachedNoteBodies(documentIdentity(note.noteId));
-    editorMock.instances[0]!.simulateEdit("# Saved\n");
-    await runCommand(root, "save");
-    const request = client.saveNote.mock.calls[0]![1];
-    await until(async () => (await cachedBody({ noteId: note.noteId, sourceHash: request.sourceHash }))?.content === "# Saved\n");
-    await expect(cachedBody({ noteId: note.noteId, sourceHash: request.sourceHash })).resolves.toMatchObject({ sourceHash: request.sourceHash, content: "# Saved\n" });
   });
 
   it("promotes a typed new note on autosave with a title from its first line and never creates an empty one", async () => {
@@ -1589,13 +1493,11 @@ describe("v2 desktop shell", () => {
   });
 
   it("shows recent notes first and searches from the first character", async () => {
-    const source = "# Cached\n";
+    const source = "# Source\n";
     const note = { ...noteMeta("note-1", "folder/one.md", "One"), sourceHash: await canonicalSourceHash(source) };
     const client = configureVault([note, noteMeta("note-2", "two.md", "Two")]);
-    const load = deferred<V2NoteDocument>();
-    client.openNote.mockReturnValue(load.promise);
+    client.openNote.mockResolvedValue(documentFor(note, source));
     client.search.mockResolvedValue(searchResponse([{ ...searchHit(note), sourceRange: { startUtf16: 2, endUtf16: 8 } }]));
-    await storeCachedBody(note, source);
     const { app, root } = mountApp();
     await app.boot();
     await openSearch(root);
@@ -1610,9 +1512,8 @@ describe("v2 desktop shell", () => {
     await settleSearchDebounce();
     expect(client.search).toHaveBeenCalledTimes(2);
     root.querySelector<HTMLButtonElement>(".search-result-row")?.click();
-    await until(() => editorMock.instances[0]?.getSnapshot()?.source === "# Cached\n");
+    await until(() => editorMock.instances[0]?.getSnapshot()?.source === "# Source\n");
     expect(client.openNote).toHaveBeenCalledWith(note.noteId, expect.any(AbortSignal));
-    load.resolve(documentFor(note, source));
   });
 
   it("evicts previews when notes leave the recent-note set", async () => {
@@ -1751,8 +1652,6 @@ describe("v2 desktop shell", () => {
     expect(restoredTab).not.toBeNull();
     expect(restoredTab!.classList.contains("tab-dirty")).toBeFalsy();
     expect(root.textContent).not.toContain("Save conflict");
-    await until(async () => (await cachedBody(restored))?.content === "# Restored\n");
-    expect((await cachedBody(restored))?.content).toBe("# Restored\n");
   });
 
   it("previews and merges a revision-restore conflict from a clean note", async () => {
@@ -1827,7 +1726,7 @@ describe("v2 desktop shell", () => {
     await until(() => client.restoreRevision.mock.calls.length === 1);
     root.querySelector<HTMLButtonElement>('.tab[title="First"] .tab-close')?.click();
     await flushAsync();
-    await until(async () => (await cachedBody(first)) === null);
+    await until(() => root.querySelector('.tab[title="First"]') === null);
     const openNoteCallsBeforeRestoreSettles = client.openNote.mock.calls.length;
     client.openNote.mockResolvedValue(documentFor(restored, "# Restored\n"));
 
@@ -1835,7 +1734,6 @@ describe("v2 desktop shell", () => {
     await flushAsync();
 
     expect(client.openNote).toHaveBeenCalledTimes(openNoteCallsBeforeRestoreSettles);
-    await expect(cachedBody(first)).resolves.toBeNull();
     expect(root.querySelector(".toast")).toBeNull();
   });
 
@@ -1922,7 +1820,6 @@ describe("v2 desktop shell", () => {
     expect(newClient.openNote).toHaveBeenCalledTimes(1);
     expect(root.textContent).toContain("New");
     expect(editorMock.instances[0]?.getSnapshot()).toMatchObject({ noteId: "saved:shared", source: "# New\n" });
-    expect((await cachedBody(oldNote, DEFAULT_VAULT))?.content).not.toBe("# Restored\n");
   });
 
   it("ignores a revision list that resolves after switching notes", async () => {
@@ -3462,10 +3359,6 @@ function serverIdentity(id = DEFAULT_VAULT) {
   return { serverInstanceId: serverInstanceId("server-1"), vaultId: vaultId(id) };
 }
 
-function documentIdentity(id: string, vault = DEFAULT_VAULT) {
-  return { ...serverIdentity(vault), noteId: noteId(id) };
-}
-
 function storedWorkspace(vault = DEFAULT_VAULT): Promise<WorkspaceState | null> {
   return getWorkspaceState(serverIdentity(vault), WORKSPACE_ID);
 }
@@ -3476,15 +3369,6 @@ function savedCheckpoint(id: string, vault = DEFAULT_VAULT): Promise<DraftJourna
 
 function localCheckpoint(id: string, vault = DEFAULT_VAULT): Promise<LocalDraftJournalRecord | null> {
   return getLocalDraftCheckpoint(serverIdentity(vault), WORKSPACE_ID, localDraftId(id));
-}
-
-function cachedBody(note: Pick<V2NoteMeta, "noteId" | "sourceHash">, vault = DEFAULT_VAULT) {
-  return getCachedNoteBody(documentIdentity(note.noteId, vault), note);
-}
-
-async function storeCachedBody(note: V2NoteMeta, content: string, vault = DEFAULT_VAULT): Promise<void> {
-  await workspaceSeeds;
-  await cacheNoteBody(documentIdentity(note.noteId, vault), documentFor(note, content));
 }
 
 async function storeSavedCheckpoint(record: DraftJournalRecord): Promise<boolean> {
@@ -3841,7 +3725,8 @@ describe("asset url cache", () => {
     const signal = (client.loadAsset.mock.calls[0] as unknown as [string, AbortSignal])[1];
     const editor = editorMock.instances[0]!;
     root.querySelector<HTMLButtonElement>('.tab[title="B"]')!.click();
-    await until(() => root.querySelector<HTMLButtonElement>(".tab.active")?.title === "B");
+    await until(() => editor.getSnapshot()?.source === "# B\n");
+    await flushAsync();
     const configurationCount = vi.mocked(editor.updateConfiguration).mock.calls.length;
 
     expect(signal.aborted).toBeTruthy();
@@ -3897,7 +3782,6 @@ describe("saved tab load completions", () => {
     await oldBoot;
     await flushAsync();
 
-    await expect(cachedBody(first)).resolves.toBeNull();
     expect(root.textContent).not.toContain("Old vault body");
     expect(root.querySelector('.tab[title="First"]')).toBeNull();
   });
@@ -3958,7 +3842,7 @@ describe("saved tab load completions", () => {
     await app.dispose();
   });
 
-  it("neither caches nor resurrects a note whose tab closed while it loaded", async () => {
+  it("does not bring back a note whose tab closed while it loaded", async () => {
     const other = noteMeta("other", "other.md", "Other");
     const client = configureVault([first, other], workspaceSeed([
       { noteId: first.noteId, title: first.title, path: first.path, cursorOffset: null, sourceMode: false },
@@ -3976,7 +3860,6 @@ describe("saved tab load completions", () => {
     await booting;
     await flushAsync();
 
-    await expect(cachedBody(first)).resolves.toBeNull();
     expect(root.querySelector('.tab[title="First"]')).toBeNull();
   });
 

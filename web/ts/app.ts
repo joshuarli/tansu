@@ -756,7 +756,7 @@ export class TansuApp {
     tab.doc = outcome.current;
     tab.conflict = true;
     this.state.notes.set(tab.noteId, outcome.current.meta);
-    this.cacheDocument(outcome.current);
+    this.updatePreview(outcome.current);
     if (this.state.conflictDraft?.draft.noteId === tab.noteId &&
       this.state.conflictDraft.draft.draftId !== outcome.draft.draftId) {
       this.state.conflictDraft = null;
@@ -788,7 +788,6 @@ export class TansuApp {
       this.unresolvedConflicts.delete(toNoteId(deletedNoteId));
       this.state.recent = this.state.recent.filter((item) => item !== deletedNoteId);
       this.evictNonRecentPreviews();
-      await this.deleteCachedBodies({ ...this.identity!, noteId: noteId(deletedNoteId) });
       await this.closeTab({ kind: "saved", noteId: toNoteId(deletedNoteId) }, "deleted");
     } else if (event.update.kind === "searchChanged" && this.state.boot !== null) {
       this.state.boot.searchStatus = { ...this.state.boot.searchStatus, dirty: event.update.dirty, degraded: event.update.degraded };
@@ -831,7 +830,7 @@ export class TansuApp {
         if (before.status === "saving" && before.phase === "pendingMaterialization") {
           materialization = this.documents.for(tab.noteId).track(session.resolvePendingMaterialization(document.meta));
         }
-        this.cacheDocument(document);
+        this.updatePreview(document);
       });
       if (materialization !== null) await materialization;
     } catch (error) {
@@ -1155,37 +1154,16 @@ export class TansuApp {
     controller.attachSession(session, (value) => this.onDocumentSessionState(tab, session, serverIdentity, client, value));
     const task = controller.beginTask(session);
     try {
-      const [checkpoint, cached] = await Promise.all([
-        this.services.workspace.getDraftCheckpoint(identity, this.workspaceId, tab.noteId),
-        this.services.workspace.getCachedNoteBody(identity, this.state.notes.get(tab.noteId) ?? { noteId: tab.noteId, sourceHash: "" }),
-      ]);
-      const cachedMeta = this.state.notes.get(tab.noteId);
-      const cachedDocument: V2NoteDocument | null = cached !== null && cachedMeta !== undefined
-        ? { meta: cachedMeta, content: cached.content }
-        : null;
-      if (!task.deliver(() => {
-        if (cachedDocument !== null && tab.doc === null) {
-          tab.doc = cachedDocument;
-          tab.draft = cachedDocument.content;
-          tab.selection = selectionWithin(tab.selection, cachedDocument.content.length);
-          if (checkpoint !== null) session.recover(cachedDocument, checkpoint);
-          else session.loaded(cachedDocument, tab.selection);
-          this.render();
-        }
-      })) return;
+      const checkpoint = await this.services.workspace.getDraftCheckpoint(identity, this.workspaceId, tab.noteId);
+      if (task.signal.aborted) return;
       try {
         const document = await client.openNote(tab.noteId, task.signal);
         if (!task.deliver(() => {
-          const cached = tab.doc;
           tab.doc = document;
           tab.selection = selectionWithin(tab.selection, document.content.length);
-          if (session.state.status === "loading") {
-            if (checkpoint !== null) session.recover(document, checkpoint);
-            else session.loaded(document, tab.selection);
-          } else if (cached !== null) {
-            session.reconcile(document);
-          }
-          this.cacheDocument(document);
+          if (checkpoint !== null) session.recover(document, checkpoint);
+          else session.loaded(document, tab.selection);
+          this.updatePreview(document);
           const editor = tab.editorSession;
           if (editor !== null) this.editor?.reloadIfClean(editor, loadedDraft(tab) ?? document.content);
         })) return;
@@ -1196,11 +1174,7 @@ export class TansuApp {
             authenticationTask = this.lockForAuthentication();
             return;
           }
-          if (cachedDocument !== null) {
-            if (checkpoint !== null) session.recover(cachedDocument, checkpoint);
-            else session.loaded(cachedDocument, tab.selection);
-            session.markUnavailable(error);
-          } else if (checkpoint !== null) {
+          if (checkpoint !== null) {
             session.recoverUnavailable(checkpoint, error, tab.title, tab.path);
           } else {
             session.markUnavailable(error);
@@ -1295,7 +1269,7 @@ export class TansuApp {
       };
       this.state.notes.set(tab.noteId, tab.doc.meta);
       if (tab.editorSession !== null) this.editor?.markSaved(tab.editorSession, tab.editorRevision);
-      this.cacheDocument(tab.doc);
+      this.updatePreview(tab.doc);
     }
     if (wasSaving && value.status === "unavailable") this.notify("Save failed");
   }
@@ -1417,14 +1391,6 @@ export class TansuApp {
         ? this.state.tabs[0] === undefined ? null : tabIdentity(this.state.tabs[0])
         : tabIdentity(neighbour);
       this.abortAssetLoads();
-    }
-    if (closed.kind === "saved" && this.identity !== null && this.vaultClient !== null) {
-      const identity = this.identity;
-      const client = this.vaultClient;
-      const deletion = this.deleteCachedBodies({ ...identity, noteId: closed.noteId }).catch((error) => {
-        if (this.isCurrentVault(identity, client)) logClientEvent("warn", "client.storage", { error: errorSummary(error) });
-      });
-      this.trackAction(deletion);
     }
     this.render();
     if (wasActive) this.render();
@@ -1916,7 +1882,7 @@ export class TansuApp {
       if (wasActive) this.state.activeTab = { kind: "saved", noteId: saved.noteId };
     }
     tab.session = null;
-    this.cacheDocument(document);
+    this.updatePreview(document);
     this.state.noteDialog = null;
     this.render();
     const active = activeTab(this.state);
@@ -2099,7 +2065,6 @@ export class TansuApp {
     this.evictNonRecentPreviews();
     this.state.noteDialog = null;
     this.render();
-    await this.deleteCachedBodies({ ...this.identity!, noteId: id });
     await this.closeTab({ kind: "saved", noteId: id }, "deleted");
   }
 
@@ -2303,7 +2268,7 @@ export class TansuApp {
       this.unresolvedConflicts.delete(tab.noteId);
       if (!tabIsCurrent()) return;
       this.state.notes.set(tab.noteId, document.meta);
-      this.cacheDocument(document);
+      this.updatePreview(document);
     } else if (response.outcome.state === "conflict") {
       session.reconcileMutationConflict(response.outcome);
       if (!this.isCurrentTab(tab, identity, client) || tab.session !== session) return;
@@ -2811,19 +2776,8 @@ export class TansuApp {
     this.assetScope.clear();
   }
 
-  private cacheDocument(document: V2NoteDocument): void {
-    const serverIdentity = this.identity;
-    const client = this.vaultClient;
-    if (serverIdentity === null || client === null) return;
-    const identity: DocumentIdentity = { ...serverIdentity, noteId: noteId(document.meta.noteId) };
-    if (this.state.recent.includes(document.meta.noteId)) {
-      this.recentPreviews.set(document.meta.noteId, markdownPreview(document.content));
-    }
-    this.evictNonRecentPreviews();
-    const write = this.gate.run(() => this.services.workspace.cacheNoteBody(identity, document), undefined).catch((error) => {
-      if (this.isCurrentVault(serverIdentity, client)) this.notifyStorageFailure(error);
-    });
-    this.trackAction(write);
+  private updatePreview({ meta, content }: V2NoteDocument): void {
+    if (this.state.recent.includes(meta.noteId)) this.recentPreviews.set(meta.noteId, markdownPreview(content));
   }
 
   private touchRecent(id: string): void {
@@ -2907,10 +2861,6 @@ export class TansuApp {
     anchor.download = filename;
     anchor.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
-  }
-
-  private deleteCachedBodies(identity: DocumentIdentity): Promise<void> {
-    return this.gate.run(() => this.services.workspace.deleteCachedNoteBodies(identity), undefined).then(() => undefined);
   }
 
   private async recreateUnavailableDraft(): Promise<void> {

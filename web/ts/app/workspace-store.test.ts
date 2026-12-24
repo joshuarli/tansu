@@ -5,16 +5,13 @@ import { ClientStorageFailureError } from "./browser-storage.ts";
 import {
   DraftJournal,
   createWorkspaceId,
-  cacheNoteBody,
   clearDraftCheckpoint,
   clearTitleDraftCheckpoint,
-  deleteCachedNoteBodies,
   decodeDraftJournalRecord,
   decodeLocalDraftJournalRecord,
   decodeWorkspaceState,
   getDraftCheckpoint,
   getLocalDraftCheckpoint,
-  getCachedNoteBody,
   getWorkspaceState,
   getOrCreateWorkspace,
   promoteLocalDraftCheckpoint,
@@ -323,14 +320,32 @@ describe("private workspace storage", () => {
   it("reports IndexedDB unavailability instead of silently replacing persistent state", async () => {
     vi.stubGlobal("indexedDB", undefined);
 
-    await expect(getCachedNoteBody({
+    await expect(getWorkspaceState({
       serverInstanceId: serverInstanceId("server-1"),
       vaultId: vaultId("vault-1"),
-      noteId: noteId("note-1"),
-    }, { noteId: "note-1", sourceHash: hash("a") })).rejects.toMatchObject({
+    }, workspaceId("workspace-1"))).rejects.toMatchObject({
       name: "ClientStorageFailureError",
       kind: "unavailable",
     });
+  });
+
+  it("drops the note bodies of a version 1 database and keeps its drafts", async () => {
+    const identity = { serverInstanceId: serverInstanceId("server-1"), vaultId: vaultId("vault-1") };
+    const draft = draftRecord(1, "# Unsaved\n");
+    const old = await openedDatabase(1, (db) => {
+      db.createObjectStore("cleanNotes", { keyPath: "noteId" }).put({ noteId: "note-1", content: "# Body\n" });
+      db.createObjectStore("workspaces", { keyPath: ["formatVersion", "serverInstanceId", "vaultId", "workspaceId"] });
+      db.createObjectStore("draftJournal", {
+        keyPath: ["formatVersion", "serverInstanceId", "vaultId", "workspaceId", "noteId"],
+      }).put(draft);
+    });
+    old.close();
+
+    await expect(getDraftCheckpoint(identity, workspaceId("workspace-1"), "note-1")).resolves.toMatchObject({ source: draft.source });
+
+    const upgraded = await openedDatabase();
+    expect([...upgraded.objectStoreNames]).toStrictEqual(["draftJournal", "workspaces"]);
+    upgraded.close();
   });
 
   it("creates an empty workspace and preserves it after edits", async () => {
@@ -355,52 +370,6 @@ describe("private workspace storage", () => {
     await expect(getWorkspaceState(identity, workspace)).resolves.toMatchObject({
       tabs: [{ noteId: "note-3", title: "Current" }],
     });
-  });
-
-  it("stores clean note bodies by identity, replaces old hashes, and deletes a vault note's cache", async () => {
-    const firstIdentity = documentIdentity("note-1");
-    const otherIdentity = documentIdentity("note-2");
-    const first = noteDocument("note-1", 1, "First", "one.md", "# First\n");
-    const replacement = noteDocument("note-1", 2, "Latest", "one.md", "# Latest\n");
-    const other = noteDocument("note-2", 1, "Other", "two.md", "# Other\n");
-
-    await cacheNoteBody(firstIdentity, first);
-    await cacheNoteBody(otherIdentity, other);
-    await cacheNoteBody(firstIdentity, replacement);
-
-    await expect(getCachedNoteBody(firstIdentity, replacement.meta)).resolves.toMatchObject({
-      sourceHash: replacement.meta.sourceHash,
-      content: replacement.content,
-    });
-    await expect(getCachedNoteBody(firstIdentity, first.meta)).resolves.toBeNull();
-    await expect(getCachedNoteBody(otherIdentity, other.meta)).resolves.toMatchObject({ content: other.content });
-
-    await deleteCachedNoteBodies(firstIdentity);
-    await expect(getCachedNoteBody(firstIdentity, replacement.meta)).resolves.toBeNull();
-    await expect(getCachedNoteBody(otherIdentity, other.meta)).resolves.toMatchObject({ content: other.content });
-  });
-
-  it("refuses to cache or look up a note under a different note identity", async () => {
-    const identity = documentIdentity("note-1");
-    const other = noteDocument("note-2", 1, "Other", "two.md", "# Other\n");
-
-    await expect(cacheNoteBody(identity, other)).rejects.toMatchObject({ kind: "corrupt" });
-    await expect(getCachedNoteBody(identity, other.meta)).rejects.toMatchObject({ kind: "corrupt" });
-  });
-
-  it("prunes the oldest clean body after the cache exceeds its bound", async () => {
-    for (let index = 0; index <= 300; index += 1) {
-      const id = `note-${String(index).padStart(3, "0")}`;
-      const identity = documentIdentity(id);
-      await cacheNoteBody(identity, noteDocument(id, 1, id, `${id}.md`, `# ${id}\n`));
-    }
-
-    const oldestIdentity = documentIdentity("note-000");
-    const newestIdentity = documentIdentity("note-300");
-    const oldest = noteDocument("note-000", 1, "note-000", "note-000.md", "# note-000\n");
-    const newest = noteDocument("note-300", 1, "note-300", "note-300.md", "# note-300\n");
-    await expect(getCachedNoteBody(oldestIdentity, oldest.meta)).resolves.toBeNull();
-    await expect(getCachedNoteBody(newestIdentity, newest.meta)).resolves.toMatchObject({ content: newest.content });
   });
 
   it("keeps the newest saved draft checkpoint and clears only its accepted version", async () => {
@@ -785,6 +754,15 @@ describe("private workspace storage", () => {
     expect(writes.map((record) => record.source)).toStrictEqual(["# First\n", "# Latest\n"]);
   });
 });
+
+function openedDatabase(version?: number, create?: (db: IDBDatabase) => void): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("tansu-client-state-v2", version);
+    request.onupgradeneeded = () => create?.(request.result);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("Opening failed"));
+  });
+}
 
 function documentIdentity(id: string) {
   return {
