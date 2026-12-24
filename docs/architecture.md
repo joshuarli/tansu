@@ -134,6 +134,9 @@ server. An edit of a note that was deleted elsewhere continues as a new note. A 
 applies only to the text that was shown when it was made. When another tab, device, or
 program has changed that text, the note stays.
 
+When a save found its note deleted, the app opens the new note in the same place and says once
+why it is there.
+
 The app shows "Offline" after a failed attempt to start a session, and the number of notes
 with a change that the server has not confirmed. The style sheet hides both for the first two
 seconds, so a normal save shows nothing. After a storage failure the app sends each request
@@ -243,6 +246,12 @@ disturb a swipe. `state.recall` says which of three steps it is in:
 
 `back-levels.ts` gives each step a browser history entry, so the back button and gesture
 close one at a time. The first step has none when the screen opened by itself.
+
+The corner of the search screen leads to `sources.ts`, which stacks its own pages over it and
+gives each one a history entry too. `sources-report.ts` decides what needs the owner and words
+it: sources that stopped, files that cannot be read, and notes with two versions. The app asks
+for source health when the search screen opens, then every minute while the sources are shown,
+or every five seconds while one of them is being read.
 
 `web/ts/editor/` owns Markdown editing behavior. The app owns tabs, each tab's
 editor session and view, settings, and the shared asset URL cache. A per-note

@@ -103,10 +103,10 @@ function draft(noteId: string, draftId: number) {
   return { draftId, noteId, baseRevision: 1, baseSourceHash: hash, sourceHash: hash, createdAtMs: 1 };
 }
 
-type Seen = { events: string[]; conflicts: V2MutationOutcome[]; restarts: number; errors: unknown[]; sync: SyncStatus[] };
+type Seen = { continued: string[][]; events: string[]; conflicts: V2MutationOutcome[]; restarts: number; errors: unknown[]; sync: SyncStatus[] };
 
 function follow(client: V2VaultClient): Seen {
-  const seen: Seen = { events: [], conflicts: [], restarts: 0, errors: [], sync: [] };
+  const seen: Seen = { continued: [], events: [], conflicts: [], restarts: 0, errors: [], sync: [] };
   const handlers: V2EventHandlers = {
     onEvent: ({ update }) => {
       if (update.kind === "noteChanged") seen.events.push(`changed ${update.note.noteId} ${update.note.revision}`);
@@ -119,6 +119,9 @@ function follow(client: V2VaultClient): Seen {
     onConflict: (outcome) => {
       seen.events.push("conflict");
       seen.conflicts.push(outcome);
+    },
+    onContinued: (deletedNoteId, successor) => {
+      seen.continued.push([deletedNoteId, successor.noteId]);
     },
     onRestart: () => {
       seen.restarts += 1;
@@ -280,6 +283,7 @@ describe("the offline copy of a vault", () => {
     await until(() => server.notes.length === 1);
     expect(server.notes[0]!.noteId).toBe(MUTATION.replaceAll("-", ""));
     expect([...server.texts.values()]).toContain("still typing");
+    expect(seen.continued).toStrictEqual([["n1", MUTATION.replaceAll("-", "")]]);
   });
 
   it("reports a conflict once, and again after a restart until the person answers it", async () => {

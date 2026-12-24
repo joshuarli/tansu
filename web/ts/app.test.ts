@@ -30,6 +30,7 @@ import type {
   ClueResponse,
   SearchHunt,
   Settings,
+  SourceList,
   V2BootstrapResponse,
   V2ConflictDraftDocument,
   RecoverNoteRequest,
@@ -407,6 +408,93 @@ describe("v2 desktop shell", () => {
       expect(root.querySelector(".recall")?.textContent).toContain("3 notes are too large to search.");
     });
 
+    describe("the corner", () => {
+      const stopped: SourceList = {
+        sources: [{
+          name: "x-bookmarks", health: { kind: "failing", error: "HTTP 401", action: "Sign in to X.", failedAtMs: 1 },
+          running: false, lastClient: "Laptop", lastSuccessAtMs: 1, dueAtMs: 2,
+        }],
+        collections: [],
+      };
+      const corner = (root: HTMLElement) => root.querySelector<HTMLButtonElement>(".recall-corner")!;
+      const page = (root: HTMLElement) => root.querySelector(".sources");
+      const click = (root: HTMLElement, selector: string) => root.querySelector<HTMLButtonElement>(selector)!.click();
+
+      it("leads to the sources, and the way back returns to it", async () => {
+        const { client, root, goBack } = await openScreen();
+        await until(() => client.sources.mock.calls.length === 1);
+        expect(corner(root).textContent).toBe("Sources");
+        corner(root).click();
+        await until(() => page(root)?.textContent?.includes("Nothing arrives by itself yet.") === true);
+        expect(root.querySelector<HTMLElement>(".recall")!.inert).toBeTruthy();
+        goBack();
+        expect(page(root)).toBeNull();
+        expect(root.querySelector<HTMLElement>(".recall")!.inert).toBeFalsy();
+        expect(document.activeElement).toBe(corner(root));
+      });
+
+      it("goes straight to the one source that stopped, and hears when it works again", async () => {
+        const { app, client, root } = await openScreen();
+        client.sources.mockResolvedValue(stopped);
+        await app.boot();
+        await until(() => corner(root).textContent === "X bookmarks stopped");
+        corner(root).click();
+        const row = root.querySelector(".sources-row")!;
+        expect(row.textContent).toContain("Sign in to X.");
+        expect(row.getAttribute("aria-expanded")).toBe("true");
+        client.sources.mockResolvedValue({ ...stopped, sources: [{ ...stopped.sources[0]!, health: { kind: "healthy" }, running: true }] });
+        await vi.advanceTimersByTimeAsync(60_000);
+        await until(() => row.textContent?.includes("Checking now") === true);
+        expect(corner(root).textContent).toBe("Sources");
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        expect(page(root)).toBeNull();
+        expect(root.querySelector(".recall")).not.toBeNull();
+        const asked = client.sources.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(client.sources).toHaveBeenCalledTimes(asked);
+      });
+
+      it("asks to sign in when the session ends while the sources are open", async () => {
+        const { client, root } = await openScreen();
+        corner(root).click();
+        client.sources.mockRejectedValue(new V2ApiError("Signed out", 401, { code: "auth_required" }));
+        await vi.advanceTimersByTimeAsync(60_000);
+        await until(() => root.querySelector(".auth-gate") !== null);
+        expect(page(root)).toBeNull();
+      });
+
+      it("lists several needs, each with its own way out", async () => {
+        const { app, client, root } = await openScreen();
+        client.sources.mockResolvedValue(stopped);
+        client.bootstrap.mockResolvedValue({ ...vaultBootstrap([lamp, bread]), skippedEntries: [{ path: "Locked.md", error: "Permission denied" }] });
+        await app.boot();
+        client.eventHandlers!.onConflict!({
+          state: "conflict", current: documentFor(lamp, "# From the server\n"), draft: conflictDraft(lamp.noteId),
+        });
+        await until(() => corner(root).textContent === "3 things need you");
+        corner(root).click();
+        click(root, '.sources-row[title="One file can’t be read"]');
+        expect(page(root)?.textContent).toContain("Locked.md");
+        window.dispatchEvent(new PopStateEvent("popstate", { state: { tansuBackLevel: 1 } }));
+        expect(page(root)?.textContent).toContain("These need you");
+        click(root, '.sources-row[title="One note has two versions"]');
+        await until(() => root.querySelector(".tab.active")?.getAttribute("title") === "Oil Lamp");
+        expect(page(root)).toBeNull();
+        expect(root.querySelector(".recall")).toBeNull();
+      });
+    });
+
+    it("says that search is behind, but only next to what it found", async () => {
+      const { app, client, root, type } = await openScreen();
+      client.bootstrap.mockResolvedValue({
+        ...vaultBootstrap([lamp, bread]), searchStatus: { dirty: false, degraded: true, unindexedOversizeNotes: 0 },
+      });
+      await app.boot();
+      expect(root.querySelector(".recall-hint")?.textContent).toBe("");
+      await type("spout");
+      expect(root.querySelector(".recall-hint")?.textContent).toBe("Search is catching up. Your newest notes may be missing.");
+    });
+
     it("says so when the server does not answer", async () => {
       const { client, root } = await openScreen();
       client.findClues.mockRejectedValue(new TypeError("Failed to fetch"));
@@ -473,6 +561,29 @@ describe("v2 desktop shell", () => {
       expect(client.saveNote.mock.calls.map(([, request]) => request.content)).toStrictEqual(["# Typed during the deletion\n"]);
     });
 
+    it("goes on in the new note that took over the text of a deleted one, and says so once", async () => {
+      const client = configureVault([note], openTab());
+      const { app, root } = mountApp();
+      await app.boot();
+      const successor = noteMeta("successor", note.path, note.title);
+      client.openNote.mockImplementation(async (id) => documentFor(id === "successor" ? successor : note, "# Typed during the deletion\n"));
+      client.saveNote.mockImplementation(async (id, request) => {
+        client.eventHandlers!.onContinued!(id, successor);
+        return accepted(request.mutationId, { ...successor, noteId: id, sourceHash: request.sourceHash });
+      });
+      editorMock.instances[0]!.simulateEdit("# Typed during the deletion\n");
+      client.eventHandlers!.onEvent(deleted);
+      await until(() => root.querySelector(".continued-slip") !== null);
+      expect(root.querySelectorAll(".tab")).toHaveLength(1);
+      expect(editorMock.instances[0]!.getSnapshot()?.source).toBe("# Typed during the deletion\n");
+      expect(root.querySelector(".recall")).toBeNull();
+      root.querySelector<HTMLButtonElement>('[title="Delete it here too"]')!.click();
+      expect(root.querySelector(".dialog-copy")?.textContent).toContain("one.md");
+      root.querySelector<HTMLButtonElement>('[title="Cancel"]')!.click();
+      root.querySelector<HTMLButtonElement>('[title="Keep it"]')!.click();
+      expect(root.querySelector(".continued-slip")).toBeNull();
+    });
+
     it("keeps the tab of a deleted note whose text cannot be saved", async () => {
       const client = configureVault([note], openTab());
       client.saveNote.mockRejectedValue(new V2ApiError("Refused", 400, { code: "bad_request", message: "refused" }));
@@ -501,7 +612,7 @@ describe("v2 desktop shell", () => {
       await app.boot();
       const notice = root.querySelector(".sync-status")!;
       client.eventHandlers!.onSyncStatus!({ offline: true, unsentNotes: 1 });
-      expect(notice.textContent).toBe("Offline · 1 note changed only on this device");
+      expect(notice.textContent).toBe("Offline. 1 note is saved only on this device.");
       client.eventHandlers!.onSyncStatus!({ offline: false, unsentNotes: 0 });
       expect(notice.textContent).toBe("");
       expect(root.querySelector(".sync-status")).toBe(notice);
@@ -715,18 +826,33 @@ describe("v2 desktop shell", () => {
     expect(api.forVault).not.toHaveBeenCalled();
   });
 
-  it("restores the loading view when the initial bootstrap fails", async () => {
-    const root = document.createElement("div");
-    document.body.append(root);
-    const bootstrap = vi.spyOn(defaultServices.api, "bootstrap").mockRejectedValue(new Error("offline"));
-    const app = startApp(root);
-    apps.push(app);
-    try {
-      await until(() => root.querySelector(".loading") !== null);
-      expect(root.querySelector(".loading")).not.toBeNull();
-    } finally {
-      bootstrap.mockRestore();
-    }
+  describe("when the app cannot start", () => {
+    it("says that the server is silent, and opens by itself once it answers", async () => {
+      useFakeTimers();
+      configureVault([noteMeta("note-1", "one.md", "One")]);
+      const { app, root } = mountApp();
+      api.bootstrap.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      await app.start();
+      expect(root.querySelector(".cannot-start")?.textContent).toContain("The server isn’t answering");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await until(() => root.querySelector(".cannot-start") === null && root.querySelector(".main") !== null);
+    });
+
+    it("tries again when asked, and when the browser is back online", async () => {
+      configureVault([noteMeta("note-1", "one.md", "One")]);
+      const { app, root } = mountApp();
+      app.bindGlobalEvents();
+      const answer = deferred<never>();
+      api.bootstrap.mockRejectedValueOnce(new Error("The browser refused its storage")).mockReturnValueOnce(answer.promise);
+      await app.start();
+      expect(root.querySelector(".cannot-start")?.textContent).toContain("Something went wrong: The browser refused its storage");
+      root.querySelector<HTMLButtonElement>(".cannot-start-retry")!.click();
+      expect(root.querySelector<HTMLButtonElement>(".cannot-start-retry")).toMatchObject({ disabled: true, textContent: "Trying…" });
+      answer.reject(new TypeError("Failed to fetch"));
+      await until(() => root.querySelector(".cannot-start")?.textContent?.includes("The server isn’t answering") === true);
+      window.dispatchEvent(new Event("online"));
+      await until(() => root.querySelector(".main") !== null);
+    });
   });
 
   it("flushes workspace and draft state before the page unloads", async () => {
@@ -1247,13 +1373,12 @@ describe("v2 desktop shell", () => {
     expect(nextClient.connectEvents).not.toHaveBeenCalled();
     oldClient.openNote.mockResolvedValue(documentFor(updatedNote, "# Updated\n"));
     const snapshot: V2VaultSnapshot = {
-      bootstrap: { ...vaultBootstrap([updatedNote]), searchStatus: { dirty: false, degraded: true, unindexedOversizeNotes: 0 } },
+      bootstrap: vaultBootstrap([updatedNote]),
       notes: [updatedNote],
       eventVersion: 2,
     };
     await oldClient.eventHandlers?.onResync(snapshot);
     expect(root.textContent).toContain("Updated");
-    expect(root.textContent).toContain("Search degraded");
   });
 
   it("merges watcher note updates without dropping unaffected notes", async () => {
@@ -3544,6 +3669,7 @@ function createTestClient() {
     deleteNote: vi.fn(async (_note: string, request: Parameters<V2VaultClient["deleteNote"]>[1]) => ({ mutationId: request.mutationId, outcome: { state: "accepted", result: null } } as V2MutationResponse)),
     notePreview: vi.fn(async (id: string) => ({ noteId: id, preview: "" })),
     listRevisions: vi.fn(async () => [] as V2RevisionMeta[]),
+    sources: vi.fn(async (): Promise<SourceList> => ({ sources: [], collections: [] })),
     openRevision: vi.fn(async (note: string, revision: number): Promise<V2RevisionDocument> => ({ revision: { noteId: note, revision, kind: "save", source: "user", sourceHash: HASH_A, createdAtMs: 1 }, content: "# Old\n" })),
     openConflictDraft: vi.fn(async (note: string): Promise<V2ConflictDraftDocument> => ({ draft: conflictDraft(note), content: "# Draft\n" })),
     restoreRevision: vi.fn(async (_note: string, _revision: number, request: Parameters<V2VaultClient["restoreRevision"]>[2]) => accepted(request.mutationId, null)),

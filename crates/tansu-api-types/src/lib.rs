@@ -18,7 +18,7 @@ pub use ingest::{
 };
 pub use source::{
     CheckpointSourceRequest, ClaimSourceRequest, ClaimSourceResponse, FailSourceRequest,
-    FinishSourceRequest, SourceClaim, SourceHealth, SourceLease, SourceList, SourceStatus,
+    FinishSourceRequest, SourceClaim, SourceCollection, SourceHealth, SourceLease, SourceList, SourceStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

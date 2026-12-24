@@ -292,8 +292,8 @@ bootstrap `searchStatus.unindexedOversizeNotes` report their count; the search
 overlay shows it as "N notes are too large to search." The count is read when
 the client loads the bootstrap. Files the reconcile walk cannot open are
 likewise reported: the bootstrap `skippedEntries` list carries each path with
-its error, refreshed on every reconcile pass. The web app does not show it: its
-status bar is hidden.
+its error, refreshed on every reconcile pass. The web app names them in the corner
+of its search screen.
 Search results do not include note bodies. Each hit includes identity,
 revision/hash, title, path, score, an excerpt, excerpt-local half-open UTF-16
 highlight ranges, and an optional half-open UTF-16 source range into the
@@ -447,7 +447,9 @@ second note.
 `GET /client/sources` and `GET /api/v2/vaults/:vaultId/sources` report each source's
 `health`, the client that last claimed it, its last success, and when it is due. A
 source stays `failing` until it succeeds. A source that nobody ran for a day after it
-was due is `overdue`. Both carry an `action`. The web app does not show them yet.
+was due is `overdue`. Both carry an `action`, which the web app shows to the owner.
+`collections` counts the notes that came from each item source and still exist, and says when
+the last one arrived. It includes sources without a schedule, such as `apple-notes`.
 
 #### MCP
 

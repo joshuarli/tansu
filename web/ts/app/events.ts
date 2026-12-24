@@ -79,6 +79,8 @@ export type ViewEvent =
   | { type: "conflict.view" }
   | { type: "conflict.merge" }
   | { type: "conflict.restore" }
+  | { type: "continued.dismiss"; noteId: NoteId }
+  | { type: "start.retry" }
   | { type: "draft.export" }
   | { type: "draft.recreate" }
   | { type: "render.request" }

@@ -8,6 +8,8 @@ import { BackLevels } from "./app/back-levels.ts";
 import { growFrom, shrinkInto } from "./app/recall-motion.ts";
 import { PointerPress } from "./app/pointer-press.ts";
 import { hasTouchKeyboard, RecallScreen, type Look } from "./app/recall.ts";
+import { SourcesScreen } from "./app/sources.ts";
+import { cornerLine, needsOf, type Trouble } from "./app/sources-report.ts";
 import { followSidewaysDrags } from "./app/sideways-drag.ts";
 import { applySettingsForm } from "./app/settings-policy.ts";
 import { DocumentSession, defaultDocumentSessionServices, type DocumentSessionServices, type DocumentSessionState } from "./app/document-session.ts";
@@ -26,7 +28,7 @@ import { defaultServices, type AppServices } from "./app/services.ts";
 import { localDraftId, noteId, serverInstanceId, vaultId, type DocumentIdentity, type LocalDraftId, type NoteId, type ServerIdentity, type WorkspaceId } from "./app/identity.ts";
 import { sameTabIdentity, toTabKey, type TabIdentity } from "./app/tab-identity.ts";
 import { logClientEvent } from "./dev-log.ts";
-import { V2ApiError } from "./app/v2-api.ts";
+import { isRetryableV2Error, V2ApiError } from "./app/v2-api.ts";
 import { titleFromSource } from "./app/note-title.ts";
 import { createNotePreviewCache } from "./app/note-previews.ts";
 import type { EditorHandle, EditorSession, EditorSnapshot } from "./editor/codemirror-adapter.ts";
@@ -55,8 +57,8 @@ import {
   type State,
   type Tab,
 } from "./state.ts";
-import { disposeAppView, renderApp, renderAuthGate, renderLoading, renderNoVaultConfigured, syncNoteOutlineFade, updateAppView, updateStatusBar, updateSyncStatus, type ViewActions } from "./view.ts";
-import type { HuntOpened, HuntQuery, V2BootstrapResponse, V2MutationOutcome, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2RevisionDocument, V2RevisionMeta, V2SearchHit, V2SearchOverlay, V2ServerEvent } from "./types.generated.ts";
+import { disposeAppView, renderApp, renderAuthGate, renderCannotStart, renderLoading, renderNoVaultConfigured, syncNoteOutlineFade, updateAppView, updateStatusBar, updateSyncStatus, type ViewActions } from "./view.ts";
+import type { HuntOpened, HuntQuery, V2BootstrapResponse, V2MutationOutcome, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2RevisionDocument, V2RevisionMeta, V2SearchHit, V2SearchOverlay, V2ServerEvent, SourceList } from "./types.generated.ts";
 import type { DraftJournalRecord, WorkspaceState } from "./app/workspace-store.ts";
 import type { OutlineHeading } from "./editor/source-navigation.js";
 
@@ -72,6 +74,7 @@ const LOOK_LOAD_WAIT_MS = 250;
 const NOTE_SWIPE_PX = 70;
 /** Changing the editor sooner resets the cursor that a tap is placing. */
 const TAP_SETTLE_MS = 300;
+const START_RETRY_MS = 5_000;
 
 type TabCloseReason = "user" | "deleted" | "materialized" | "looked";
 
@@ -124,6 +127,10 @@ export class TansuApp {
   private readonly inFlightActions = new Set<Promise<unknown>>();
   private readonly pendingRenames = new Set<NoteId>();
   private readonly unresolvedConflicts = new Map<NoteId, ConflictOutcome>();
+  /** Notes that took over the text of a deleted one, by the deleted note. */
+  private readonly successors = new Map<string, V2NoteMeta>();
+  private sourceList: SourceList | null = null;
+  private startTimer: number | undefined;
   private readonly onNoteTitleCommit = (request: { title: string; intent: "rename" | "submit" }): Promise<boolean> => this.commitActiveNoteTitle(request);
   private readonly assetScope = new Map<string, string>();
   private assetScopeRevision = 0;
@@ -136,7 +143,7 @@ export class TansuApp {
   private noticeTimer: number | undefined;
   private disposeTask: Promise<void> | null = null;
   private hunt: { client: VaultClient; queries: HuntQuery[] } | null = null;
-  private readonly backLevels = new BackLevels(() => this.stepBackInRecall());
+  private readonly backLevels = new BackLevels(() => this.stepBack());
   private readonly pointerPress = new PointerPress();
   private readonly recallScreen = new RecallScreen({
     findClues: async (request, signal) => {
@@ -158,10 +165,26 @@ export class TansuApp {
     },
     onStartOver: () => this.finishHunt(null),
     unsearchableNotes: () => this.state.boot?.searchStatus.unindexedOversizeNotes ?? 0,
+    searchIsBehind: () => this.state.boot?.searchStatus.degraded === true,
+    openSources: () => this.sourcesScreen.open(),
     onFailure: (error) => {
       if (error instanceof V2ApiError && error.kind?.code === "auth_required") {
         this.runAsync(this.lockForAuthentication(), "Local recovery storage failed");
       } else logClientEvent("warn", "client.recall", { error: errorSummary(error) });
+    },
+  });
+  private readonly sourcesScreen = new SourcesScreen({
+    trouble: () => this.trouble(),
+    refresh: () => this.refreshSources(),
+    onPageOpened: () => {
+      this.backLevels.push();
+      this.root.append(this.sourcesScreen.element);
+      this.recallScreen.element.inert = true;
+    },
+    goBack: () => this.backLevels.back(),
+    openNote: (id) => {
+      this.endRecall();
+      this.runAsync(this.openNote(toNoteId(id)), "Open failed");
     },
   });
   private recallShown: { query: string; noteIds: string[] } | null = null;
@@ -322,6 +345,9 @@ export class TansuApp {
     this.vaultClient = nextClient;
     this.notePreviews.clear();
     this.unresolvedConflicts.clear();
+    this.successors.clear();
+    this.sourceList = null;
+    this.state.startProblem = null;
     this.state.boot = { ...vaultBootstrap, serverInstanceId: global.serverInstanceId, vaults: global.vaults };
     this.state.authRequired = false;
     this.state.notes = new Map(vaultBootstrap.notes.map((meta) => [meta.noteId, meta]));
@@ -334,6 +360,32 @@ export class TansuApp {
     const active = activeTab(this.state);
     if (active !== undefined) await this.ensureTabLoaded(active);
     else this.showHome();
+  }
+
+  /** Opens the app, and keeps trying while the server or the browser refuses. */
+  async start(): Promise<void> {
+    window.clearTimeout(this.startTimer);
+    if (this.state.startProblem !== null) {
+      if (this.state.startProblem.trying) return;
+      this.state.startProblem = { ...this.state.startProblem, trying: true };
+      this.render();
+    }
+    try {
+      await this.boot();
+    } catch (error) {
+      logClientEvent("error", "client.error", { error: errorSummary(error), message: "Load failed" });
+      if (this.disposed) return;
+      if (this.state.boot !== null) {
+        this.notify("Load failed");
+        return;
+      }
+      this.state.startProblem = {
+        reason: isRetryableV2Error(error) ? null : error instanceof Error ? error.message : String(error),
+        trying: false,
+      };
+      this.render();
+      this.startTimer = window.setTimeout(() => void this.start(), START_RETRY_MS);
+    }
   }
 
   private async flushOutgoingWorkspace(identity: ServerIdentity): Promise<void> {
@@ -599,6 +651,11 @@ export class TansuApp {
       }
       const recallStep = this.state.recall?.step;
       const isHome = recallStep === "choosing" && this.state.activeTab === null;
+      if (event.key === "Escape" && this.sourcesScreen.isOpen) {
+        event.preventDefault();
+        this.backLevels.back();
+        return;
+      }
       if (event.key === "Escape" && isHome && this.recallScreen.clear()) {
         event.preventDefault();
         return;
@@ -618,7 +675,11 @@ export class TansuApp {
       event.preventDefault();
       event.stopPropagation();
       if (recallStep === "choosing" && shortcut.action !== "help.open") {
-        if (shortcut.action === "search") return;
+        if (shortcut.action === "search") {
+          this.backLevels.forget(this.sourcesScreen.close());
+          this.render();
+          return;
+        }
         this.endRecall();
         this.render();
       } else if (recallStep === "looking") this.openLookedNote();
@@ -675,12 +736,17 @@ export class TansuApp {
     window.addEventListener("click", onClick);
     this.root.addEventListener("wheel", onWheel, { passive: false });
     this.editorMount.addEventListener("click", onWikiLinkClick, true);
+    const onOnline = () => {
+      if (this.state.startProblem !== null) void this.start();
+    };
+    window.addEventListener("online", onOnline);
     const onImageLoad = () => this.showPassage();
     this.editorMount.addEventListener("load", onImageLoad, true);
     this.globalEventCleanups.push(
       this.backLevels.listen(),
       this.pointerPress.listen(),
       () => this.editorMount.removeEventListener("load", onImageLoad, true),
+      () => window.removeEventListener("online", onOnline),
       () => window.removeEventListener("beforeunload", onBeforeUnload),
       () => window.removeEventListener("keydown", onKeyDown, true),
       () => window.removeEventListener("click", onClick),
@@ -699,6 +765,8 @@ export class TansuApp {
     this.transitioningVault = false;
     ++this.bootGeneration;
     for (const cleanup of this.globalEventCleanups.splice(0)) cleanup();
+    window.clearTimeout(this.startTimer);
+    this.sourcesScreen.close();
     this.recallScreen.close();
     this.captureActiveEditor();
     this.eventSubscription?.close();
@@ -787,6 +855,11 @@ export class TansuApp {
         logClientEvent("warn", "client.sync", { problem });
         this.notify(`The server refused the change to "${note.title}": ${problem.replaceAll("_", " ")}`);
       },
+      onContinued: (deletedNoteId, successor) => {
+        if (generation !== this.bootGeneration || !this.isCurrentVault(identity, client)) return;
+        this.state.notes.set(successor.noteId, successor);
+        this.successors.set(deletedNoteId, successor);
+      },
       onSyncStatus: (status) => {
         if (generation !== this.bootGeneration || !this.isCurrentVault(identity, client)) return;
         this.state.syncStatus = status;
@@ -840,7 +913,11 @@ export class TansuApp {
         this.notify(`"${tab.title}" was deleted, but its tab has text that was not saved`);
         return;
       }
+      const successor = this.successors.get(deletedNoteId);
+      this.successors.delete(deletedNoteId);
+      if (tab !== undefined && successor !== undefined) await this.continueIn(successor, tab);
       this.state.notes.delete(deletedNoteId);
+      this.state.continuedNotes.delete(deletedNoteId);
       this.unresolvedConflicts.delete(toNoteId(deletedNoteId));
       this.state.recent = this.state.recent.filter((item) => item !== deletedNoteId);
       await this.closeTab({ kind: "saved", noteId: toNoteId(deletedNoteId) }, "deleted");
@@ -856,6 +933,20 @@ export class TansuApp {
     this.captureActiveEditor();
     if (tab.session !== null && tabIsDirty(tab)) await tab.session.save();
     return !tabIsDirty(tab);
+  }
+
+  /** Opens the new note in place of the tab whose note was deleted, with the cursor where it was. */
+  private async continueIn(successor: V2NoteMeta, tab: SavedTab): Promise<void> {
+    this.state.continuedNotes.add(successor.noteId);
+    if (activeTab(this.state) !== tab) {
+      if (tabById(this.state, successor.noteId) === undefined) this.state.tabs.push(tabFromMeta(successor));
+      return;
+    }
+    const isTyping = this.editorMount.contains(document.activeElement);
+    const { selection } = tab;
+    await this.openNote(toNoteId(successor.noteId));
+    if (selection !== null) this.editor?.revealSelection(selection);
+    if (isTyping) this.editor?.focus();
   }
 
   private async reconcileTab(tab: SavedTab): Promise<void> {
@@ -910,7 +1001,8 @@ export class TansuApp {
     const recallStep = this.state.recall?.step;
     if (this.state.activeOverlay !== "command" &&
       recallStep !== "choosing" && recallStep !== "looking") this.finishHunt(null);
-    this.recallScreen.element.inert = recallStep !== "choosing";
+    this.recallScreen.element.inert = recallStep !== "choosing" || this.sourcesScreen.isOpen;
+    this.showNeeds();
     this.captureActiveEditor();
     const suggestions = this.state.tagSuggestions;
     const current = activeTab(this.state);
@@ -919,7 +1011,9 @@ export class TansuApp {
     const view = this.state.authRequired
       ? [renderAuthGate(this.state, this.viewActions())]
       : this.noVaultConfigured ? [renderNoVaultConfigured()]
-      : this.state.boot === null ? [renderLoading()] : renderApp(this.state, this.viewActions());
+      : this.state.boot === null
+      ? [this.state.startProblem === null ? renderLoading() : renderCannotStart(this.state.startProblem, this.viewActions())]
+      : renderApp(this.state, this.viewActions());
     if (this.state.authRequired) {
       this.editor?.detachSession();
       this.activeEditorKey = null;
@@ -1694,6 +1788,39 @@ export class TansuApp {
     this.recallScreen.element.inert = false;
     this.recallScreen.open({ overNote, focus });
     this.render();
+    void this.refreshSources();
+  }
+
+  private trouble(): Trouble {
+    return {
+      list: this.sourceList,
+      unreadable: this.state.boot?.skippedEntries ?? [],
+      doubled: [...this.unresolvedConflicts.values()].map(({ current: { meta } }) => ({ noteId: meta.noteId, title: meta.title })),
+    };
+  }
+
+  /** Never rejects. The corner keeps what it last knew when the server does not answer. */
+  private async refreshSources(): Promise<void> {
+    const { identity, vaultClient: client } = this;
+    if (identity === null || client === null) return;
+    try {
+      const list = await client.sources();
+      if (!this.isCurrentVault(identity, client)) return;
+      this.sourceList = list;
+    } catch (error) {
+      if (error instanceof V2ApiError && error.kind?.code === "auth_required") {
+        this.runAsync(this.lockForAuthentication(), "Local recovery storage failed", false);
+        return;
+      }
+      logClientEvent("warn", "client.sources", { error: errorSummary(error) });
+    }
+    this.showNeeds();
+  }
+
+  private showNeeds(): void {
+    if (this.state.recall?.step !== "choosing") return;
+    this.recallScreen.setCorner(cornerLine(needsOf(this.trouble())));
+    this.sourcesScreen.update();
   }
 
   private endRecall(): void {
@@ -1702,6 +1829,7 @@ export class TansuApp {
     this.state.recall = null;
     this.look = null;
     this.keepsPassageInView = false;
+    this.sourcesScreen.close();
     this.recallScreen.close();
     this.backLevels.forget();
   }
@@ -1786,6 +1914,16 @@ export class TansuApp {
     }
     this.finishHunt({ noteId: look.noteId, atMs: Date.now() });
     this.render();
+  }
+
+  private stepBack(): void {
+    if (!this.sourcesScreen.back()) {
+      this.stepBackInRecall();
+      return;
+    }
+    if (this.sourcesScreen.isOpen) return;
+    this.render();
+    this.recallScreen.focusCorner();
   }
 
   private stepBackInRecall(): void {
@@ -2732,6 +2870,15 @@ export class TansuApp {
         this.runAsync(this.restoreConflictDraft(), "Restore failed");
         return;
       }
+      case "continued.dismiss": {
+        this.state.continuedNotes.delete(event.noteId);
+        this.render();
+        return;
+      }
+      case "start.retry": {
+        void this.start();
+        return;
+      }
       case "draft.export": {
         this.exportActiveDraft();
         return;
@@ -3276,9 +3423,6 @@ function errorSummary(error: unknown): Record<string, unknown> {
 export function startApp(root: HTMLElement): TansuApp {
   const app = new TansuApp(root);
   app.bindGlobalEvents();
-  void app.boot().catch((error: unknown) => {
-    logClientEvent("error", "client.error", { error: errorSummary(error), message: "Load failed" });
-    root.replaceChildren(renderLoading());
-  });
+  void app.start();
   return app;
 }

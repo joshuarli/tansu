@@ -14,7 +14,8 @@ const MAX_WAIT_MINUTES: u32 = 30 * 24 * 60;
 
 impl VaultRuntime {
     pub fn sources(&self) -> V2Result<SourceList> {
-        Ok(SourceList { sources: self.lock_catalog().sources(now_ms())? })
+        let catalog = self.lock_catalog();
+        Ok(SourceList { sources: catalog.sources(now_ms())?, collections: catalog.source_collections()? })
     }
 
     pub fn claim_source(&self, names: &[String], client: &str) -> V2Result<Option<SourceClaim>> {

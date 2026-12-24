@@ -310,6 +310,7 @@ export class LocalVault {
     if (meta === null) throw new V2ApiError("The note was deleted", 404, { code: "note_not_found", noteId });
     const result = { ...meta, ...asked };
     if (noteId === asked.noteId) this.shown.set(noteId, result);
+    else this.subscriber?.handlers.onContinued?.(asked.noteId, meta);
     return { mutationId, outcome: { state: "accepted", result } };
   }
 

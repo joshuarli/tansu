@@ -11,6 +11,7 @@ const SWIPE_PX = 80;
 const SWIPE_HINT_PX = 40;
 const MAX_WORDS_LENGTH = 300;
 const WIDE = "(min-width: 720px)";
+const SEARCH_IS_BEHIND = "Search is catching up. Your newest notes may be missing.";
 const SWIPED_KEY = "tansu.recall.swiped.v1";
 
 export type Look = {
@@ -37,6 +38,8 @@ export type RecallHost = {
   /** Notes that are too large to index. */
   unsearchableNotes: () => number;
   onFailure: (error: unknown) => void;
+  searchIsBehind: () => boolean;
+  openSources: () => void;
 };
 
 function isWide(): boolean {
@@ -62,6 +65,7 @@ export class RecallScreen {
   private readonly stage = el("div", "recall-stage");
   private readonly hint = el("p", "recall-hint");
   private readonly input = document.createElement("input");
+  private readonly corner = button("", "Sources", () => this.host.openSources(), "recall-corner");
   private readonly restart = button("Start over", "Start over", () => this.clear(), "recall-restart");
 
   constructor(private readonly host: RecallHost) {
@@ -93,7 +97,7 @@ export class RecallScreen {
       else if (event.key === "ArrowUp") this.moveFocus(event, -1);
     });
     const close = button("×", "Close search", () => this.host.leave(), "recall-close");
-    this.element.append(close, el("div", "recall-head", field, el("div", "recall-under", this.chips, this.hint)), this.stage);
+    this.element.append(el("div", "recall-top", this.corner, close), el("div", "recall-head", field, el("div", "recall-under", this.chips, this.hint)), this.stage);
   }
 
   /** Starts a new hunt. Focus needs the tap that opened the screen, or phones keep the keyboard closed. */
@@ -106,6 +110,17 @@ export class RecallScreen {
     this.input.value = "";
     this.showOpening();
     if (focus) this.input.focus({ preventScroll: true });
+  }
+
+  /** One quiet line while nothing is typed. */
+  setCorner({ text, needsYou }: { text: string; needsYou: boolean }): void {
+    this.corner.textContent = text;
+    this.corner.title = text;
+    this.corner.classList.toggle("recall-corner-needs", needsYou);
+  }
+
+  focusCorner(): void {
+    this.corner.focus({ preventScroll: true });
   }
 
   close(): void {
@@ -178,6 +193,7 @@ export class RecallScreen {
 
   private showOpening(): void {
     this.showChips();
+    this.corner.classList.remove("recall-corner-away");
     this.hint.textContent = "";
     this.stage.replaceChildren();
   }
@@ -197,7 +213,8 @@ export class RecallScreen {
 
   private showMessage(message: string): void {
     this.showChips();
-    this.hint.textContent = "";
+    this.corner.classList.add("recall-corner-away");
+    this.hint.textContent = this.host.searchIsBehind() ? SEARCH_IS_BEHIND : "";
     this.stage.replaceChildren(el("p", "recall-message", message), ...this.unsearchable());
   }
 
@@ -223,7 +240,9 @@ export class RecallScreen {
       return;
     }
     this.showChips();
-    this.hint.textContent = wall.absent ? "Nothing mentions all of that. These come closest."
+    this.corner.classList.add("recall-corner-away");
+    this.hint.textContent = this.host.searchIsBehind() ? SEARCH_IS_BEHIND
+      : wall.absent ? "Nothing mentions all of that. These come closest."
       : window.localStorage.getItem(SWIPED_KEY) !== null ? ""
       : hasTouchKeyboard() ? "Swipe right for more like it, left to drop it."
       : "Enter opens the first one. Drag a scrap right for more like it, left to drop it.";

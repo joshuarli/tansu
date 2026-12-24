@@ -34,6 +34,18 @@ pub struct SourceStatus {
 #[ts(rename_all = "camelCase")]
 pub struct SourceList {
     pub sources: Vec<SourceStatus>,
+    pub collections: Vec<SourceCollection>,
+}
+
+/// The notes that came from one source, which is not always a scheduled one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[deser(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct SourceCollection {
+    pub source: String,
+    pub note_count: u32,
+    #[ts(type = "number")]
+    pub last_arrived_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

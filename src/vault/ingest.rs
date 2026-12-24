@@ -358,6 +358,27 @@ mod tests {
     }
 
     #[test]
+    fn a_source_counts_the_notes_it_still_has() {
+        let vault = test_vault_with_notes(&[("own.md", "# Mine\n")]);
+        assert_eq!(vault.sources().unwrap().collections, []);
+        created(vault.ingest_item(&item("a", "A", "one\n")).unwrap());
+        let (note_id, _) = created(vault.ingest_item(&item("b", "B", "two\n")).unwrap());
+        vault.ingest_item(&item("a", "A", "one, updated\n")).unwrap();
+        let count = || {
+            let collections = vault.sources().unwrap().collections;
+            collections.into_iter().map(|from| (from.source, from.note_count)).collect::<Vec<_>>()
+        };
+        assert_eq!(count(), [("youtube".to_string(), 2)]);
+
+        let request = V2DeleteNoteRequest {
+            mutation_id: generate_note_id(),
+            precondition: precondition(&vault, &note_id),
+        };
+        vault.v2_delete_note(&note_id, request).unwrap();
+        assert_eq!(count(), [("youtube".to_string(), 1)]);
+    }
+
+    #[test]
     fn an_edited_note_is_never_overwritten() {
         let vault = test_vault_with_notes(&[]);
         let (note_id, path) = created(vault.ingest_item(&item("a", "A", "original\n")).unwrap());

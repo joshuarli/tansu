@@ -1,5 +1,6 @@
 @import "../ts/editor/editor.css";
 @import "./recall.css";
+@import "./sources.css";
 
 :root {
   color-scheme: light;
@@ -895,6 +896,34 @@ button {
   font-weight: 650;
 }
 
+.cannot-start {
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 12px;
+  width: min(100% - 56px, 360px);
+  min-height: 100dvh;
+  margin: 0 auto;
+  color: var(--color-text-muted);
+}
+
+.cannot-start :is(h1, p) {
+  margin: 0;
+}
+
+.cannot-start h1 {
+  color: var(--color-text);
+  font: 400 28px/1.25 var(--font-voice);
+}
+
+.cannot-start-retry {
+  min-height: var(--touch-target);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-link);
+}
+
 .primary-button {
   min-height: 34px;
   border: 0;
@@ -940,6 +969,27 @@ button {
   padding: 10px 12px;
   font-size: 13px;
   contain: layout paint style;
+}
+
+.continued-slip {
+  width: min(100% - 24px, var(--measure));
+  margin: 12px auto;
+  border-radius: var(--radius-panel);
+  background: var(--color-bg-soft);
+  color: var(--color-text-muted);
+  padding: 12px 16px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.continued-slip p {
+  margin: 0;
+}
+
+.continued-slip .text-button {
+  min-height: var(--touch-target);
+  padding: 0 16px 0 0;
+  color: var(--color-link);
 }
 
 .unavailable-banner {
