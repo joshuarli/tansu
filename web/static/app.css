@@ -31,6 +31,8 @@
   --dur-med: 220ms;
   --radius-control: 7px;
   --radius-panel: 12px;
+  --radius-pill: 999px;
+  --floating-inset: 20px;
   --chrome-control-height: 22px;
   --chrome-text-size: 15px;
   --chrome-line-height: 18px;
@@ -286,8 +288,8 @@ button {
 
 .floating-controls {
   position: absolute;
-  bottom: 20px;
-  left: 20px;
+  bottom: var(--floating-inset);
+  left: var(--floating-inset);
   z-index: 2;
   display: flex;
   align-items: center;
@@ -301,7 +303,7 @@ button {
   width: max-content;
   max-width: calc(100vw - 40px);
   min-height: 32px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--color-bg) 88%, transparent);
   box-shadow: 0 4px 14px rgb(0 0 0 / 3%);
   padding: 0 9px;
@@ -316,7 +318,7 @@ button {
   flex: 0 0 32px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--color-text-muted);
   background: color-mix(in srgb, var(--color-bg) 88%, transparent);
   box-shadow: 0 4px 14px rgb(0 0 0 / 3%);
@@ -1413,12 +1415,11 @@ button {
 
 .sync-status {
   position: absolute;
-  left: 20px;
-  bottom: 60px;
-  z-index: 1;
-  max-width: calc(100% - 40px);
+  left: var(--floating-inset);
+  bottom: calc(var(--floating-inset) + 40px);
+  max-width: calc(100% - 2 * var(--floating-inset));
   padding: 4px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--color-bg) 88%, transparent);
   backdrop-filter: blur(12px);
   color: var(--color-text-muted);

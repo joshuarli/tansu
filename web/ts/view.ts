@@ -251,9 +251,7 @@ export function updateStatusBar(status: HTMLElement, state: State): void {
 export function renderSyncStatus({ syncStatus: { offline, unsentNotes } }: State): HTMLElement {
   const unsent = `${unsentNotes} note${unsentNotes === 1 ? "" : "s"} changed only on this device`;
   const parts = [offline ? "Offline" : "", unsentNotes > 0 ? unsent : ""];
-  const status = el("div", "sync-status", parts.filter((part) => part !== "").join(" · "));
-  status.setAttribute("role", "status");
-  return status;
+  return el("div", "sync-status", parts.filter((part) => part !== "").join(" · "));
 }
 
 export function updateSyncStatus(status: HTMLElement, state: State): void {
