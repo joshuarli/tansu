@@ -2306,18 +2306,22 @@ impl VaultRuntime {
         let before = catalog.note_row_by_id(note_id)?;
         let reconciled = reconcile_note_before_write(&self.root, &self.state_root, catalog, note_id);
         if let Some(before) = before {
-            self.publish_external_change(catalog, &before)?;
+            if let Err(error) = self.publish_external_change(catalog, &before) {
+                self.log_search_failure("publish external change", &error.to_string());
+            }
         }
         reconciled.map_err(|error| v2_note_error(note_id, error))
     }
 
     /// Tells search and the connected clients about a change that the note's file brought in.
+    /// The catalog holds the change already, so a failure here must not fail the request.
     fn publish_external_change(&self, catalog: &mut Catalog, before: &NoteRow) -> Result<()> {
         let note_id = &before.meta.note_id;
         let after = catalog
             .note_row_by_id(note_id)?
             .ok_or_else(|| Error::Internal("reconciled note is unavailable".to_string()))?;
-        if after.meta.seq == before.meta.seq && after.visible_hash == before.visible_hash {
+        let is_same_text = after.meta.seq == before.meta.seq && after.state == before.state;
+        if is_same_text && after.visible_hash == before.visible_hash {
             return Ok(());
         }
         let update = if after.state.is_live() {
@@ -2325,14 +2329,14 @@ impl VaultRuntime {
         } else {
             V2ServerEventUpdate::NoteDeleted { note_id: note_id.clone() }
         };
-        let version = catalog.append_vault_event(&deser_json::to_string(&update)?, EVENT_REPLAY_LIMIT)?;
-        self.broadcast_v2_event(version, update)?;
         if !after.state.is_live() {
             self.enqueue_search_with_catalog(catalog, SearchJob::Remove(note_id.clone(), after.meta.seq));
-        } else if after.meta.seq != before.meta.seq {
+        } else if !is_same_text {
             let content = history::read_snapshot(&self.state_root, note_id, &after.meta.content_hash)?;
             self.enqueue_search_with_catalog(catalog, SearchJob::Upsert(after.meta, content));
         }
+        let version = catalog.append_vault_event(&deser_json::to_string(&update)?, EVENT_REPLAY_LIMIT)?;
+        self.broadcast_v2_event(version, update)?;
         Ok(())
     }
 
@@ -3166,6 +3170,28 @@ pub(crate) mod tests {
         assert_eq!(found("nebula"), 0);
         let deleted = V2ServerEventUpdate::NoteDeleted { note_id };
         assert_eq!(events()[1].payload, event_envelope(2, deleted).unwrap().payload);
+    }
+
+    #[test]
+    fn a_note_whose_file_stops_being_text_is_published_as_gone() {
+        let vault = test_vault_with_note("beans.md", "# Beans\n");
+        let note_id = vault.v2_notes().unwrap()[0].note_id.clone();
+        fs::write(vault.root.join("beans.md"), [0xff, 0xfe, 0x00]).unwrap();
+        assert!(vault.v2_open_note(&note_id).is_err());
+        let replay = vault.subscribe_v2_events(Some(0)).unwrap().replay;
+        let deleted = V2ServerEventUpdate::NoteDeleted { note_id };
+        assert_eq!(replay.len(), 1);
+        assert_eq!(replay[0].payload, event_envelope(1, deleted).unwrap().payload);
+    }
+
+    #[test]
+    fn a_failed_announcement_of_a_file_change_does_not_fail_the_request() {
+        let vault = test_vault_with_note("beans.md", "# Beans\n");
+        let note_id = vault.v2_notes().unwrap()[0].note_id.clone();
+        fs::write(vault.root.join("beans.md"), "# Beans\n\nnebula\n").unwrap();
+        crate::failure_point::inject(crate::failure_point::FailurePoint::BeforeEventPublish);
+        let opened = vault.v2_open_note(&note_id).unwrap();
+        assert_eq!(opened.content, "# Beans\n\nnebula\n");
     }
 
     #[test]
