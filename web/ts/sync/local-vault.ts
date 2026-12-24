@@ -1,6 +1,7 @@
 import { ClientStorageFailureError } from "../app/browser-storage.ts";
 import type { ServerIdentity } from "../app/identity.ts";
 import {
+  type SyncStatus,
   type V2ApiClient,
   V2ApiError,
   type V2EventHandlers,
@@ -62,6 +63,7 @@ export class LocalVault {
   private running: Promise<void> = Promise.resolve();
   private subscriber: Subscriber | null = null;
   private connected = false;
+  private syncStatus: SyncStatus = { offline: false, unsentNotes: 0 };
   private shown = new Map<string, V2NoteMeta>();
   private shownEpoch: string | null = null;
   private shownDetails: VaultDetails | null = null;
@@ -175,6 +177,7 @@ export class LocalVault {
       });
       this.latestDetails ??= await store.details();
       this.engine = engine;
+      this.reportSync(this.syncStatus.offline);
       return engine;
     } catch (error) {
       if (error instanceof ClientStorageFailureError) return null;
@@ -225,6 +228,7 @@ export class LocalVault {
     }
     if (this.engine === null) return;
     this.engine = null;
+    this.reportSync(false);
     for (const settled of this.settling) settled();
     if (subscriber === null) return;
     subscriber.stop.abort();
@@ -346,6 +350,7 @@ export class LocalVault {
     this.subscriber?.network?.close();
     const subscriber: Subscriber = { handlers, stop: new AbortController(), network: null, restarting: false };
     this.subscriber = subscriber;
+    handlers.onSyncStatus?.(this.syncStatus);
     const { engine } = this;
     if (engine === null) subscriber.network = this.network.connectEvents(after, handlers);
     else {
@@ -374,7 +379,14 @@ export class LocalVault {
         return {
           ...client,
           bootstrap: async (signal) => {
-            const bootstrap = await client.bootstrap(signal);
+            let bootstrap;
+            try {
+              bootstrap = await client.bootstrap(signal);
+            } catch (error) {
+              if (signal?.aborted !== true) this.reportSync(true);
+              throw error;
+            }
+            this.reportSync(false);
             await this.keepDetails(detailsOf(bootstrap));
             return bootstrap;
           },
@@ -419,7 +431,16 @@ export class LocalVault {
     });
   }
 
+  /** Without usable storage, the count stays what it was when the storage failed. */
+  private reportSync(offline: boolean) {
+    const unsentNotes = this.engine?.unsentNotes() ?? this.syncStatus.unsentNotes;
+    if (offline === this.syncStatus.offline && unsentNotes === this.syncStatus.unsentNotes) return;
+    this.syncStatus = { offline, unsentNotes };
+    this.subscriber?.handlers.onSyncStatus?.(this.syncStatus);
+  }
+
   private receive(noteIds: string[]) {
+    this.reportSync(this.syncStatus.offline);
     for (const noteId of noteIds) this.changed.add(noteId);
     for (const check of this.settling) check();
     this.flush();

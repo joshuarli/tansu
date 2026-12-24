@@ -72,6 +72,13 @@ export type V2VaultSnapshot = {
   eventVersion: number;
 };
 
+/** How far the server is behind this browser. */
+export type SyncStatus = {
+  offline: boolean;
+  /** The number of notes with a change that the server has not confirmed. */
+  unsentNotes: number;
+};
+
 export type V2EventHandlers = {
   onEvent: (event: V2ServerEvent) => void;
   onResync: (snapshot: V2VaultSnapshot) => void | Promise<void>;
@@ -82,6 +89,7 @@ export type V2EventHandlers = {
   onProblem?: (note: V2NoteMeta, problem: string) => void;
   /** The vault was restored from a backup, so revisions the app knows no longer count. */
   onRestart?: () => void;
+  onSyncStatus?: (status: SyncStatus) => void;
 };
 
 export type V2EventSubscription = {

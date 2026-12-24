@@ -49,7 +49,7 @@ import {
   type State,
   type Tab,
 } from "./state.ts";
-import { disposeAppView, renderApp, renderAuthGate, renderLoading, renderNoVaultConfigured, syncNoteOutlineFade, updateAppView, updateStatusBar, type ViewActions } from "./view.ts";
+import { disposeAppView, renderApp, renderAuthGate, renderLoading, renderNoVaultConfigured, syncNoteOutlineFade, updateAppView, updateStatusBar, updateSyncStatus, type ViewActions } from "./view.ts";
 import type { HuntOpened, HuntQuery, V2BootstrapResponse, V2MutationOutcome, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2RevisionDocument, V2RevisionMeta, V2SearchHit, V2SearchOverlay, V2ServerEvent } from "./types.generated.ts";
 import type { DraftJournalRecord, WorkspaceState } from "./app/workspace-store.ts";
 import type { OutlineHeading } from "./editor/source-navigation.js";
@@ -736,6 +736,12 @@ export class TansuApp {
         if (generation !== this.bootGeneration || !this.isCurrentVault(identity, client)) return;
         logClientEvent("warn", "client.sync", { problem });
         this.notify(`The server refused the change to "${note.title}": ${problem.replaceAll("_", " ")}`);
+      },
+      onSyncStatus: (status) => {
+        if (generation !== this.bootGeneration || !this.isCurrentVault(identity, client)) return;
+        this.state.syncStatus = status;
+        const notice = this.root.querySelector(".sync-status");
+        if (notice instanceof HTMLElement) updateSyncStatus(notice, this.state);
       },
       onRestart: () => {
         if (generation !== this.bootGeneration || !this.isCurrentVault(identity, client)) return;

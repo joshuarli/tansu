@@ -13,7 +13,7 @@ import {
   type State,
 } from "./state.ts";
 import type { Settings, V2ConflictDraftDocument, V2NoteMeta, V2RevisionMeta } from "./types.generated.ts";
-import { renderApp, renderAuthGate, renderLoading, renderStatusBar } from "./view.ts";
+import { renderApp, renderAuthGate, renderLoading, renderStatusBar, renderSyncStatus } from "./view.ts";
 import type { Outline } from "./editor/source-navigation.js";
 
 const VAULT_ID = vaultId("vault-1");
@@ -43,6 +43,17 @@ describe("view rendering", () => {
 
     tab.saving = true;
     expect(renderStatusBar(state).textContent).toContain("Saving");
+  });
+
+  it.each([
+    [false, 0, ""],
+    [true, 0, "Offline"],
+    [false, 1, "1 note changed only on this device"],
+    [true, 2, "Offline · 2 notes changed only on this device"],
+  ])("shows how far the server is behind when offline is %s with %i unsent notes", (offline, unsentNotes, text) => {
+    const state = baseState();
+    state.syncStatus = { offline, unsentNotes };
+    expect(renderSyncStatus(state).textContent).toBe(text);
   });
 
   it("wires floating navigation, tabs, tags, and context menu actions", () => {

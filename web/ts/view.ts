@@ -247,6 +247,17 @@ export function updateStatusBar(status: HTMLElement, state: State): void {
   reconcileNode(status, renderStatusBar(state));
 }
 
+/** Empty while the server has every change. `app.css` hides text that a normal save soon removes. */
+export function renderSyncStatus({ syncStatus: { offline, unsentNotes } }: State): HTMLElement {
+  const unsent = `${unsentNotes} note${unsentNotes === 1 ? "" : "s"} changed only on this device`;
+  const parts = [offline ? "Offline" : "", unsentNotes > 0 ? unsent : ""];
+  return el("div", "sync-status", parts.filter((part) => part !== "").join(" · "));
+}
+
+export function updateSyncStatus(status: HTMLElement, state: State): void {
+  reconcileNode(status, renderSyncStatus(state));
+}
+
 function renderVaultPicker(state: State, actions: ViewActions): HTMLElement {
   const vaultSelect = document.createElement("select");
   vaultSelect.className = "vault-select";
@@ -574,6 +585,7 @@ function renderMain(state: State, actions: ViewActions): HTMLElement {
   main.append(workspace);
   if (historyPanel !== null) main.append(historyPanel);
   main.append(renderStatusBar(state));
+  main.append(renderSyncStatus(state));
   main.append(renderFloatingControls(state, actions));
   const outline = renderNoteOutline(state, actions);
   if (outline !== null) {

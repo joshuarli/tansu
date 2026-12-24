@@ -1150,8 +1150,11 @@ describe("real server harness", () => {
       await page.reload();
       await page.waitForSelector(".main");
       await expect.poll(() => page.locator("#editor-mount .cm-content").textContent()).toContain("written online");
+      await expect.poll(() => page.locator(".sync-status").innerText()).toBe("Offline");
       await replaceEditorContent(page, offline);
       await createCodeMirrorNote(page, "Acceptance Created Offline");
+      await expect.poll(() => page.locator(".sync-status").innerText())
+        .toBe("Offline · 2 notes changed only on this device");
       await page.reload();
       await page.waitForSelector(".main");
       await expect.poll(() => page.locator("#editor-mount .cm-content").textContent())
@@ -1164,6 +1167,7 @@ describe("real server harness", () => {
     await expect.poll(() => readVaultFile("acceptance-offline.md"), { timeout: 40_000 }).toBe(offline);
     await expect.poll(() => readVaultFile("acceptance-created-offline.md"), { timeout: 40_000 })
       .toContain("# Acceptance Created Offline");
+    await expect.poll(() => page.locator(".sync-status").isVisible()).toBeFalsy();
     await page.close();
   }, 120_000);
 

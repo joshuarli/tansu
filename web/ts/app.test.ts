@@ -252,6 +252,18 @@ describe("v2 desktop shell", () => {
       expect(client.bootstrap).toHaveBeenCalledTimes(2);
     });
 
+    it("shows changes that the server does not have until it has them", async () => {
+      const client = configureVault([note], openTab());
+      const { app, root } = mountApp();
+      await app.boot();
+      const notice = root.querySelector(".sync-status")!;
+      client.eventHandlers!.onSyncStatus!({ offline: true, unsentNotes: 1 });
+      expect(notice.textContent).toBe("Offline · 1 note changed only on this device");
+      client.eventHandlers!.onSyncStatus!({ offline: false, unsentNotes: 0 });
+      expect(notice.textContent).toBe("");
+      expect(root.querySelector(".sync-status")).toBe(notice);
+    });
+
     it("locks the shell when the event stream reports an expired session", async () => {
       const client = configureVault([note], openTab());
       const { app, root } = mountApp();

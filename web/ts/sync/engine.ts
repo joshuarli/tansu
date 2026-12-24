@@ -97,6 +97,13 @@ export class SyncEngine {
     return [...this.notes.values()].filter((note) => this.waiting.has(note.noteId) || this.busy.has(note.noteId));
   }
 
+  /** The number of notes with a change that the server has not confirmed, deleted notes included. */
+  unsentNotes(): number {
+    let count = 0;
+    for (const { local, sending } of this.notes.values()) if (local !== null || sending !== null) count += 1;
+    return count;
+  }
+
   /** Creates a note. Repeating a call with the same `noteId` changes nothing. */
   async create(path: string, text: string, noteId = this.options.newId()): Promise<string> {
     const hash = await canonicalSourceHash(text);
