@@ -158,7 +158,7 @@ describe("authenticated Chromium server", () => {
       await page.getByTitle("Register first passkey").click();
       expect((await enrollmentOptions).status()).toBe(200);
       expect((await enrollmentFinish).status()).toBe(200);
-      await page.waitForSelector(".main");
+      await page.waitForSelector(".main", { state: "attached" });
 
       const globalBootstrap = await page.evaluate(async () => {
         const response = await fetch("/api/v2/bootstrap");
@@ -227,20 +227,15 @@ describe("authenticated Chromium server", () => {
       });
       expect(csrfRejected).toBe(403);
 
-      await page.keyboard.press("Control+/");
-      await page.locator(".search-panel .command-input").fill("one");
-      await page.locator(".search-panel .search-result-row").first().waitFor();
-      await page.keyboard.press("Escape");
-      await page.locator(".search-panel").waitFor({ state: "detached" });
-      const desktopSize = page.viewportSize();
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page.locator(".phone-search").click();
       await page.locator(".recall input").fill("one");
       await page.locator(".recall-piece").first().waitFor();
-      await page.locator(".recall-close").click();
-      if (desktopSize !== null) await page.setViewportSize(desktopSize);
+      await page.keyboard.press("Control+p");
+      const searched = page.waitForResponse((response) => response.url().endsWith("/search"));
+      await page.locator(".command-input").fill("one");
+      expect((await searched).status()).toBe(200);
+      await page.keyboard.press("Escape");
 
-      await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+k`);
+      await page.keyboard.press("Control+p");
       await page.locator(".command-input").fill("Settings");
       await page.locator(".command-row", { hasText: "Settings" }).evaluate((row) => (row as HTMLElement).click());
       const logoutAfterEnrollment = page.waitForResponse((response) => response.url().endsWith("/api/v2/auth/logout"));
@@ -290,9 +285,9 @@ describe("authenticated Chromium server", () => {
       await page.getByTitle("Sign in with passkey").click();
       expect((await loginOptions).status()).toBe(200);
       expect((await loginFinish).status()).toBe(200);
-      await page.waitForSelector(".main");
+      await page.waitForSelector(".main", { state: "attached" });
 
-      await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+k`);
+      await page.keyboard.press("Control+p");
       await page.locator(".command-input").fill("Settings");
       await page.locator(".command-row", { hasText: "Settings" }).evaluate((row) => (row as HTMLElement).click());
       const logoutAfterLogin = page.waitForResponse((response) => response.url().endsWith("/api/v2/auth/logout"));

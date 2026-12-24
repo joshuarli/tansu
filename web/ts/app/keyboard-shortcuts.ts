@@ -18,8 +18,8 @@ export type KeyboardShortcut = {
 
 export const KEYBOARD_SHORTCUTS = [
   { action: "command.open", key: "p", modifiers: { ctrl: true }, label: "Ctrl+P", description: "Open command palette" },
-  { action: "command.open", key: "k", modifiers: { ctrl: true }, label: "Ctrl+K", description: "Open command palette" },
-  { action: "command.open", key: "k", modifiers: { meta: true }, label: "⌘K", description: "Open command palette" },
+  { action: "search", key: "k", modifiers: { ctrl: true }, label: "Ctrl+K", description: "Search notes" },
+  { action: "search", key: "k", modifiers: { meta: true }, label: "⌘K", description: "Search notes" },
   { action: "search", key: "/", modifiers: { ctrl: true }, label: "Ctrl+/", description: "Search notes" },
   { action: "search", key: "f", modifiers: { meta: true, shift: true }, label: "⌘⇧F", description: "Search notes" },
   { action: "find", key: "f", modifiers: { ctrl: true }, label: "Ctrl+F", description: "Find in current note" },

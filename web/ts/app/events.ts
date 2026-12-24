@@ -37,12 +37,8 @@ export type SettingsFormValue = {
 export type ViewEvent =
   | { type: "vault.switch"; vaultId: VaultId }
   | { type: "search.open" }
-  | { type: "search.overlayInput"; query: string }
-  | { type: "search.overlaySubmit" }
-  | { type: "search.historySelect"; query: string }
   | { type: "search.hitOpen"; hit: V2SearchHit }
   | { type: "search.recentOpen"; noteId: NoteId }
-  | { type: "search.recentMore" }
   | { type: "find.open" }
   | { type: "find.input"; query: string }
   | { type: "find.move"; direction: -1 | 1 }

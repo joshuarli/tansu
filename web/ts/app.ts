@@ -33,7 +33,6 @@ import type { EditorConfig } from "./editor/tansu-extensions.ts";
 import { resolveWikiTarget } from "./editor/wiki-target.ts";
 import { canonicalSourceHash } from "./source-hash.ts";
 import {
-  SEARCH_RECENT_ROWS,
   activeTab,
   createState,
   loadedDraft,
@@ -62,7 +61,6 @@ import type { OutlineHeading } from "./editor/source-navigation.js";
 
 const SESSION_SAVE_DELAY_MS = 250;
 const EDITOR_CAPTURE_DELAY_MS = 150;
-const MIN_SEARCH_QUERY_CHARS = 1;
 const SEARCH_DEBOUNCE_MS = 20;
 const COMMAND_SEARCH_LIMIT = 20;
 const ASSET_PREFETCH_CONCURRENCY = 4;
@@ -99,21 +97,6 @@ function savedTheme(): State["theme"] {
   return parseTheme(window.localStorage.getItem(THEME_STORAGE_KEY));
 }
 
-function markdownPreview(source: string): string {
-  const body = source.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
-  const paragraphs = body.split(/\r?\n(?:[ \t]*\r?\n)+/);
-  const paragraph = paragraphs.find((candidate) => {
-    const value = candidate.trim();
-    return value !== "" && !/^(?:#{1,6}\s|```|~~~|>|[-*+]\s|\d+[.)]\s|\|)/m.test(value);
-  });
-  return (paragraph ?? "")
-    .replace(/\r?\n/g, " ")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/[*_~`]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 type VaultClient = ReturnType<AppServices["api"]["forVault"]>;
 type ConflictOutcome = Extract<V2MutationOutcome, { state: "conflict" }>;
 type MutationTarget = { identity: ServerIdentity; client: VaultClient; tab: SavedTab; session: DocumentSession };
@@ -121,7 +104,6 @@ type MutationTarget = { identity: ServerIdentity; client: VaultClient; tab: Save
 export class TansuApp {
   private readonly state: State;
   private readonly workspaceId: WorkspaceId;
-  private readonly recentPreviews = new Map<string, string>();
   private identity: ServerIdentity | null = null;
   private readonly journal: JournalHandle;
   private vaultClient: ReturnType<AppServices["api"]["forVault"]> | null = null;
@@ -160,11 +142,17 @@ export class TansuApp {
     loadAsset: (name, signal) => this.openVaultClient().loadAsset(name, signal),
     look: (look) => this.runAsync(this.lookAt(look), "Open failed"),
     leave: () => this.backLevels.back(),
+    openActions: () => {
+      this.endRecall();
+      this.dispatch({ type: "command.open" });
+      this.dispatch({ type: "command.filter", query: ">" });
+    },
     onShown: (query, noteIds) => {
       this.recallShown = { query, noteIds };
       if (this.vaultClient !== null) this.continueHunt(this.vaultClient, query, noteIds);
     },
     onStartOver: () => this.finishHunt(null),
+    unsearchableNotes: () => this.state.boot?.searchStatus.unindexedOversizeNotes ?? 0,
     onFailure: (error) => {
       if (error instanceof V2ApiError && error.kind?.code === "auth_required") {
         this.runAsync(this.lockForAuthentication(), "Local recovery storage failed");
@@ -179,9 +167,9 @@ export class TansuApp {
   private recallSteps: Promise<void> = Promise.resolve();
   private openingTouch: number | undefined;
   private touchedMain: HTMLElement | null = null;
-  private searchOverlayRequestSeq = 0;
-  private searchOverlayTimer: number | undefined;
-  private searchOverlayAbort: AbortController | null = null;
+
+
+
   private revisionRequestToken = 0;
   private commandSearchSeq = 0;
   private commandSearchTimer: number | undefined;
@@ -235,7 +223,6 @@ export class TansuApp {
     const generation = ++this.bootGeneration;
     this.transitioningVault = true;
     this.state.imageUploads.clear();
-    this.cancelOverlaySearch();
     this.cancelCommandSearch();
     this.eventSubscription?.close();
     this.eventSubscription = null;
@@ -324,7 +311,6 @@ export class TansuApp {
     this.clearAssetScope();
     for (const tab of this.state.tabs) if (tab.kind === "saved") tab.session?.close();
     this.documents.disposeAll();
-    this.recentPreviews.clear();
     this.state.vault = nextIdentity.vaultId;
     this.state.serverInstanceId = global.serverInstanceId;
     this.identity = nextIdentity;
@@ -342,7 +328,7 @@ export class TansuApp {
     this.render();
     const active = activeTab(this.state);
     if (active !== undefined) await this.ensureTabLoaded(active);
-    else if (window.matchMedia(PHONE).matches) this.openRecall(false);
+    else this.showHome();
   }
 
   private async flushOutgoingWorkspace(identity: ServerIdentity): Promise<void> {
@@ -504,7 +490,6 @@ export class TansuApp {
   private adoptWorkspace(workspace: WorkspaceState): void {
     this.state.pinned = new Set(workspace.pinnedNoteIds.filter((id) => this.state.notes.has(id)));
     this.state.recent = workspace.recentNoteIds.filter((id) => this.state.notes.has(id));
-    this.state.searchHistory = workspace.searchHistory.slice(0, 100);
     this.state.tabs = workspace.tabs.map(tabFromWorkspace);
     this.state.closedTabs = workspace.closedTabs;
     const restoredActive = workspace.activeTab;
@@ -608,7 +593,12 @@ export class TansuApp {
         return;
       }
       const recallStep = this.state.recall?.step;
-      if (event.key === "Escape" && (recallStep === "choosing" || recallStep === "looking")) {
+      const isHome = recallStep === "choosing" && this.state.activeTab === null;
+      if (event.key === "Escape" && isHome && this.recallScreen.clear()) {
+        event.preventDefault();
+        return;
+      }
+      if (event.key === "Escape" && !isHome && (recallStep === "choosing" || recallStep === "looking")) {
         event.preventDefault();
         this.backLevels.back();
         return;
@@ -622,7 +612,7 @@ export class TansuApp {
       if (shortcut === undefined) return;
       event.preventDefault();
       event.stopPropagation();
-      if (recallStep === "choosing") {
+      if (recallStep === "choosing" && shortcut.action !== "help.open") {
         if (shortcut.action === "search") return;
         this.endRecall();
         this.render();
@@ -634,7 +624,7 @@ export class TansuApp {
         this.state.activeOverlay = "help";
         this.render();
       } else if (shortcut.action === "search") {
-        if (this.state.activeOverlay !== "search") this.dispatch({ type: "search.open" });
+        this.dispatch({ type: "search.open" });
       } else if (shortcut.action === "find") {
         this.dispatch({ type: "find.open" });
       } else {
@@ -699,7 +689,6 @@ export class TansuApp {
     this.cancelTagSuggestions();
     for (const timer of this.draftPromotionTimers.values()) window.clearTimeout(timer);
     this.draftPromotionTimers.clear();
-    this.cancelOverlaySearch();
     this.cancelCommandSearch();
     this.transitioningVault = false;
     ++this.bootGeneration;
@@ -818,7 +807,6 @@ export class TansuApp {
     tab.doc = outcome.current;
     tab.conflict = true;
     this.state.notes.set(tab.noteId, outcome.current.meta);
-    this.updatePreview(outcome.current);
     if (this.state.conflictDraft?.draft.noteId === tab.noteId &&
       this.state.conflictDraft.draft.draftId !== outcome.draft.draftId) {
       this.state.conflictDraft = null;
@@ -849,7 +837,6 @@ export class TansuApp {
       this.state.notes.delete(deletedNoteId);
       this.unresolvedConflicts.delete(toNoteId(deletedNoteId));
       this.state.recent = this.state.recent.filter((item) => item !== deletedNoteId);
-      this.evictNonRecentPreviews();
       await this.closeTab({ kind: "saved", noteId: toNoteId(deletedNoteId) }, "deleted");
     } else if (event.update.kind === "searchChanged" && this.state.boot !== null) {
       this.state.boot.searchStatus = { ...this.state.boot.searchStatus, dirty: event.update.dirty, degraded: event.update.degraded };
@@ -892,7 +879,6 @@ export class TansuApp {
         if (before.status === "saving" && before.phase === "pendingMaterialization") {
           materialization = this.documents.for(tab.noteId).track(session.resolvePendingMaterialization(document.meta));
         }
-        this.updatePreview(document);
       });
       if (materialization !== null) await materialization;
     } catch (error) {
@@ -916,7 +902,7 @@ export class TansuApp {
     if (recall !== null && (this.state.authRequired || this.state.boot === null ||
       recall.step !== "choosing" && !sameTabIdentity(recall.tab, this.state.activeTab))) this.endRecall();
     const recallStep = this.state.recall?.step;
-    if (this.state.activeOverlay !== "search" && this.state.activeOverlay !== "command" &&
+    if (this.state.activeOverlay !== "command" &&
       recallStep !== "choosing" && recallStep !== "looking") this.finishHunt(null);
     this.recallScreen.element.inert = recallStep !== "choosing";
     this.captureActiveEditor();
@@ -1233,7 +1219,6 @@ export class TansuApp {
           tab.selection = selectionWithin(tab.selection, document.content.length);
           if (checkpoint !== null) session.recover(document, checkpoint);
           else session.loaded(document, tab.selection);
-          this.updatePreview(document);
           const editor = tab.editorSession;
           if (editor !== null) this.editor?.reloadIfClean(editor, loadedDraft(tab) ?? document.content);
         })) return;
@@ -1339,7 +1324,6 @@ export class TansuApp {
       };
       this.state.notes.set(tab.noteId, tab.doc.meta);
       if (tab.editorSession !== null) this.editor?.markSaved(tab.editorSession, tab.editorRevision);
-      this.updatePreview(tab.doc);
     }
     if (wasSaving && value.status === "unavailable") this.notify("Save failed");
   }
@@ -1465,6 +1449,7 @@ export class TansuApp {
     this.render();
     if (wasActive) this.render();
     this.persistWorkspace();
+    if ((reason === "user" || reason === "deleted") && this.state.activeTab === null && this.state.recall === null) this.showHome();
   }
 
   private async manualSave(): Promise<void> {
@@ -1496,7 +1481,8 @@ export class TansuApp {
       closedTabs: this.state.closedTabs,
       pinnedNoteIds: [...this.state.pinned],
       recentNoteIds: this.state.recent,
-      searchHistory: this.state.searchHistory,
+      // Older versions, which a rollback can bring back, refuse a workspace without it.
+      searchHistory: [],
       savedAtMs: Date.now(),
     };
   }
@@ -1530,51 +1516,6 @@ export class TansuApp {
       this.workspaceTimer = undefined;
       void this.saveWorkspaceState(snapshot).catch(() => undefined);
     }, SESSION_SAVE_DELAY_MS);
-  }
-
-  private cancelOverlaySearch(): void {
-    this.searchOverlayRequestSeq += 1;
-    if (this.searchOverlayTimer !== undefined) window.clearTimeout(this.searchOverlayTimer);
-    this.searchOverlayTimer = undefined;
-    this.searchOverlayAbort?.abort();
-    this.searchOverlayAbort = null;
-  }
-
-  private scheduleOverlaySearch(): void {
-    this.cancelOverlaySearch();
-    if (this.disposed) return;
-    const request = this.searchOverlayRequestSeq;
-    const query = this.state.searchOverlayQuery.trim();
-    this.state.searchOverlayHits = null;
-    this.state.searchOverlayCoverage = null;
-    this.render();
-    if (query.length < MIN_SEARCH_QUERY_CHARS) return;
-    this.searchOverlayTimer = window.setTimeout(() => {
-      this.searchOverlayTimer = undefined;
-      this.runAsync(this.runOverlaySearch(request, query), "Search failed");
-    }, SEARCH_DEBOUNCE_MS);
-  }
-
-  private async runOverlaySearch(request: number, query: string): Promise<void> {
-    const client = this.vaultClient;
-    const serverIdentity = this.identity;
-    if (client === null || serverIdentity === null) return;
-    const abort = new AbortController();
-    this.searchOverlayAbort = abort;
-    try {
-      const response = await client.search({ query, mode: "default", limit: 50, overlays: this.searchOverlays() }, abort.signal);
-      if (request !== this.searchOverlayRequestSeq || this.state.activeOverlay !== "search" ||
-        !this.isCurrentVault(serverIdentity, client)) return;
-      this.state.searchOverlayHits = response.hits;
-      this.continueHunt(client, query, savedNoteIds(response.hits));
-      this.state.searchOverlayCoverage = response.overlayCoverage;
-      this.render();
-    } catch (error) {
-      if (abort.signal.aborted) return;
-      throw error;
-    } finally {
-      if (this.searchOverlayAbort === abort) this.searchOverlayAbort = null;
-    }
   }
 
   private cancelTagSuggestions(): void {
@@ -1669,6 +1610,7 @@ export class TansuApp {
 
   private scheduleCommandSearch(): void {
     this.cancelCommandSearch();
+    if (this.disposed) return;
     const { mode, text } = parsePaletteQuery(this.state.commandFilter);
     const query = text.trim();
     if (mode !== "notes" || query === "") {
@@ -1725,7 +1667,12 @@ export class TansuApp {
     return this.vaultClient;
   }
 
-  private openRecall(overNote: boolean): void {
+  /** Search is the home screen. A phone's keyboard would cover it, so it waits for a tap there. */
+  private showHome(): void {
+    this.openRecall({ overNote: false, focus: !window.matchMedia(PHONE).matches });
+  }
+
+  private openRecall({ overNote, focus }: { overNote: boolean; focus: boolean }): void {
     if (this.state.recall !== null) {
       if (this.state.recall.step === "opened") this.backLevels.back();
       return;
@@ -1738,7 +1685,7 @@ export class TansuApp {
     if (overNote) this.backLevels.push();
     this.root.append(this.recallScreen.element);
     this.recallScreen.element.inert = false;
-    this.recallScreen.open(overNote);
+    this.recallScreen.open({ overNote, focus });
     this.render();
   }
 
@@ -1799,6 +1746,13 @@ export class TansuApp {
     this.showPassage();
     const main = this.root.querySelector<HTMLElement>(".main");
     if (main !== null) this.runAsync(growFrom(main, look.origin), "Open failed");
+    if (look.accepted) {
+      this.openLookedNote();
+      this.runAsync(loaded.then(() => {
+        if (this.state.activeOverlay === null && this.state.recall?.step === "opened" &&
+          sameTabIdentity(this.state.activeTab, looking.tab)) this.editor?.focus();
+      }), "Open failed");
+    }
   }
 
   private showPassage(): void {
@@ -1898,9 +1852,7 @@ export class TansuApp {
     const atMs = Date.now();
     await this.openNote(noteId);
     this.finishHunt({ noteId, atMs });
-    if (this.state.activeOverlay === "command" || this.state.activeOverlay === "search") {
-      this.state.activeOverlay = null;
-    }
+    if (this.state.activeOverlay === "command") this.state.activeOverlay = null;
     this.overlayReturn = null;
     this.editor?.focus();
     this.render();
@@ -1908,7 +1860,6 @@ export class TansuApp {
 
   private refreshSearchResults(): void {
     if (this.state.activeOverlay === "command") this.scheduleCommandSearch();
-    if (this.state.activeOverlay === "search") this.scheduleOverlaySearch();
   }
 
   private async openSearchHit(hit: V2SearchHit): Promise<void> {
@@ -1958,8 +1909,7 @@ export class TansuApp {
     if (hit.sourceRange !== null) {
       this.editor?.revealSelection({ anchor: hit.sourceRange.startUtf16, head: hit.sourceRange.endUtf16 });
     }
-    if (this.state.activeOverlay === "search" || this.state.activeOverlay === "command" ||
-      this.state.activeOverlay === "find") {
+    if (this.state.activeOverlay === "command" || this.state.activeOverlay === "find") {
       this.state.activeOverlay = null;
     }
     this.overlayReturn = null;
@@ -2126,7 +2076,6 @@ export class TansuApp {
       if (wasActive) this.state.activeTab = { kind: "saved", noteId: saved.noteId };
     }
     tab.session = null;
-    this.updatePreview(document);
     this.state.noteDialog = null;
     this.render();
     const active = activeTab(this.state);
@@ -2306,7 +2255,6 @@ export class TansuApp {
     this.state.notes.delete(id);
     this.state.pinned.delete(id);
     this.state.recent = this.state.recent.filter((item) => item !== id);
-    this.evictNonRecentPreviews();
     this.state.noteDialog = null;
     this.render();
     await this.closeTab({ kind: "saved", noteId: id }, "deleted");
@@ -2512,7 +2460,6 @@ export class TansuApp {
       this.unresolvedConflicts.delete(tab.noteId);
       if (!tabIsCurrent()) return;
       this.state.notes.set(tab.noteId, document.meta);
-      this.updatePreview(document);
     } else if (response.outcome.state === "conflict") {
       session.reconcileMutationConflict(response.outcome);
       if (!this.isCurrentTab(tab, identity, client) || tab.session !== session) return;
@@ -2546,43 +2493,14 @@ export class TansuApp {
 
   private dispatch(event: ViewEvent): void {
     if (this.disposed || this.transitioningVault && event.type !== "vault.switch") return;
+    if (this.state.recall?.step === "choosing" && (event.type === "tab.activate" || event.type === "command.run")) this.endRecall();
     switch (event.type) {
       case "vault.switch": {
         this.runAsync(this.boot(event.vaultId), "Load failed", false);
         return;
       }
       case "search.open": {
-        if (window.matchMedia(PHONE).matches) {
-          this.openRecall(true);
-          return;
-        }
-        this.captureOverlayReturn();
-        this.clearFindHighlights();
-        this.state.activeOverlay = "search";
-        this.cancelOverlaySearch();
-        this.state.searchOverlayQuery = "";
-        this.state.searchOverlayHits = null;
-        this.state.searchOverlayCoverage = null;
-        this.state.searchRecentRows = SEARCH_RECENT_ROWS;
-        this.render();
-        return;
-      }
-      case "search.overlayInput": {
-        this.state.searchOverlayQuery = event.query;
-        this.scheduleOverlaySearch();
-        return;
-      }
-      case "search.overlaySubmit": {
-        const query = this.state.searchOverlayQuery.trim();
-        if (query.length < MIN_SEARCH_QUERY_CHARS) return;
-        this.state.searchHistory = [query, ...this.state.searchHistory.filter((item) => item !== query)].slice(0, 100);
-        this.scheduleWorkspaceSave();
-        this.render();
-        return;
-      }
-      case "search.historySelect": {
-        this.state.searchOverlayQuery = event.query;
-        this.scheduleOverlaySearch();
+        this.openRecall({ overNote: this.state.tabs.length > 0, focus: true });
         return;
       }
       case "search.hitOpen": {
@@ -2591,12 +2509,6 @@ export class TansuApp {
       }
       case "search.recentOpen": {
         this.runAsync(this.openRecentNote(event.noteId), "Open failed");
-        return;
-      }
-      case "search.recentMore": {
-        if (this.state.searchOverlayQuery.trim() !== "" || this.state.searchRecentRows >= this.state.notes.size) return;
-        this.state.searchRecentRows *= 2;
-        this.render();
         return;
       }
       case "find.open": {
@@ -3028,26 +2940,10 @@ export class TansuApp {
     this.assetScope.clear();
   }
 
-  private updatePreview({ meta, content }: V2NoteDocument): void {
-    if (this.state.recent.includes(meta.noteId)) this.recentPreviews.set(meta.noteId, markdownPreview(content));
-  }
-
   private touchRecent(id: string): void {
     if (!this.state.notes.has(id)) return;
     this.state.recent = [id, ...this.state.recent.filter((item) => item !== id)].slice(0, 50);
-    const document = tabById(this.state, id)?.doc;
-    if (document !== null && document !== undefined) {
-      this.recentPreviews.set(id, markdownPreview(document.content));
-    }
-    this.evictNonRecentPreviews();
     this.scheduleWorkspaceSave();
-  }
-
-  private evictNonRecentPreviews(): void {
-    const recent = new Set(this.state.recent);
-    for (const id of this.recentPreviews.keys()) {
-      if (!recent.has(id)) this.recentPreviews.delete(id);
-    }
   }
 
   private filteredCommands() {
@@ -3058,7 +2954,6 @@ export class TansuApp {
     return {
       dispatch: (event) => this.dispatch(event),
       commandItems: () => this.filteredCommands(),
-      recentPreview: (id) => this.recentPreviews.get(id) ?? null,
       findMatches: () => this.editor?.find(this.state.findQuery) ?? [],
       outline: () => this.editor?.outline() ?? { headings: [], complete: true },
       activeHeadingFrom: this.activeOutlineHeadingFrom,
@@ -3170,6 +3065,7 @@ export class TansuApp {
     this.state.conflictDraft = null;
     this.state.noteDialog = null;
     this.state.contextMenu = null;
+    if (this.state.activeTab === null && this.state.recall === null) this.showHome();
     this.render();
     this.restoreOverlayReturn();
   }

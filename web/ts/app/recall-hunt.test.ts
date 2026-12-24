@@ -29,14 +29,15 @@ describe("recall hunt", () => {
     });
   });
 
-  it("grows a face for each thing the hunt says, up to three", () => {
+  it("grows a face for each thing the hunt says, up to three, and always three on a wide screen", () => {
     const candidates = ["a", "b", "c", "d", "e"].map((id) => candidate(id));
-    const faces = (words: string, close = 0) => arrangeWall({
+    const faces = (words: string, close = 0, wide = false) => arrangeWall({
       words,
       close: Array.from({ length: close }, () => ({ noteId: "x", title: "X" })),
       dropped: [],
-    }, { candidates, words: [], probablyAbsent: false }).faces.length;
+    }, { candidates, words: [], probablyAbsent: false }, wide).faces.length;
     expect([faces("coffee"), faces("coffee brazil"), faces("coffee", 1), faces("a cup of coffee")]).toStrictEqual([1, 2, 2, 3]);
+    expect([faces("coffee", 0, true), faces("coffee brazil", 0, true)]).toStrictEqual([3, 3]);
   });
 
   it("mixes pictures with sentences and keeps a few words near the first face", () => {
@@ -44,7 +45,7 @@ describe("recall hunt", () => {
       candidates: ["a", "b", "c", "d", "e", "f", "g"].map((id) => candidate(id, `${id}.webp`)),
       words: ["one", "two", "three", "four", "five", "six"],
       probablyAbsent: true,
-    });
+    }, false);
     expect(wall.scraps.map(({ picture }) => picture?.text ?? null)).toStrictEqual(["b.webp", "c.webp", "d.webp", "e.webp", null, null]);
     expect([wall.narrowing.length, wall.looseWords, wall.absent]).toStrictEqual([4, ["five", "six"], true]);
   });

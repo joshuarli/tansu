@@ -4,7 +4,6 @@ import type {
   V2NoteMeta,
   V2RevisionDocument,
   V2RevisionMeta,
-  V2OverlayCoverage,
   V2SearchHit,
   V2VaultBootstrapResponse,
   V2VaultMeta,
@@ -18,7 +17,7 @@ import { toTabKey, type TabIdentity } from "./app/tab-identity.ts";
 import type { TagSuggestion } from "./app/tag-suggestions.ts";
 import type { WorkspaceTab } from "./app/workspace-store.ts";
 
-export const SEARCH_RECENT_ROWS = 100;
+
 
 declare const appBrand: unique symbol;
 
@@ -62,7 +61,7 @@ export type LocalDraftTab = TabFields & {
 
 export type Tab = SavedTab | LocalDraftTab;
 
-export type Overlay = "search" | "find" | "command" | "revisions" | "settings" | "help";
+export type Overlay = "find" | "command" | "revisions" | "settings" | "help";
 
 /**
  * Where the phone's search screen is. A note is only looked at until it is touched. Then it is
@@ -120,7 +119,6 @@ export type State = {
   notes: Map<string, V2NoteMeta>;
   pinned: Set<string>;
   recent: string[];
-  searchHistory: string[];
   tabs: Tab[];
   closedTabs: WorkspaceTab[];
   activeTab: TabIdentity | null;
@@ -128,10 +126,6 @@ export type State = {
   recall: RecallState | null;
   findQuery: string;
   findIndex: number;
-  searchOverlayQuery: string;
-  searchOverlayHits: V2SearchHit[] | null;
-  searchOverlayCoverage: V2OverlayCoverage | null;
-  searchRecentRows: number;
   commandFilter: string;
   commandHits: V2SearchHit[] | null;
   commandIndex: number;
@@ -166,7 +160,6 @@ export function createState(vault: VaultId): State {
     notes: new Map(),
     pinned: new Set(),
     recent: [],
-    searchHistory: [],
     tabs: [],
     closedTabs: [],
     activeTab: null,
@@ -174,10 +167,6 @@ export function createState(vault: VaultId): State {
     recall: null,
     findQuery: "",
     findIndex: 0,
-    searchOverlayQuery: "",
-    searchOverlayHits: null,
-    searchOverlayCoverage: null,
-    searchRecentRows: SEARCH_RECENT_ROWS,
     commandFilter: "",
     commandHits: null,
     commandIndex: 0,

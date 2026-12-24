@@ -134,7 +134,7 @@ describe("v2 desktop shell", () => {
       const search = async (query: string) => {
         const calls = client.search.mock.calls.length;
         if (root.querySelector(".command-panel") === null) {
-          window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, cancelable: true }));
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, cancelable: true }));
           await until(() => root.querySelector(".command-panel") !== null);
         }
         const input = root.querySelector<HTMLInputElement>(".command-input")!;
@@ -179,7 +179,7 @@ describe("v2 desktop shell", () => {
     });
   });
 
-  describe("the phone's search screen", () => {
+  describe("the search screen", () => {
     const lamp = noteMeta("lamp", "lamp.md", "Oil Lamp");
     const bread = noteMeta("bread", "bread.md", "Country Bread");
     const passage = { text: "The wick sticks out that spout.", sourceRange: { startUtf16: 2, endUtf16: 8 } };
@@ -188,8 +188,10 @@ describe("v2 desktop shell", () => {
       image: null, phrase: passage, source: null, missing: [],
     });
 
-    async function openPhone(seed: WorkspaceSeed | null = null) {
-      vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width") || query.includes("reduced-motion") }));
+    async function openScreen(seed: WorkspaceSeed | null = null, screen: "phone" | "desktop" = "phone") {
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query.includes("reduced-motion") || query.includes(screen === "phone" ? "max-width" : "min-width") || screen === "phone" && query.includes("coarse"),
+      }));
       vi.stubGlobal("history", { state: null, pushState: vi.fn(), go: vi.fn() });
       const client = configureVault([lamp, bread], seed);
       client.bootstrap.mockImplementation(async () => {
@@ -214,12 +216,12 @@ describe("v2 desktop shell", () => {
         await step("looking");
       };
       const goBack = () => window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
-      return { client, root, type, step, look, goBack };
+      return { app, client, root, type, step, look, goBack };
     }
 
     it("opens by itself when no note is open and leaves nothing behind after a look", async () => {
-      const { client, root, type, step, look } = await openPhone();
-      expect(root.querySelector(".recall-question")?.textContent).toBe("What do you remember?");
+      const { client, root, type, step, look } = await openScreen();
+      expect(root.querySelector<HTMLInputElement>(".recall input")?.placeholder).toBe("What do you remember?");
       await type("spout");
       expect(client.findClues.mock.calls[0]![0]).toStrictEqual({ fragments: ["spout"], close: [], dropped: [], limit: 10 });
       await look("Oil Lamp");
@@ -239,7 +241,7 @@ describe("v2 desktop shell", () => {
     });
 
     it("opens a note once it is touched and keeps the way back to the wall", async () => {
-      const { client, root, type, step, look, goBack } = await openPhone();
+      const { client, root, type, step, look, goBack } = await openScreen();
       await type("spout");
       await look("Oil Lamp");
       root.querySelector<HTMLElement>(".workspace")!.click();
@@ -260,7 +262,7 @@ describe("v2 desktop shell", () => {
     });
 
     it("does not open a note that was left right after a touch", async () => {
-      const { client, root, type, step, look } = await openPhone();
+      const { client, root, type, step, look } = await openScreen();
       await type("spout");
       await look("Oil Lamp");
       root.querySelector<HTMLElement>(".workspace")!.click();
@@ -272,7 +274,7 @@ describe("v2 desktop shell", () => {
     });
 
     it("keeps a note that is looked at again while the last look is put away", async () => {
-      const { root, type, step, look } = await openPhone();
+      const { root, type, step, look } = await openScreen();
       await type("spout");
       await look("Oil Lamp");
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
@@ -284,7 +286,7 @@ describe("v2 desktop shell", () => {
     });
 
     it("returns to the note it was opened over", async () => {
-      const { root, type, step, look, goBack } = await openPhone(workspaceSeed([
+      const { root, type, step, look, goBack } = await openScreen(workspaceSeed([
         { noteId: bread.noteId, title: bread.title, path: bread.path, cursorOffset: null, sourceMode: false },
       ], bread.noteId));
       expect(root.querySelector(".recall")).toBeNull();
@@ -301,7 +303,7 @@ describe("v2 desktop shell", () => {
     });
 
     it("sends kept and dropped notes with the next request and lets them be taken back", async () => {
-      const { client, root, type } = await openPhone();
+      const { client, root, type } = await openScreen();
       await type("spout");
       const press = async (title: string, key: string) => {
         const calls = client.findClues.mock.calls.length;
@@ -317,8 +319,75 @@ describe("v2 desktop shell", () => {
       expect(client.findClues.mock.lastCall![0]).toMatchObject({ close: [], dropped: ["bread"] });
     });
 
+    it("opens the first note for editing with Enter, before the pause in typing ends", async () => {
+      const { root, step } = await openScreen(null, "desktop");
+      const input = root.querySelector<HTMLInputElement>(".recall input")!;
+      expect(document.activeElement).toBe(input);
+      input.value = "spout";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.form!.requestSubmit();
+      await vi.advanceTimersByTimeAsync(400);
+      await step("opened");
+      expect(root.querySelector(".tab.active")?.getAttribute("title")).toBe("Oil Lamp");
+      await until(() => vi.mocked(editorMock.instances[0]?.focus)?.mock.calls.length === 1);
+    });
+
+    it("moves between the field and the scraps with the arrow keys", async () => {
+      const { root, type } = await openScreen(null, "desktop");
+      await type("spout");
+      const press = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      press("ArrowDown");
+      press("ArrowDown");
+      expect(document.activeElement?.getAttribute("title")).toBe("Country Bread");
+      press("ArrowUp");
+      press("ArrowUp");
+      expect(document.activeElement).toBe(root.querySelector(".recall input"));
+    });
+
+    it("is where the last closed tab leads, and Escape there empties the field first", async () => {
+      const { root, type } = await openScreen(workspaceSeed([
+        { noteId: bread.noteId, title: bread.title, path: bread.path, cursorOffset: null, sourceMode: false },
+      ], bread.noteId), "desktop");
+      expect(root.querySelector(".recall")).toBeNull();
+      root.querySelector<HTMLElement>(".tab-close")!.click();
+      await until(() => root.querySelector(".recall") !== null);
+      await type("spout");
+      const escape = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      escape();
+      expect(root.querySelector(".recall-wall")).toBeNull();
+      expect(root.textContent).not.toContain("Keyboard shortcuts");
+      escape();
+      expect(root.textContent).toContain("Keyboard shortcuts");
+      escape();
+      await flushAsync();
+      expect(root.querySelector(".recall")).not.toBeNull();
+    });
+
+    it("gives way to a tab that is clicked", async () => {
+      const { root, step } = await openScreen(workspaceSeed([
+        { noteId: bread.noteId, title: bread.title, path: bread.path, cursorOffset: null, sourceMode: false },
+      ], bread.noteId), "desktop");
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, cancelable: true }));
+      await step("choosing");
+      root.querySelector<HTMLElement>(".tab")!.click();
+      await until(() => root.querySelector(".recall") === null);
+      expect(root.querySelector(".tab.active")?.getAttribute("title")).toBe("Country Bread");
+    });
+
+    it("says how many notes are too large to search", async () => {
+      const { app, client, root, type } = await openScreen();
+      await type("spout");
+      expect(root.textContent).not.toContain("too large to search");
+      client.bootstrap.mockResolvedValue({
+        ...vaultBootstrap([lamp, bread]), searchStatus: { dirty: false, degraded: false, unindexedOversizeNotes: 3 },
+      });
+      await app.boot();
+      await type("spout");
+      expect(root.querySelector(".recall")?.textContent).toContain("3 notes are too large to search.");
+    });
+
     it("says so when the server does not answer", async () => {
-      const { client, root } = await openPhone();
+      const { client, root } = await openScreen();
       client.findClues.mockRejectedValue(new TypeError("Failed to fetch"));
       const input = root.querySelector<HTMLInputElement>(".recall input")!;
       input.value = "spout";
@@ -362,13 +431,13 @@ describe("v2 desktop shell", () => {
       await app.boot();
       client.eventHandlers!.onConflict!(found);
       await until(() => root.querySelector(".toast")?.textContent?.includes('"One" has a conflict to resolve') === true);
-      await runCommand(root, "search");
+      await openSearch(root);
       const input = root.querySelector<HTMLInputElement>(".command-input")!;
       input.value = "one";
       input.dispatchEvent(new Event("input", { bubbles: true }));
       await vi.advanceTimersByTimeAsync(60);
-      await until(() => root.querySelector(".search-panel .search-result-row") !== null);
-      root.querySelector<HTMLButtonElement>(".search-panel .search-result-row")!.click();
+      await until(() => root.querySelector(".palette-note-row") !== null);
+      root.querySelector<HTMLButtonElement>(".palette-note-row")!.click();
       await until(() => root.querySelector(".conflict-banner") !== null);
       expect(root.querySelector(".tab-conflict")).not.toBeNull();
     });
@@ -676,23 +745,24 @@ describe("v2 desktop shell", () => {
     expect(client.connectEvents).toHaveBeenCalledTimes(2);
   });
 
-  it("opens the command palette from Mod+K and closes it with Escape", async () => {
+  it("opens actions from a > in the search field and returns to search with Escape", async () => {
     configureVault([]);
     const { app, root } = mountApp();
     app.bindGlobalEvents();
     await app.boot();
 
-    const open = new KeyboardEvent("keydown", { key: "k", ctrlKey: true, cancelable: true });
-    window.dispatchEvent(open);
+    const field = root.querySelector<HTMLInputElement>(".recall input")!;
+    field.value = ">";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
     await flushAsync();
-    expect(open.defaultPrevented).toBeTruthy();
-    expect(root.querySelector(".command-panel")).not.toBeNull();
+    expect(root.querySelector<HTMLInputElement>(".command-panel .command-input")?.dataset["mode"]).toBe("actions");
 
     const close = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
     window.dispatchEvent(close);
     await flushAsync();
     expect(close.defaultPrevented).toBeTruthy();
     expect(root.querySelector(".command-panel")).toBeNull();
+    expect(root.querySelector(".recall")).not.toBeNull();
   });
 
   it("opens the command palette from Ctrl+P", async () => {
@@ -753,7 +823,7 @@ describe("v2 desktop shell", () => {
     expect(root.textContent).toContain("Keyboard shortcuts");
     expect(root.querySelectorAll(".overlay-backdrop")).toHaveLength(1);
 
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, cancelable: true }));
     await flushAsync();
     expect(root.querySelector(".command-panel")).not.toBeNull();
     expect(root.textContent).not.toContain("Keyboard shortcuts");
@@ -804,13 +874,14 @@ describe("v2 desktop shell", () => {
 
   it("closes a note context menu when the user clicks outside it", async () => {
     const note = noteMeta("note-1", "one.md", "One");
-    configureVault([note]);
+    configureVault([note], workspaceSeed([
+      { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: null, sourceMode: false },
+    ], note.noteId));
     const { app, root } = mountApp();
     app.bindGlobalEvents();
     await app.boot();
-    await openSearch(root);
-    const row = root.querySelector<HTMLElement>(".recent-search-result");
-    if (row === null) throw new Error("Expected a note row");
+    const row = root.querySelector<HTMLElement>(".tab");
+    if (row === null) throw new Error("Expected a tab");
 
     row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 20, clientY: 20 }));
     await flushAsync();
@@ -922,7 +993,7 @@ describe("v2 desktop shell", () => {
     await flushAsync();
 
     expect(root.querySelector(".find-bar")).not.toBeNull();
-    expect(root.querySelector(".search-panel")).toBeNull();
+    expect(root.querySelector(".command-palette-panel")).toBeNull();
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     await flushAsync();
     expect(editor.revealSelection).toHaveBeenCalledWith({ anchor: 5, head: 5 });
@@ -957,18 +1028,18 @@ describe("v2 desktop shell", () => {
     const { app, root } = mountApp();
     await app.boot();
     await openSearch(root);
-    const input = root.querySelector<HTMLInputElement>(".search-panel input")!;
+    const input = root.querySelector<HTMLInputElement>(".command-input")!;
     input.value = "one";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settleSearchDebounce();
-    await until(() => root.querySelector(".search-panel .search-result-row") !== null);
-    root.querySelector<HTMLButtonElement>(".search-panel .search-result-row")?.click();
+    await until(() => root.querySelector(".palette-note-row") !== null);
+    root.querySelector<HTMLButtonElement>(".palette-note-row")?.click();
     await flushAsync();
     await settleSearchDebounce();
     await until(() => client.search.mock.calls.length === 2);
 
     expect(editorMock.instances[0]?.revealSelection).not.toHaveBeenCalled();
-    expect(root.querySelector(".search-panel")).not.toBeNull();
+    expect(root.querySelector(".command-palette-panel")).not.toBeNull();
   });
 
   it("clamps an imported cursor after its note is shortened", async () => {
@@ -1551,12 +1622,12 @@ describe("v2 desktop shell", () => {
     const { app, root } = mountApp(createServices());
     await app.boot();
     await openSearch(root);
-    const overlay = root.querySelector<HTMLInputElement>(".search-panel .command-input")!;
+    const overlay = root.querySelector<HTMLInputElement>(".command-input")!;
     overlay.value = "two";
     overlay.dispatchEvent(new Event("input", { bubbles: true }));
     await settleSearchDebounce();
-    await until(() => root.querySelector(".search-result-row") !== null);
-    root.querySelector<HTMLButtonElement>(".search-result-row")!.click();
+    await until(() => root.querySelector(".palette-note-row") !== null);
+    root.querySelector<HTMLButtonElement>(".palette-note-row")!.click();
     await until(() => client.openNote.mock.calls.some(([id]) => id === two.noteId));
     await app.dispose();
     const workspaceWritesBeforeLoad = memory.workspaceWrites.length;
@@ -1622,7 +1693,7 @@ describe("v2 desktop shell", () => {
     const { app, root } = mountApp();
     await app.boot();
     await openSearch(root);
-    const input = root.querySelector<HTMLInputElement>(".search-panel .command-input")!;
+    const input = root.querySelector<HTMLInputElement>(".command-input")!;
     for (const query of ["a", "al", "alp"]) {
       input.value = query;
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -1641,22 +1712,6 @@ describe("v2 desktop shell", () => {
     await app.dispose();
   });
 
-  it("shows skipped draft coverage in note search", async () => {
-    const client = configureVault([]);
-    const partialCoverage = { status: "partial" as const, skippedNoteCount: 2 };
-    client.search.mockResolvedValueOnce(searchResponse([], partialCoverage));
-    const { app, root } = mountApp();
-    await app.boot();
-
-    await openSearch(root);
-    const overlaySearch = root.querySelector<HTMLInputElement>(".search-panel input")!;
-    overlaySearch.value = "alpha";
-    overlaySearch.dispatchEvent(new Event("input", { bubbles: true }));
-    await settleSearchDebounce();
-
-    expect(root.querySelector(".search-panel")?.textContent).toContain("Draft search skipped 2 drafts");
-  });
-
   it("shows recent notes first and searches from the first character", async () => {
     const source = "# Source\n";
     const note = { ...noteMeta("note-1", "folder/one.md", "One"), sourceHash: await canonicalSourceHash(source) };
@@ -1666,8 +1721,8 @@ describe("v2 desktop shell", () => {
     const { app, root } = mountApp();
     await app.boot();
     await openSearch(root);
-    expect(root.querySelector(".recent-search-result .search-result-title")?.textContent).toBe("One");
-    const overlay = root.querySelector<HTMLInputElement>(".search-panel .command-input")!;
+    expect(root.querySelector(".palette-note-row .palette-command-label")?.textContent).toBe("One");
+    const overlay = root.querySelector<HTMLInputElement>(".command-input")!;
     overlay.value = "o";
     overlay.dispatchEvent(new Event("input", { bubbles: true }));
     await settleSearchDebounce();
@@ -1676,51 +1731,9 @@ describe("v2 desktop shell", () => {
     overlay.dispatchEvent(new Event("input", { bubbles: true }));
     await settleSearchDebounce();
     expect(client.search).toHaveBeenCalledTimes(2);
-    root.querySelector<HTMLButtonElement>(".search-result-row")?.click();
+    root.querySelector<HTMLButtonElement>(".palette-note-row")?.click();
     await until(() => editorMock.instances[0]?.getSnapshot()?.source === "# Source\n");
     expect(client.openNote).toHaveBeenCalledWith(note.noteId, expect.any(AbortSignal));
-  });
-
-  it("adds more notes to the empty search as the list is scrolled", async () => {
-    configureVault(Array.from({ length: 250 }, (_, index) => noteMeta(`note-${index}`, `${index}.md`, `Note ${index}`)));
-    const { app, root } = mountApp();
-    await app.boot();
-    await openSearch(root);
-    const rows = () => root.querySelectorAll(".recent-search-result").length;
-    const scrollNearEnd = async () => {
-      const list = root.querySelector<HTMLElement>(".search-result-list")!;
-      Object.defineProperties(list, { clientHeight: { value: 400 }, scrollHeight: { value: 1_000 } });
-      list.dispatchEvent(new Event("scroll"));
-      await flushAsync();
-    };
-    expect(rows()).toBe(100);
-    const first = root.querySelector(".recent-search-result");
-    await scrollNearEnd();
-    await until(() => rows() === 200);
-    expect(root.querySelector(".recent-search-result")).toBe(first);
-
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
-    await until(() => root.querySelector(".search-panel") === null);
-    await openSearch(root);
-    expect(rows()).toBe(100);
-  });
-
-  it("evicts previews when notes leave the recent-note set", async () => {
-    const notes = Array.from({ length: 51 }, (_, index) => {
-      const number = String(index + 1).padStart(2, "0");
-      return noteMeta(`note-${number}`, `${number}.md`, `Note ${number}`);
-    });
-    configureVault(notes);
-    const { app } = mountApp();
-    await app.boot();
-
-    const openNote = (app as unknown as { openNote: (id: string) => Promise<void> }).openNote.bind(app);
-    for (const note of notes) await openNote(note.noteId);
-
-    const previews = (app as unknown as { recentPreviews: Map<string, string> }).recentPreviews;
-    expect(previews.size).toBe(50);
-    expect(previews.has(notes[0]!.noteId)).toBeFalsy();
-    expect(previews.has(notes[50]!.noteId)).toBeTruthy();
   });
 
   it("renames and pins locally, then deletes with a V2 precondition", async () => {
@@ -3733,20 +3746,20 @@ async function settleSearchDebounce(): Promise<void> {
   await flushAsync();
 }
 async function openSearch(root: HTMLElement): Promise<void> {
-  window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", ctrlKey: true, cancelable: true }));
-  await until(() => root.querySelector(".search-panel") !== null);
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, cancelable: true }));
+  await until(() => root.querySelector(".command-palette-panel") !== null);
 }
 async function openRecentNote(root: HTMLElement, title?: string): Promise<void> {
   await openSearch(root);
-  const row = [...root.querySelectorAll<HTMLButtonElement>(".recent-search-result")].find((candidate) =>
-    title === undefined || candidate.querySelector(".search-result-title")?.textContent === title
+  const row = [...root.querySelectorAll<HTMLButtonElement>(".palette-note-row")].find((candidate) =>
+    title === undefined || candidate.querySelector(".palette-command-label")?.textContent === title
   );
   if (row === undefined) throw new Error(`Recent note was not rendered: ${title ?? "first note"}`);
   row.click();
   await flushAsync();
 }
 async function runCommand(root: HTMLElement, query: string): Promise<void> {
-  window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, cancelable: true }));
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, cancelable: true }));
   await until(() => root.querySelector(".command-panel") !== null);
   const input = root.querySelector<HTMLInputElement>(".command-input");
   if (input === null) throw new Error("Command palette did not open");

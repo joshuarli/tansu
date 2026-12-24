@@ -16,13 +16,13 @@ import { excludedFoldersProblem, normalizeSettings, SETTINGS_LIMITS } from "./ap
 import { KEYBOARD_SHORTCUTS } from "./app/keyboard-shortcuts.ts";
 import { sameTabIdentity, type TabIdentity } from "./app/tab-identity.ts";
 import { paletteEntries, paletteRawQuery, parsePaletteQuery, type PaletteEntry, type PaletteMode } from "./app/commands.ts";
-import type { Settings, V2OverlayCoverage, V2RevisionMeta, V2SearchHit } from "./types.generated.ts";
+import type { Settings, V2RevisionMeta, V2SearchHit } from "./types.generated.ts";
 import type { FindMatch, Outline } from "./editor/source-navigation.js";
 
 export type ViewActions = {
   dispatch: (event: ViewEvent) => void;
   commandItems: () => CommandItem[];
-  recentPreview: (noteId: string) => string | null;
+
   findMatches: () => readonly FindMatch[];
   outline: () => Outline;
   activeHeadingFrom: number | null;
@@ -677,98 +677,6 @@ function renderOverlays(state: State, actions: ViewActions): HTMLElement {
     host.append(el("div", "workspace-ownership", ...controls));
   }
   if (state.activeOverlay === "command") host.append(backdrop(actions), renderCommandPalette(state, actions));
-  if (state.activeOverlay === "search") {
-    const input = document.createElement("input");
-    input.className = "command-input";
-    input.dataset["key"] = "search-overlay";
-    input.value = state.searchOverlayQuery;
-    input.placeholder = "Search notes";
-    input.addEventListener("input", () => {
-      actions.dispatch({ type: "search.overlayInput", query: input.value });
-    });
-    const list = el("div", "command-list search-result-list");
-    list.dataset["key"] = "search-results";
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") actions.dispatch({ type: "search.overlaySubmit" });
-    });
-    list.addEventListener("scroll", (event) => {
-      const shown = event.currentTarget;
-      if (shown instanceof HTMLElement && shown.scrollHeight - shown.scrollTop < 3 * shown.clientHeight) {
-        actions.dispatch({ type: "search.recentMore" });
-      }
-    }, { passive: true });
-    const query = state.searchOverlayQuery.trim();
-    if (query !== "") {
-      const hits = state.searchOverlayHits ?? [];
-      for (const hit of hits) {
-        list.append(searchHitRow(hit, actions, state));
-      }
-      if (state.searchOverlayHits === null) list.append(span("Searching…", "search-status"));
-      if (state.searchOverlayHits !== null && hits.length === 0) {
-        list.append(el(
-          "div",
-          "empty-panel search-empty",
-          el("strong", "search-empty-heading", `No results for “${state.searchOverlayQuery.trim()}”`),
-          el("span", "search-empty-message", "Try a different word or phrase."),
-        ));
-      }
-      const coverage = draftCoverageMessage(state.searchOverlayCoverage);
-      if (coverage !== null) list.append(coverage);
-      const unindexed = state.boot?.searchStatus.unindexedOversizeNotes ?? 0;
-      if (unindexed > 0) {
-        list.append(span(
-          unindexed === 1 ? "1 note is too large to search." : `${unindexed} notes are too large to search.`,
-          "search-status search-unindexed",
-        ));
-      }
-    } else {
-      const recentNotes = recentNoteIds(state).flatMap((noteId) => {
-        const note = state.notes.get(noteId);
-        return note === undefined ? [] : [note];
-      });
-      for (const [index, note] of recentNotes.slice(0, state.searchRecentRows).entries()) {
-        const row = button(
-          "",
-          note.path,
-          () => actions.dispatch({ type: "search.recentOpen", noteId: toNoteId(note.noteId) }),
-          "command-row search-result-row recent-search-result",
-        );
-        row.dataset["key"] = `search-recent:${note.noteId}`;
-        row.dataset["noteId"] = note.noteId;
-        if (index === 0) row.classList.add("selected");
-        row.addEventListener("contextmenu", (event) => {
-          event.preventDefault();
-          actions.dispatch({
-            type: "context.open",
-            noteId: toNoteId(note.noteId),
-            x: event.clientX,
-            y: event.clientY,
-          });
-        });
-        row.append(searchResultHeading(note.title, note.updatedAtMs));
-        row.append(span(actions.recentPreview(note.noteId) ?? note.path, "recent-note-detail"));
-        list.append(row);
-      }
-      if (recentNotes.length === 0) list.append(span("No notes in this vault yet.", "search-status"));
-      if (state.searchHistory.length > 0 && recentNotes.length <= state.searchRecentRows) {
-        list.append(el("div", "search-history-heading", "Recent searches"));
-        for (const query of state.searchHistory) {
-          list.append(button(query, `Search for ${query}`, () => actions.dispatch({ type: "search.historySelect", query }), "search-history-row"));
-        }
-      }
-    }
-    const searchField = el("div", "search-field", input);
-    searchField.dataset["key"] = "search-field";
-    const panel = el(
-      "div",
-      "command-panel search-panel",
-      searchField,
-      list,
-    );
-    panel.dataset["key"] = "modal:search";
-    host.append(backdrop(actions), panel);
-    focusOnOpen(input);
-  }
   if (state.activeOverlay === "settings" && state.boot !== null) {
     host.append(backdrop(actions), renderSettingsPanel(state.boot.settings, state.storagePersisted, actions));
   }
@@ -1338,174 +1246,6 @@ function renderContextMenu(state: State, actions: ViewActions): HTMLElement {
   return menu;
 }
 
-function searchHitRow(hit: V2SearchHit, actions: ViewActions, state: State): HTMLElement {
-  const identity = hit.identity;
-  const updatedAtMs = searchHitUpdatedAtMs(identity, state);
-  if (identity.kind === "newLocalDraft") {
-    const row = button(
-      "",
-      hit.path || hit.title,
-      () => actions.dispatch({ type: "search.hitOpen", hit }),
-      "command-row search-result-row local-search-result",
-    );
-    row.dataset["key"] = `local-draft:${identity.localId}`;
-    row.append(searchResultHeading(hit.title, updatedAtMs), renderSnippet(hit));
-    return row;
-  }
-  const row = button(
-    "",
-    hit.path,
-    () => actions.dispatch({ type: "search.hitOpen", hit }),
-    "command-row search-result-row",
-  );
-  row.dataset["key"] = `search:${identity.kind}:${identity.noteId}`;
-  row.append(searchResultHeading(hit.title, updatedAtMs), span(hit.path, "search-result-path"));
-  row.append(renderScore(hit), renderSnippet(hit));
-  return row;
-}
-
-function searchHitUpdatedAtMs(identity: V2SearchHit["identity"], state: State): number {
-  if (identity.kind === "newLocalDraft") {
-    const tab = state.tabs.find((candidate) =>
-      candidate.kind === "local-draft" && candidate.localDraftId === identity.localId
-    );
-    return tab?.kind === "local-draft" ? tab.session?.state.updatedAtMs ?? Date.now() : Date.now();
-  }
-  const tab = state.tabs.find((candidate) => candidate.kind === "saved" && candidate.noteId === identity.noteId);
-  return state.notes.get(identity.noteId)?.updatedAtMs ?? tab?.doc?.meta.updatedAtMs ?? Date.now();
-}
-
-function searchResultHeading(title: string, updatedAtMs: number): HTMLElement {
-  return el("div", "search-result-heading", span(title, "search-result-title"), renderNoteAge(updatedAtMs));
-}
-
-function renderNoteAge(updatedAtMs: number): HTMLElement {
-  const elapsed = Math.max(1000, Date.now() - updatedAtMs);
-  const units = [
-    { label: "y", name: "year", milliseconds: 365 * 24 * 60 * 60 * 1000 },
-    { label: "mo", name: "month", milliseconds: 30 * 24 * 60 * 60 * 1000 },
-    { label: "w", name: "week", milliseconds: 7 * 24 * 60 * 60 * 1000 },
-    { label: "d", name: "day", milliseconds: 24 * 60 * 60 * 1000 },
-    { label: "h", name: "hour", milliseconds: 60 * 60 * 1000 },
-    { label: "m", name: "minute", milliseconds: 60 * 1000 },
-    { label: "s", name: "second", milliseconds: 1000 },
-  ];
-  let unitIndex = units.findIndex((unit) => elapsed >= unit.milliseconds);
-  if (unitIndex === -1) unitIndex = units.length - 1;
-  const fallbackUnit = units[units.length - 1];
-  if (fallbackUnit === undefined) throw new Error("Note age units are empty");
-  let unit = units[unitIndex] ?? fallbackUnit;
-  let amount = Math.max(1, Math.round(elapsed / unit.milliseconds));
-  while (unitIndex > 0) {
-    const nextUnit = units[unitIndex - 1];
-    if (nextUnit === undefined) break;
-    if (amount < Math.round(nextUnit.milliseconds / unit.milliseconds)) break;
-    unit = nextUnit;
-    unitIndex -= 1;
-    amount = Math.max(1, Math.round(elapsed / unit.milliseconds));
-  }
-  const age = el("time", `note-age note-age-${unit.label}`, `${amount}${unit.label}`);
-  const date = new Date(updatedAtMs);
-  if (!Number.isNaN(date.valueOf())) age.dateTime = date.toISOString();
-  age.setAttribute("aria-label", `${amount} ${unit.name}${amount === 1 ? "" : "s"} ago`);
-  return age;
-}
-
-function draftCoverageMessage(coverage: V2OverlayCoverage | null): HTMLElement | null {
-  if (coverage?.status !== "partial") return null;
-  const count = coverage.skippedNoteCount;
-  return span(`Draft search skipped ${count} ${count === 1 ? "draft" : "drafts"}`, "empty-outline");
-}
-
-function renderScore(hit: V2SearchHit): HTMLElement {
-  return el("span", "search-score", hit.score.toPrecision(3));
-}
-
-function renderSnippet(hit: V2SearchHit): HTMLElement {
-  const element = el("span", "search-snippet");
-  const { text, ranges } = searchSnippetContext(hit);
-  let offset = 0;
-  for (const range of ranges) {
-    if (range.startUtf16 < offset || range.endUtf16 > text.length) {
-      continue;
-    }
-    element.append(document.createTextNode(text.slice(offset, range.startUtf16)));
-    element.append(el("mark", "", text.slice(range.startUtf16, range.endUtf16)));
-    offset = range.endUtf16;
-  }
-  element.append(document.createTextNode(text.slice(offset)));
-  return element;
-}
-
-function searchSnippetContext(hit: V2SearchHit): {
-  text: string;
-  ranges: V2SearchHit["excerptRanges"];
-} {
-  const source = hit.excerpt;
-  const firstLineBreak = /\r?\n/.exec(source);
-  let start = 0;
-  if (firstLineBreak !== null) {
-    const headingEnd = firstLineBreak.index;
-    const heading = source.slice(0, headingEnd).replace(/^…/, "").trim().replace(/^#{1,6}\s+/, "");
-    if (heading === hit.title) {
-      start = headingEnd + firstLineBreak[0].length;
-      while (source[start] === "\n" || source[start] === "\r") start += 1;
-    }
-  }
-
-  const firstMatch = hit.excerptRanges.find((range) => range.startUtf16 >= start);
-  if (firstMatch !== undefined) {
-    const paragraphSeparators = [...source.slice(start, firstMatch.startUtf16).matchAll(/\r?\n[ \t]*\r?\n/g)];
-    const lastSeparator = paragraphSeparators.at(-1);
-    if (lastSeparator !== undefined) {
-      start += lastSeparator.index + lastSeparator[0].length;
-    }
-    const afterMatch = source.slice(firstMatch.endUtf16);
-    const separator = /\r?\n[ \t]*\r?\n/.exec(afterMatch);
-    if (separator !== null) {
-      const end = firstMatch.endUtf16 + separator.index;
-      return normalizeSnippet(source, hit.excerptRanges, start, end);
-    }
-  }
-  return normalizeSnippet(source, hit.excerptRanges, start, source.length);
-}
-
-function normalizeSnippet(
-  source: string,
-  ranges: V2SearchHit["excerptRanges"],
-  start: number,
-  end: number,
-): {
-  text: string;
-  ranges: V2SearchHit["excerptRanges"];
-} {
-  const original = source.slice(start, end);
-  const offsets = Array.from<number | undefined>({ length: original.length + 1 });
-  let text = "";
-  let index = 0;
-  while (index < original.length) {
-    if (original[index] === "\n" || original[index] === "\r") {
-      const lineBreakStart = index;
-      while (original[index] === "\n" || original[index] === "\r") index += 1;
-      if (text.length > 0 && !text.endsWith("\n")) text += "\n";
-      for (let offset = lineBreakStart; offset <= index; offset += 1) offsets[offset] = text.length;
-    } else {
-      offsets[index] = text.length;
-      text += original[index];
-      index += 1;
-      offsets[index] = text.length;
-    }
-  }
-  offsets[original.length] = text.length;
-  const normalizedRanges = ranges
-    .filter((range) => range.startUtf16 >= start && range.endUtf16 <= end)
-    .map((range) => ({
-      startUtf16: offsets[range.startUtf16 - start] ?? 0,
-      endUtf16: offsets[range.endUtf16 - start] ?? text.length,
-    }));
-  return { text, ranges: normalizedRanges };
-}
-
 function input(
   title: string,
   value: string,
@@ -1529,11 +1269,6 @@ function input(
 
 function emptyState(): HTMLElement {
   return el("div", "empty-state", el("div", "empty-title", "No note selected"));
-}
-
-function recentNoteIds(state: State): string[] {
-  const ids = new Set(state.recent);
-  return [...state.recent, ...[...state.notes.keys()].filter((noteId) => !ids.has(noteId))];
 }
 
 function closeButton(tab: TabIdentity, actions: ViewActions, beforeClose?: () => void): HTMLElement {
