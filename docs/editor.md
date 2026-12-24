@@ -82,6 +82,9 @@ refreshes both image types. Without a resolver, wiki image syntax remains source
 and standard Markdown image URLs pass through unchanged. Live callouts use
 default icons. `calloutIcons` overrides individual types.
 
+The app looks for an image named without a folder, such as `![[photo.webp]]`, in
+`z-images/`.
+
 The app uses `EditorHandle.visibleWikiImageNames()` to prefetch wiki images in
 the current viewport before other note images. It reads positions from the
 document, so it can choose images before their widgets render.

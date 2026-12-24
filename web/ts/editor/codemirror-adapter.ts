@@ -256,7 +256,7 @@ export type EditorHandle = {
   scrollByWheel(delta: Pick<WheelEvent, "deltaY" | "deltaMode">): boolean;
   find(query: string): readonly FindMatch[];
   setFindHighlights(highlights: { matches: readonly FindMatch[]; selected: FindMatch | null }): void;
-  revealFindMatch(match: FindMatch): boolean;
+  revealFindMatch(match: FindMatch, place?: "nearest" | "center"): boolean;
   outline(): Outline;
   formatSelection(command: FormatCommand): void;
   addTag(tag: string): Promise<AddTagOutcome>;
@@ -1406,11 +1406,11 @@ export function createCodeMirrorEditor(container: HTMLElement, initialConfig: Ed
       });
     },
 
-    revealFindMatch(match) {
+    revealFindMatch(match, place = "nearest") {
       const data = ensureActive();
       if (data === null || match.from < 0 || match.to > data.state.doc.length || match.from > match.to) return false;
       view.dispatch({
-        effects: EditorView.scrollIntoView(match.from, { y: "nearest" }),
+        effects: EditorView.scrollIntoView(match.from, { y: place }),
       });
       return true;
     },

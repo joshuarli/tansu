@@ -341,6 +341,13 @@ function renderFloatingControls(state: State, actions: ViewActions): HTMLElement
   return el("div", "floating-controls", renderVaultPicker(state, actions), readingButton, themeButton);
 }
 
+function renderPhoneSearch(actions: ViewActions): HTMLElement {
+  const search = button("", "Search notes", () => actions.dispatch({ type: "search.open" }), "phone-search");
+  search.setAttribute("aria-label", search.title);
+  search.append(controlIcon(["M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z", "M16 16l4.5 4.5"]));
+  return search;
+}
+
 function controlIcon(paths: string[]): SVGSVGElement {
   const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   icon.setAttribute("viewBox", "0 0 24 24");
@@ -431,6 +438,7 @@ function renderMain(state: State, actions: ViewActions): HTMLElement {
       .join(" "),
   );
   if (active !== undefined) main.classList.add("has-article-layout");
+  if (state.recall !== null) main.classList.add(`recall-${state.recall.step}`);
   if (historyPanel !== null) main.classList.add("has-history-edge");
   const tabs = el("div", "tabs");
   for (const tab of state.tabs) {
@@ -587,6 +595,7 @@ function renderMain(state: State, actions: ViewActions): HTMLElement {
   main.append(renderStatusBar(state));
   main.append(renderSyncStatus(state));
   main.append(renderFloatingControls(state, actions));
+  main.append(renderPhoneSearch(actions));
   const outline = renderNoteOutline(state, actions);
   if (outline !== null) {
     main.append(outline);

@@ -1,0 +1,404 @@
+.phone-search {
+  display: none;
+}
+
+@media (max-width: 539px) {
+  .phone-search {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    display: grid;
+    place-items: center;
+    width: 52px;
+    height: 52px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--color-bg-elevated);
+    box-shadow: var(--shadow-floating);
+    color: var(--color-text);
+  }
+
+  .phone-search svg {
+    width: 24px;
+    height: 24px;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-width: 2;
+  }
+}
+
+.main.recall-choosing {
+  visibility: hidden;
+}
+
+.main.recall-looking .topbar,
+.main.recall-looking .floating-controls,
+.main.recall-looking .phone-search {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.main.recall-looking,
+.main.recall-opened,
+.main.recall-looking .cm-scroller,
+.main.recall-opened .cm-scroller {
+  touch-action: pan-y;
+}
+
+.main.recall-looking .cm-atomic-find-match-active {
+  background: var(--color-marker);
+}
+
+.main.recall-held {
+  border-radius: 24px;
+  overflow: hidden;
+  box-shadow: var(--shadow-floating);
+}
+
+.recall {
+  position: fixed;
+  top: var(--recall-top, 0);
+  right: 0;
+  left: 0;
+  z-index: var(--layer-behind);
+  display: flex;
+  flex-direction: column;
+  height: var(--recall-height, 100dvh);
+  background: var(--color-bg-soft);
+  color: var(--color-text);
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.recall button {
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.recall-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 16px;
+}
+
+.recall-chips {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.recall .recall-chip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  max-width: 212px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  background: var(--color-text);
+  color: var(--color-bg);
+  white-space: nowrap;
+}
+
+.recall .recall-chip-close {
+  background: var(--color-link);
+}
+
+.recall-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recall .recall-close {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: var(--color-text-muted);
+  font-size: 24px;
+  text-align: center;
+}
+
+.recall-stage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.recall-question {
+  margin: auto 0 0;
+  padding: 24px;
+  font: 400 28px/1.25 var(--font-voice);
+}
+
+.recall-message,
+.recall-absent {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.recall-message {
+  padding: 8px 20px;
+}
+
+.recall-wall {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: hidden auto;
+  padding: 4px 12px 16px;
+}
+
+.recall-wall > * {
+  flex: none;
+}
+
+.recall-columns {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.recall-column {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.recall .recall-piece,
+.recall-ghost {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  background: var(--color-scrap);
+  color: var(--color-text);
+  font-size: 16px;
+  text-align: left;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.recall-piece.recall-leaving {
+  transition: transform 180ms ease-out;
+}
+
+.recall-ghost {
+  position: fixed;
+  margin: 0;
+  border: 0;
+  pointer-events: none;
+}
+
+.recall-piece.recall-scrap {
+  border-radius: 4px;
+}
+
+.recall-piece.recall-face {
+  display: flex;
+  border-radius: 16px;
+}
+
+.recall-quote {
+  display: -webkit-box;
+  overflow: hidden;
+  font-family: var(--font-voice);
+  line-height: 1.34;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.recall-said {
+  padding: 12px;
+}
+
+.recall-said .recall-quote {
+  -webkit-line-clamp: 7;
+}
+
+.recall-face-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  justify-content: center;
+  min-width: 0;
+  padding: 16px;
+  color: var(--color-text-muted);
+  font-size: 14px;
+}
+
+.recall-face-body .recall-quote {
+  color: var(--color-text);
+  font-size: 18px;
+}
+
+.recall-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recall-piece mark {
+  border-radius: 2px;
+  background: var(--color-marker);
+  color: inherit;
+}
+
+.recall-picture {
+  overflow: hidden;
+  background: var(--color-bg-hover);
+}
+
+.recall-picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.recall-scrap .recall-picture {
+  min-height: 80px;
+  max-height: 232px;
+}
+
+.recall-face .recall-picture {
+  position: relative;
+  flex: 0 0 40%;
+  min-height: 152px;
+}
+
+.recall-face .recall-picture img {
+  position: absolute;
+  inset: 0;
+}
+
+.recall-piece[data-pull="close"]::after,
+.recall-piece[data-pull="drop"]::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  padding: 8px 16px;
+  border-radius: var(--radius-pill);
+  background: var(--color-text);
+  color: var(--color-bg);
+  font-weight: 600;
+  white-space: nowrap;
+  translate: -50% -50%;
+}
+
+.recall-piece[data-pull="close"]::after {
+  background: var(--color-link);
+  content: "More like this";
+}
+
+.recall-piece[data-pull="drop"]::after {
+  content: "Not this";
+}
+
+.recall-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 20px;
+}
+
+.recall .recall-word {
+  min-height: 44px;
+  padding: 0 4px;
+  color: var(--color-link);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.recall-foot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 16px 12px;
+}
+
+.recall-hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 15px;
+}
+
+.recall-field {
+  display: flex;
+  align-items: center;
+  height: 52px;
+  padding: 0 4px 0 20px;
+  border-radius: var(--radius-pill);
+  background: var(--color-scrap);
+  box-shadow: 0 0 0 1px var(--color-border);
+}
+
+.recall-field:focus-within {
+  outline: 2px solid var(--color-link);
+}
+
+.recall-field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font-size: 17px;
+}
+
+.recall-field input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.recall-field input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.recall .recall-restart {
+  height: 44px;
+  padding: 0 16px;
+  color: var(--color-text-muted);
+}
+
+.recall [hidden] {
+  display: none;
+}
+
+:root {
+  view-transition-name: none;
+}
+
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-group(*) {
+  animation-duration: 300ms;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}

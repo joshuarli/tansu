@@ -734,10 +734,10 @@ describe("real server harness", () => {
       return results.hits.some((hit) => hit.path === "quasar-support.md");
     }).toBeTruthy();
     const page = await newLoggedPage();
-    await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(baseUrl);
     await page.waitForSelector(".main");
     await openSearchNote(page, "quasar current");
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "Suggest tags", exact: true })
       .evaluate((button) => (button as HTMLButtonElement).click());
     await expect.poll(() => page.locator('[title="Add tag systems"]').isVisible()).toBeTruthy();
@@ -752,12 +752,78 @@ describe("real server harness", () => {
     expect(document.content.endsWith(body)).toBeTruthy();
     await page.reload();
     await page.waitForSelector(".main");
-    await openSearchNote(page, "quasar current");
     await page.getByRole("button", { name: "Suggest tags", exact: true })
       .evaluate((button) => (button as HTMLButtonElement).click());
     await expect.poll(() => page.locator(".note-tag").allTextContents()).toContain("systems");
     await page.close();
   }, 120_000);
+
+  it("finds a note on a phone, looks at it, and starts editing where it is tapped", async () => {
+    const sentence = "The brass quillon lantern hums beside the harbour wall every winter evening.";
+    const filler = Array.from({ length: 40 }, (_, index) => `Paragraph ${index} keeps the sentence far down the note.`).join("\n\n");
+    for (const [path, content] of [
+      ["harbour.md", `# Harbour\n\n${filler}\n\n${sentence}\n\n${filler}\n`],
+      ["quillon.md", "# Quillon\n\n![[sample.webp]]\n\nA quillon is the arm of a sword guard.\n"],
+    ] as const) {
+      const response = await v2Request(vaultOneId, "/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mutationId: randomUUID(), path, content, sourceHash: await canonicalSourceHash(content) }),
+      });
+      expect(response.ok).toBeTruthy();
+    }
+    await expect.poll(async () => {
+      const response = await v2Request(vaultOneId, "/search", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: "quillon", mode: "default", limit: 10, overlays: [] }),
+      });
+      return (await response.json() as { hits: unknown[] }).hits.length;
+    }).toBe(2);
+
+    const page = await browser!.newPage({ serviceWorkers: "block", viewport: { width: 390, height: 844 }, hasTouch: true });
+    await page.goto(baseUrl);
+    await page.getByText("What do you remember?").waitFor();
+    await page.locator(".recall input").fill("quillon lantern");
+    const harbour = page.locator('.recall-piece[title="Harbour"]');
+    await harbour.waitFor();
+    await expect(harbour.textContent()).resolves.toContain(sentence);
+    await page.waitForFunction(() => {
+      const picture = document.querySelector<HTMLImageElement>(".recall-picture img");
+      return picture?.complete === true && picture.naturalWidth > 0;
+    });
+
+    const passage = page.locator(".main.recall-looking .cm-atomic-find-match-active").first();
+    await harbour.tap();
+    await expect.poll(() => passage.textContent()).toContain("brass quillon");
+    await expect.poll(() => page.locator(".main").evaluate((main) => main.getAnimations().length)).toBe(0);
+    await page.goBack();
+    await page.waitForSelector(".main.recall-choosing", { state: "attached" });
+    await expect.poll(() => page.locator(".tab").count()).toBe(0);
+
+    await harbour.tap();
+    await passage.waitFor();
+    await expect.poll(() => page.locator(".main").evaluate((main) => main.getAnimations().length)).toBe(0);
+    const line = await passage.evaluate((element) => {
+      const box = element.getClientRects()[0];
+      if (box === undefined) throw new Error("the passage is not drawn");
+      return { x: box.x, y: box.y, height: box.height };
+    });
+    expect(line.y).toBeGreaterThan(62);
+    expect(line.y + line.height).toBeLessThan(844);
+    await page.touchscreen.tap(line.x + 90, line.y + line.height / 2);
+    await page.waitForSelector(".main.recall-opened");
+    const cursor = await page.locator("#editor-mount .cm-cursor-primary").boundingBox();
+    expect(Math.abs((cursor?.x ?? 0) - line.x - 90)).toBeLessThan(16);
+    expect(Math.abs((cursor?.y ?? 0) - line.y)).toBeLessThan(line.height);
+    await page.goBack();
+    await page.waitForSelector(".main.recall-choosing", { state: "attached" });
+    await expect(page.locator(".tab").count()).resolves.toBe(1);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).resolves.toBeTruthy();
+    }
+    await page.close();
+  });
 
   it("restores revisions and serves vault-scoped image assets", async () => {
     const page = await newLoggedPage();

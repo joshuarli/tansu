@@ -2,7 +2,12 @@ import { commandItems, paletteEntries, parsePaletteQuery } from "./app/commands.
 import type * as TagFeature from "./app/tag-feature.ts";
 import { keyboardShortcutFor } from "./app/keyboard-shortcuts.ts";
 import type { CommandId, SettingsFormValue, ViewEvent } from "./app/events.ts";
-import { withShownResults } from "./app/search-hunt.ts";
+import { savedNoteIds, withShownResults } from "./app/search-hunt.ts";
+import { assetName, decodedPath, embeddedAssetNames } from "./app/asset-names.ts";
+import { BackLevels } from "./app/back-levels.ts";
+import { growFrom, shrinkInto } from "./app/recall-motion.ts";
+import { RecallScreen, type Look } from "./app/recall.ts";
+import { followSidewaysDrags } from "./app/sideways-drag.ts";
 import { applySettingsForm } from "./app/settings-policy.ts";
 import { DocumentSession, defaultDocumentSessionServices, type DocumentSessionServices, type DocumentSessionState } from "./app/document-session.ts";
 import { dirtySnapshot, DocumentControllers, type ControllerTask } from "./app/document-controller.ts";
@@ -45,6 +50,7 @@ import {
   toRevisionEventId,
   workspaceTabFromTab,
   type SavedTab,
+  type RecallState,
   type RevisionEventId,
   type State,
   type Tab,
@@ -63,7 +69,13 @@ const ASSET_PREFETCH_CONCURRENCY = 4;
 const ASSET_CACHE_LIMIT = 64;
 const THEME_STORAGE_KEY = "tansu.theme.v1";
 
-type TabCloseReason = "user" | "deleted" | "materialized";
+const PHONE = "(max-width: 539px)";
+const LOOK_LOAD_WAIT_MS = 250;
+const NOTE_SWIPE_PX = 70;
+/** Changing the editor sooner resets the cursor that a tap is placing. */
+const TAP_SETTLE_MS = 300;
+
+type TabCloseReason = "user" | "deleted" | "materialized" | "looked";
 
 function waitForAnimationFrame(signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -142,6 +154,30 @@ export class TansuApp {
   private noticeTimer: number | undefined;
   private disposeTask: Promise<void> | null = null;
   private hunt: { client: VaultClient; queries: HuntQuery[] } | null = null;
+  private readonly backLevels = new BackLevels(() => this.stepBackInRecall());
+  private readonly recallScreen = new RecallScreen({
+    findClues: (request, signal) => this.openVaultClient().findClues(request, signal),
+    loadAsset: (name, signal) => this.openVaultClient().loadAsset(name, signal),
+    look: (look) => this.runAsync(this.lookAt(look), "Open failed"),
+    leave: () => this.backLevels.back(),
+    onShown: (query, noteIds) => {
+      this.recallShown = { query, noteIds };
+      if (this.vaultClient !== null) this.continueHunt(this.vaultClient, query, noteIds);
+    },
+    onStartOver: () => this.finishHunt(null),
+    onFailure: (error) => {
+      if (error instanceof V2ApiError && error.kind?.code === "auth_required") {
+        this.runAsync(this.lockForAuthentication(), "Local recovery storage failed");
+      } else logClientEvent("warn", "client.recall", { error: errorSummary(error) });
+    },
+  });
+  private recallShown: { query: string; noteIds: string[] } | null = null;
+  private look: Look | null = null;
+  /** True until the reader moves the note, so that pictures loading above it do not push the passage away. */
+  private keepsPassageInView = false;
+  private isOpeningLook = false;
+  private recallSteps: Promise<void> = Promise.resolve();
+  private touchedMain: HTMLElement | null = null;
   private searchOverlayRequestSeq = 0;
   private searchOverlayTimer: number | undefined;
   private searchOverlayAbort: AbortController | null = null;
@@ -297,6 +333,7 @@ export class TansuApp {
     this.state.boot = { ...vaultBootstrap, serverInstanceId: global.serverInstanceId, vaults: global.vaults };
     this.state.authRequired = false;
     this.state.notes = new Map(vaultBootstrap.notes.map((meta) => [meta.noteId, meta]));
+    this.endRecall();
     this.adoptWorkspace(workspace);
     this.transitioningVault = false;
     this.scheduleWorkspaceSave();
@@ -304,6 +341,7 @@ export class TansuApp {
     this.render();
     const active = activeTab(this.state);
     if (active !== undefined) await this.ensureTabLoaded(active);
+    else if (window.matchMedia(PHONE).matches) this.openRecall(false);
   }
 
   private async flushOutgoingWorkspace(identity: ServerIdentity): Promise<void> {
@@ -568,6 +606,12 @@ export class TansuApp {
         this.runAsync(this.closeOverlays(), "Local recovery storage failed");
         return;
       }
+      const recallStep = this.state.recall?.step;
+      if (event.key === "Escape" && (recallStep === "choosing" || recallStep === "looking")) {
+        event.preventDefault();
+        this.backLevels.back();
+        return;
+      }
       if (event.key === "Escape" && this.state.focusMode) {
         event.preventDefault();
         this.toggleFocusMode();
@@ -577,6 +621,11 @@ export class TansuApp {
       if (shortcut === undefined) return;
       event.preventDefault();
       event.stopPropagation();
+      if (recallStep === "choosing") {
+        if (shortcut.action === "search") return;
+        this.endRecall();
+        this.render();
+      } else if (recallStep === "looking") this.openLookedNote();
       if (shortcut.action === "command.open") {
         this.dispatch({ type: "command.open" });
       } else if (shortcut.action === "help.open") {
@@ -630,7 +679,11 @@ export class TansuApp {
     window.addEventListener("click", onClick);
     this.root.addEventListener("wheel", onWheel, { passive: false });
     this.editorMount.addEventListener("click", onWikiLinkClick, true);
+    const onImageLoad = () => this.showPassage();
+    this.editorMount.addEventListener("load", onImageLoad, true);
     this.globalEventCleanups.push(
+      this.backLevels.listen(),
+      () => this.editorMount.removeEventListener("load", onImageLoad, true),
       () => window.removeEventListener("beforeunload", onBeforeUnload),
       () => window.removeEventListener("keydown", onKeyDown, true),
       () => window.removeEventListener("click", onClick),
@@ -650,6 +703,7 @@ export class TansuApp {
     this.transitioningVault = false;
     ++this.bootGeneration;
     for (const cleanup of this.globalEventCleanups.splice(0)) cleanup();
+    this.recallScreen.close();
     this.captureActiveEditor();
     this.eventSubscription?.close();
     this.eventSubscription = null;
@@ -857,7 +911,13 @@ export class TansuApp {
 
   private render(): void {
     if (this.disposed) return;
-    if (this.state.activeOverlay !== "search" && this.state.activeOverlay !== "command") this.finishHunt(null);
+    const recall = this.state.recall;
+    if (recall !== null && (this.state.authRequired || this.state.boot === null ||
+      recall.step !== "choosing" && !sameTabIdentity(recall.tab, this.state.activeTab))) this.endRecall();
+    const recallStep = this.state.recall?.step;
+    if (this.state.activeOverlay !== "search" && this.state.activeOverlay !== "command" &&
+      recallStep !== "choosing" && recallStep !== "looking") this.finishHunt(null);
+    this.recallScreen.element.inert = recallStep !== "choosing";
     this.captureActiveEditor();
     const suggestions = this.state.tagSuggestions;
     const current = activeTab(this.state);
@@ -880,6 +940,7 @@ export class TansuApp {
       placeholder.replaceWith(this.editorMount);
     }
     updateAppView(this.root, view);
+    this.watchMainTouches();
     syncNoteOutlineFade(this.root);
     if (this.state.boot !== null && !this.state.authRequired) {
       this.ensureEditor();
@@ -932,6 +993,7 @@ export class TansuApp {
       wikiNotes: () => this.wikiNotes(),
       onWikiNoteOpen: (id) => {
         if (generation === this.bootGeneration && !this.transitioningVault && currentVault()) {
+          this.openLookedNote();
           this.runAsync(this.openNote(toNoteId(id)), "Open failed");
         }
       },
@@ -1503,7 +1565,7 @@ export class TansuApp {
       if (request !== this.searchOverlayRequestSeq || this.state.activeOverlay !== "search" ||
         !this.isCurrentVault(serverIdentity, client)) return;
       this.state.searchOverlayHits = response.hits;
-      this.continueHunt(client, query, response.hits);
+      this.continueHunt(client, query, savedNoteIds(response.hits));
       this.state.searchOverlayCoverage = response.overlayCoverage;
       this.render();
     } catch (error) {
@@ -1633,7 +1695,7 @@ export class TansuApp {
       if (request !== this.commandSearchSeq || this.state.activeOverlay !== "command" ||
         !this.isCurrentVault(serverIdentity, client)) return;
       this.state.commandHits = response.hits;
-      this.continueHunt(client, query, response.hits);
+      this.continueHunt(client, query, savedNoteIds(response.hits));
       this.render();
     } catch (error) {
       if (abort.signal.aborted) return;
@@ -1643,10 +1705,10 @@ export class TansuApp {
     }
   }
 
-  private continueHunt(client: VaultClient, query: string, hits: V2SearchHit[]): void {
+  private continueHunt(client: VaultClient, query: string, noteIds: string[]): void {
     if (this.state.boot?.settings.searchJournal !== true) return;
     const queries = this.hunt?.client === client ? this.hunt.queries : [];
-    this.hunt = { client, queries: withShownResults(queries, query, hits, Date.now()) };
+    this.hunt = { client, queries: withShownResults(queries, query, noteIds, Date.now()) };
   }
 
   private finishHunt(opened: HuntOpened | null): void {
@@ -1655,6 +1717,171 @@ export class TansuApp {
     if (hunt === null) return;
     void hunt.client.recordHunt({ queries: hunt.queries, opened })
       .catch((error) => logClientEvent("warn", "client.search_journal", { error: errorSummary(error) }));
+  }
+
+  private openVaultClient(): VaultClient {
+    if (this.vaultClient === null) throw new Error("No vault is open");
+    return this.vaultClient;
+  }
+
+  private openRecall(overNote: boolean): void {
+    if (this.state.recall !== null) {
+      if (this.state.recall.step === "opened") this.backLevels.back();
+      return;
+    }
+    this.clearFindHighlights();
+    this.state.activeOverlay = null;
+    this.overlayReturn = null;
+    this.recallShown = null;
+    this.state.recall = { step: "choosing" };
+    if (overNote) this.backLevels.push();
+    this.root.append(this.recallScreen.element);
+    this.recallScreen.element.inert = false;
+    this.recallScreen.open(overNote);
+    this.render();
+  }
+
+  private endRecall(): void {
+    if (this.state.recall === null) return;
+    this.state.recall = null;
+    this.look = null;
+    this.keepsPassageInView = false;
+    this.recallScreen.close();
+    this.backLevels.forget();
+  }
+
+  /** Shows a note without opening it: nothing remembers a look that is swiped away. */
+  private async lookAt(look: Look): Promise<void> {
+    if (this.state.recall?.step !== "choosing" || this.isOpeningLook) return;
+    const meta = this.state.notes.get(look.noteId);
+    if (meta === undefined) {
+      this.notify("This note has not reached this device yet. Try again in a moment.");
+      return;
+    }
+    const opened = tabById(this.state, look.noteId);
+    const tab = opened ?? tabFromMeta(meta);
+    const looking: Extract<RecallState, { step: "looking" }> = {
+      step: "looking",
+      tab: tabIdentity(tab),
+      wasOpen: opened !== undefined,
+      returnTo: this.state.activeTab,
+    };
+    if (opened === undefined) this.state.tabs.push(tab);
+    this.isOpeningLook = true;
+    const loaded = this.activateTab(looking.tab);
+    try {
+      await Promise.race([loaded, new Promise((resolve) => window.setTimeout(resolve, LOOK_LOAD_WAIT_MS))]);
+    } finally {
+      this.isOpeningLook = false;
+    }
+    if (this.state.recall?.step !== "choosing") {
+      await this.putTabsBack(looking);
+      return;
+    }
+    if (!sameTabIdentity(this.state.activeTab, looking.tab)) return;
+    this.look = look;
+    this.keepsPassageInView = true;
+    this.state.recall = looking;
+    this.backLevels.push();
+    this.render();
+    this.showPassage();
+    const main = this.root.querySelector<HTMLElement>(".main");
+    if (main !== null) this.runAsync(growFrom(main, look.origin), "Open failed");
+    await loaded;
+    this.showPassage();
+  }
+
+  private showPassage(): void {
+    const look = this.look;
+    const tab = activeTab(this.state);
+    if (!this.keepsPassageInView || this.state.recall?.step !== "looking" || look === null || look.passage === null ||
+      tab?.kind !== "saved" || tab.doc?.meta.revision !== look.revision || tabIsDirty(tab)) return;
+    const { startUtf16: from, endUtf16: to } = look.passage.sourceRange;
+    if (!look.isPicture) this.setFindHighlights([{ from, to }], 0);
+    this.editor?.revealFindMatch({ from, to }, "center");
+  }
+
+  /** Touching the note is what opens it. */
+  private openLookedNote(): void {
+    const recall = this.state.recall;
+    const look = this.look;
+    if (recall?.step !== "looking" || look === null) return;
+    this.state.recall = { step: "opened", tab: recall.tab };
+    this.keepsPassageInView = false;
+    this.clearFindHighlights();
+    this.touchRecent(look.noteId);
+    if (this.hunt === null && this.recallShown !== null && this.vaultClient !== null) {
+      this.continueHunt(this.vaultClient, this.recallShown.query, this.recallShown.noteIds);
+    }
+    this.finishHunt({ noteId: look.noteId, atMs: Date.now() });
+    this.render();
+  }
+
+  private stepBackInRecall(): void {
+    this.recallSteps = this.recallSteps.then(async () => {
+      const recall = this.state.recall;
+      if (recall?.step === "choosing") {
+        this.endRecall();
+        this.render();
+      } else if (recall !== null) await this.returnToWall(recall);
+    });
+    this.runAsync(this.recallSteps, "Could not go back");
+  }
+
+  private async returnToWall(recall: Exclude<RecallState, { step: "choosing" }>): Promise<void> {
+    const main = this.root.querySelector<HTMLElement>(".main");
+    const look = this.look;
+    if (main === null || look === null) return;
+    if (document.activeElement instanceof HTMLElement && main.contains(document.activeElement)) document.activeElement.blur();
+    this.keepsPassageInView = false;
+    await shrinkInto(main, look.origin);
+    if (this.state.recall === recall) {
+      this.state.recall = { step: "choosing" };
+      this.look = null;
+      this.clearFindHighlights();
+      this.render();
+      look.origin.focus({ preventScroll: true });
+      if (recall.step === "looking") await this.putTabsBack(recall);
+    }
+    for (const animation of main.getAnimations()) animation.cancel();
+  }
+
+  private async putTabsBack({ tab: looked, wasOpen, returnTo }: Extract<RecallState, { step: "looking" }>): Promise<void> {
+    if (returnTo !== null && this.state.tabs.some((tab) => sameTabIdentity(tabIdentity(tab), returnTo))) {
+      await this.activateTab(returnTo);
+    }
+    const tab = this.state.tabs.find((candidate) => sameTabIdentity(tabIdentity(candidate), looked));
+    if (!wasOpen && tab !== undefined && !tabIsDirty(tab)) await this.closeTab(looked, "looked");
+  }
+
+  private watchMainTouches(): void {
+    const main = this.root.querySelector<HTMLElement>(".main");
+    if (main === null || main === this.touchedMain) return;
+    this.touchedMain = main;
+    const showsLook = () => this.state.recall !== null && this.state.recall.step !== "choosing";
+    followSidewaysDrags(main, {
+      enough: NOTE_SWIPE_PX,
+      accepts: (event) => event.pointerType !== "mouse" && showsLook() && !this.editorMount.contains(document.activeElement),
+      move: (by) => {
+        main.style.transform = by === 0 ? "" : `translateX(${by}px) scale(${1 - Math.min(Math.abs(by), 300) / 3000})`;
+        main.classList.toggle("recall-held", by !== 0);
+      },
+      done: () => this.backLevels.back(),
+    });
+    const onMoved = () => {
+      this.keepsPassageInView = false;
+    };
+    main.addEventListener("pointerdown", onMoved);
+    main.addEventListener("wheel", onMoved, { passive: true });
+    const onTouched = () => {
+      const look = this.look;
+      if (this.state.recall?.step !== "looking") return;
+      window.setTimeout(() => {
+        if (this.look === look) this.openLookedNote();
+      }, TAP_SETTLE_MS);
+    };
+    main.addEventListener("click", onTouched, true);
+    main.addEventListener("focusin", onTouched);
   }
 
   private async openRecentNote(noteId: ReturnType<typeof toNoteId>): Promise<void> {
@@ -2315,6 +2542,10 @@ export class TansuApp {
         return;
       }
       case "search.open": {
+        if (window.matchMedia(PHONE).matches) {
+          this.openRecall(true);
+          return;
+        }
         this.captureOverlayReturn();
         this.clearFindHighlights();
         this.state.activeOverlay = "search";
@@ -2701,16 +2932,10 @@ export class TansuApp {
     this.localAssetController = localController;
     const key = tab.key;
     const generation = this.bootGeneration;
-    const names = new Set(
-      [...source.matchAll(/(?:^|\[|\(|\/)((?:\/?z-images\/)[^\s)"'>\]|]+)/g)]
-        .flatMap((match) => {
-          const name = match[1]?.replace(/^\//, "");
-          return name === undefined ? [] : [name];
-        }),
-    );
+    const names = embeddedAssetNames(source);
     if (!document.hidden) await waitForAnimationFrame(signal);
     if (signal.aborted || generation !== this.bootGeneration || activeTab(this.state)?.key !== key) return;
-    const visible = new Set(this.editor?.visibleWikiImageNames());
+    const visible = new Set(this.editor?.visibleWikiImageNames().map(assetName));
     try {
       const client = this.vaultClient;
       if (client === null) return;
@@ -2772,8 +2997,11 @@ export class TansuApp {
   }
 
   private resolveAssetUrl(name: string): string | null {
-    const normalized = name.startsWith("/") ? name.slice(1) : name;
-    return this.assetScope.get(normalized) ?? null;
+    for (const known of [assetName(name), assetName(decodedPath(name))]) {
+      const url = known === null ? undefined : this.assetScope.get(known);
+      if (url !== undefined) return url;
+    }
+    return null;
   }
 
   private abortAssetLoads(): void {

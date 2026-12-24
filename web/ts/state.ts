@@ -64,6 +64,15 @@ export type Tab = SavedTab | LocalDraftTab;
 
 export type Overlay = "search" | "find" | "command" | "revisions" | "settings" | "help";
 
+/**
+ * Where the phone's search screen is. A note is only looked at until it is touched. Then it is
+ * open like any other, with the way back to what was found still there.
+ */
+export type RecallState =
+  | { step: "choosing" }
+  | { step: "looking"; tab: TabIdentity; wasOpen: boolean; returnTo: TabIdentity | null }
+  | { step: "opened"; tab: TabIdentity };
+
 export type NoteDialog =
   | { kind: "delete"; noteId: NoteId };
 
@@ -116,6 +125,7 @@ export type State = {
   closedTabs: WorkspaceTab[];
   activeTab: TabIdentity | null;
   activeOverlay: Overlay | null;
+  recall: RecallState | null;
   findQuery: string;
   findIndex: number;
   searchOverlayQuery: string;
@@ -161,6 +171,7 @@ export function createState(vault: VaultId): State {
     closedTabs: [],
     activeTab: null,
     activeOverlay: null,
+    recall: null,
     findQuery: "",
     findIndex: 0,
     searchOverlayQuery: "",
