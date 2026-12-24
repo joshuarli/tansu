@@ -312,7 +312,8 @@ together from one quiescent point:
   `$HOME/.config/tansu/settings.sqlite3` when `XDG_CONFIG_HOME` is unset.
 - The full `tansu/` directory in `XDG_DATA_HOME`, or
   `$HOME/.local/share/tansu/` when `XDG_DATA_HOME` is unset.
-- The browser profile if you need its IndexedDB workspace and draft records.
+- The browser profile if you need its IndexedDB workspace, draft records, and edits that
+  have not reached the server.
 
 The tenant directory is canonical: it holds catalogs, revision snapshots,
 conflict drafts, content-addressed blobs, auth state, and search indexes.
