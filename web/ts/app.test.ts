@@ -1736,6 +1736,30 @@ describe("v2 desktop shell", () => {
     expect(client.openNote).toHaveBeenCalledWith(note.noteId, expect.any(AbortSignal));
   });
 
+  it("keeps a pressed row in place when search results arrive before the release", async () => {
+    const note = noteMeta("note-1", "one.md", "One");
+    const client = configureVault([note, noteMeta("note-2", "two.md", "Two")]);
+    client.openNote.mockResolvedValue(documentFor(note, "# One\n"));
+    client.search.mockResolvedValue(searchResponse([searchHit(note)]));
+    const { app, root } = mountApp();
+    app.bindGlobalEvents();
+    await app.boot();
+    await openSearch(root);
+    const input = root.querySelector<HTMLInputElement>(".command-input")!;
+    input.value = "one";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const row = root.querySelector<HTMLButtonElement>(".palette-note-row")!;
+    row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    await settleSearchDebounce();
+    expect(client.search).toHaveBeenCalledTimes(1);
+    expect(row.isConnected).toBeTruthy();
+
+    row.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    await until(() => !row.isConnected);
+    expect(root.querySelector(".palette-note-row .palette-command-label")?.textContent).toBe("One");
+    await app.dispose();
+  });
+
   it("renames and pins locally, then deletes with a V2 precondition", async () => {
     const note = noteMeta("note-1", "one.md", "One");
     const renamed = noteMeta(note.noteId, "renamed.md", "Renamed", [], 2, HASH_A);

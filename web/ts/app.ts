@@ -6,6 +6,7 @@ import { savedNoteIds, withShownResults } from "./app/search-hunt.ts";
 import { assetName, decodedPath, embeddedAssetNames } from "./app/asset-names.ts";
 import { BackLevels } from "./app/back-levels.ts";
 import { growFrom, shrinkInto } from "./app/recall-motion.ts";
+import { PointerPress } from "./app/pointer-press.ts";
 import { RecallScreen, type Look } from "./app/recall.ts";
 import { followSidewaysDrags } from "./app/sideways-drag.ts";
 import { applySettingsForm } from "./app/settings-policy.ts";
@@ -137,8 +138,13 @@ export class TansuApp {
   private disposeTask: Promise<void> | null = null;
   private hunt: { client: VaultClient; queries: HuntQuery[] } | null = null;
   private readonly backLevels = new BackLevels(() => this.stepBackInRecall());
+  private readonly pointerPress = new PointerPress();
   private readonly recallScreen = new RecallScreen({
-    findClues: (request, signal) => this.openVaultClient().findClues(request, signal),
+    findClues: async (request, signal) => {
+      const found = await this.openVaultClient().findClues(request, signal);
+      await this.pointerPress.released();
+      return found;
+    },
     loadAsset: (name, signal) => this.openVaultClient().loadAsset(name, signal),
     look: (look) => this.runAsync(this.lookAt(look), "Open failed"),
     leave: () => this.backLevels.back(),
@@ -674,6 +680,7 @@ export class TansuApp {
     this.editorMount.addEventListener("load", onImageLoad, true);
     this.globalEventCleanups.push(
       this.backLevels.listen(),
+      this.pointerPress.listen(),
       () => this.editorMount.removeEventListener("load", onImageLoad, true),
       () => window.removeEventListener("beforeunload", onBeforeUnload),
       () => window.removeEventListener("keydown", onKeyDown, true),
@@ -1635,6 +1642,7 @@ export class TansuApp {
         { query, mode: "default", limit: COMMAND_SEARCH_LIMIT, overlays: this.searchOverlays() },
         abort.signal,
       );
+      await this.pointerPress.released();
       if (request !== this.commandSearchSeq || this.state.activeOverlay !== "command" ||
         !this.isCurrentVault(serverIdentity, client)) return;
       this.state.commandHits = response.hits;
