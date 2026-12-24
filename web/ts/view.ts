@@ -766,7 +766,7 @@ function renderCommandPalette(state: State, actions: ViewActions): HTMLElement {
   for (const [index, entry] of entries.entries()) {
     list.append(paletteRow(entry, index === selectedIndex, actions));
   }
-  if (entries.length === 0) list.append(span("No matches", "search-status"));
+  if (entries.length === 0) list.append(span("No matches", "palette-empty"));
   const panel = el("div", "command-panel command-palette-panel", field, list);
   panel.dataset["key"] = "modal:command";
   focusOnOpen(input);

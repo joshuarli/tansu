@@ -808,23 +808,26 @@ describe("real server harness", () => {
       await page.goto(baseUrl);
       const input = page.locator(".recall input");
       await input.waitFor();
-      const top = async () => (await page.locator(".recall-field").boundingBox())?.y;
+      const top = async () => [
+        (await page.locator(".recall-field").boundingBox())?.y,
+        await page.locator(".recall-stage").evaluate((stage) => stage.getBoundingClientRect().y),
+      ];
       const start = await top();
-      expect(start).toBeLessThan(100);
+      expect(start[0]).toBeLessThan(100);
       await input.fill("note");
       const pieces = page.locator(".recall-piece");
       await pieces.first().waitFor();
-      await expect(top()).resolves.toBe(start);
+      await expect(top()).resolves.toStrictEqual(start);
       await pieces.first().focus();
       await page.keyboard.press("ArrowRight");
       await page.locator(".recall-chip").waitFor();
-      await expect(top()).resolves.toBe(start);
+      await expect(top()).resolves.toStrictEqual(start);
       await input.fill("note zzqxv");
       await page.waitForResponse((response) => response.url().endsWith("/search/clues"));
-      await expect(top()).resolves.toBe(start);
+      await expect(top()).resolves.toStrictEqual(start);
       await page.locator(".recall-restart").click();
       await pieces.first().waitFor({ state: "detached" });
-      await expect(top()).resolves.toBe(start);
+      await expect(top()).resolves.toStrictEqual(start);
       await page.close();
     }
   });

@@ -332,6 +332,27 @@ describe("v2 desktop shell", () => {
       await until(() => vi.mocked(editorMock.instances[0]?.focus)?.mock.calls.length === 1);
     });
 
+    it("does not open a note of the previous search when typing overtakes Enter", async () => {
+      const { client, root, type } = await openScreen(null, "desktop");
+      await type("spout");
+      const overtaken = deferred<ClueResponse>();
+      const latest = deferred<ClueResponse>();
+      client.findClues.mockReturnValueOnce(overtaken.promise).mockReturnValueOnce(latest.promise);
+      const input = root.querySelector<HTMLInputElement>(".recall input")!;
+      input.value = "bread";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.form!.requestSubmit();
+      input.value = "bread oven";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(100);
+      const found = { candidates: [candidate(bread)], words: [], probablyAbsent: false };
+      overtaken.resolve(found);
+      latest.resolve(found);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(root.querySelector(".tab")).toBeNull();
+      expect([...root.querySelectorAll(".recall-piece")].map((piece) => piece.getAttribute("title"))).toStrictEqual(["Country Bread"]);
+    });
+
     it("moves between the field and the scraps with the arrow keys", async () => {
       const { root, type } = await openScreen(null, "desktop");
       await type("spout");

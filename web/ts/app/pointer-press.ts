@@ -20,13 +20,13 @@ export class PointerPress {
 
   private readonly onPress = (): void => {
     const pressed = new Promise<void>((resolve) => {
-      const timer = window.setTimeout(resolve, LONGEST_HOLD_MS);
       const onRelease = () => {
         window.removeEventListener("pointerup", onRelease, true);
         window.removeEventListener("pointercancel", onRelease, true);
         window.clearTimeout(timer);
         window.setTimeout(resolve, 0);
       };
+      const timer = window.setTimeout(onRelease, LONGEST_HOLD_MS);
       window.addEventListener("pointerup", onRelease, true);
       window.addEventListener("pointercancel", onRelease, true);
     });

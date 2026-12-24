@@ -1,6 +1,7 @@
 import { button, el, span } from "../dom.ts";
 import type { ClueCandidate, CluePassage, ClueRequest, ClueResponse } from "../types.generated.ts";
 import { assetName, decodedPath } from "./asset-names.ts";
+import { parsePaletteQuery } from "./commands.ts";
 import { arrangeWall, clueRequest, markTyped, newHunt, type Hunt, type Wall } from "./recall-hunt.ts";
 import { glide, prefersStillness } from "./recall-motion.ts";
 import { followSidewaysDrags } from "./sideways-drag.ts";
@@ -42,7 +43,7 @@ function isWide(): boolean {
   return window.matchMedia(WIDE).matches;
 }
 
-function hasTouchKeyboard(): boolean {
+export function hasTouchKeyboard(): boolean {
   return window.matchMedia("(pointer: coarse)").matches;
 }
 
@@ -73,7 +74,7 @@ export class RecallScreen {
     this.input.placeholder = "What do you remember?";
     this.input.setAttribute("aria-label", "What you remember");
     this.input.addEventListener("input", () => {
-      if (this.input.value.startsWith(">")) {
+      if (parsePaletteQuery(this.input.value).mode === "actions") {
         this.host.openActions();
         return;
       }
@@ -143,8 +144,8 @@ export class RecallScreen {
     void this.update(true);
   }
 
-  /** After a tap or a swipe, what stays on screen glides to its new place. Typing redraws at once. */
-  private async update(gliding: boolean): Promise<void> {
+  /** After a tap or a swipe, what stays on screen glides to its new place. Typing redraws at once. True once the wall shows the current words. */
+  private async update(gliding: boolean): Promise<boolean> {
     window.clearTimeout(this.pause);
     this.request?.abort();
     const request = clueRequest(this.hunt);
@@ -155,21 +156,23 @@ export class RecallScreen {
         this.host.onStartOver();
       }
       this.showOpening();
-      return;
+      return false;
     }
     const abort = new AbortController();
     this.request = abort;
     try {
       const found = await this.host.findClues(request, abort.signal);
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted) return false;
       this.host.onShown(request.fragments.join(" "), found.candidates.map(({ noteId }) => noteId));
       const show = () => this.showWall(arrangeWall(this.hunt, found, isWide()));
       if (gliding) glide(show);
       else show();
+      return true;
     } catch (error) {
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted) return false;
       this.host.onFailure(error);
       this.showMessage("Search needs the server, and it did not answer. Check your connection, then change a word to try again.");
+      return false;
     }
   }
 
@@ -181,8 +184,7 @@ export class RecallScreen {
 
   /** Enter can come before the pause in typing ends, so it waits for the wall of the typed words. */
   private async openFirst(): Promise<void> {
-    await this.update(false);
-    this.element.querySelector(".recall-piece")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    if (await this.update(false)) this.element.querySelector(".recall-piece")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
   }
 
   private moveFocus(event: KeyboardEvent, by: -1 | 1): void {

@@ -166,7 +166,9 @@ button {
   font-weight: 550;
 }
 
-.empty-outline {
+.palette-empty {
+  display: block;
+  padding: 8px 12px;
   color: var(--color-text-subtle);
   font-size: 13px;
 }

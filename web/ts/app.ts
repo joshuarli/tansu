@@ -1,4 +1,4 @@
-import { commandItems, paletteEntries, parsePaletteQuery } from "./app/commands.ts";
+import { commandItems, paletteEntries, paletteRawQuery, parsePaletteQuery } from "./app/commands.ts";
 import type * as TagFeature from "./app/tag-feature.ts";
 import { keyboardShortcutFor } from "./app/keyboard-shortcuts.ts";
 import type { CommandId, SettingsFormValue, ViewEvent } from "./app/events.ts";
@@ -7,7 +7,7 @@ import { assetName, decodedPath, embeddedAssetNames } from "./app/asset-names.ts
 import { BackLevels } from "./app/back-levels.ts";
 import { growFrom, shrinkInto } from "./app/recall-motion.ts";
 import { PointerPress } from "./app/pointer-press.ts";
-import { RecallScreen, type Look } from "./app/recall.ts";
+import { hasTouchKeyboard, RecallScreen, type Look } from "./app/recall.ts";
 import { followSidewaysDrags } from "./app/sideways-drag.ts";
 import { applySettingsForm } from "./app/settings-policy.ts";
 import { DocumentSession, defaultDocumentSessionServices, type DocumentSessionServices, type DocumentSessionState } from "./app/document-session.ts";
@@ -68,7 +68,6 @@ const ASSET_PREFETCH_CONCURRENCY = 4;
 const ASSET_CACHE_LIMIT = 64;
 const THEME_STORAGE_KEY = "tansu.theme.v1";
 
-const PHONE = "(max-width: 539px)";
 const LOOK_LOAD_WAIT_MS = 250;
 const NOTE_SWIPE_PX = 70;
 /** Changing the editor sooner resets the cursor that a tap is placing. */
@@ -151,7 +150,7 @@ export class TansuApp {
     openActions: () => {
       this.endRecall();
       this.dispatch({ type: "command.open" });
-      this.dispatch({ type: "command.filter", query: ">" });
+      this.dispatch({ type: "command.filter", query: paletteRawQuery("actions", "") });
     },
     onShown: (query, noteIds) => {
       this.recallShown = { query, noteIds };
@@ -1677,7 +1676,7 @@ export class TansuApp {
 
   /** Search is the home screen. A phone's keyboard would cover it, so it waits for a tap there. */
   private showHome(): void {
-    this.openRecall({ overNote: false, focus: !window.matchMedia(PHONE).matches });
+    this.openRecall({ overNote: false, focus: !hasTouchKeyboard() });
   }
 
   private openRecall({ overNote, focus }: { overNote: boolean; focus: boolean }): void {
@@ -1756,10 +1755,10 @@ export class TansuApp {
     if (main !== null) this.runAsync(growFrom(main, look.origin), "Open failed");
     if (look.accepted) {
       this.openLookedNote();
-      this.runAsync(loaded.then(() => {
+      void loaded.then(() => {
         if (this.state.activeOverlay === null && this.state.recall?.step === "opened" &&
           sameTabIdentity(this.state.activeTab, looking.tab)) this.editor?.focus();
-      }), "Open failed");
+      }).catch(() => undefined);
     }
   }
 
