@@ -289,6 +289,15 @@ the next time the desktop browser opens.
 
 Make offline use and multi-device edits trustworthy.
 
+### Status
+
+Landed 2026-12-23. The [sync engine](architecture.md#sync-engine) keeps every note in the
+browser, queues changes, and merges edits to different text. The page
+[loads offline](architecture.md#loading-the-page-offline). CI checks the merge proof
+and runs the simulation seeds, and a real-browser test edits and reloads with the server
+stopped. After a restore, the web app sends back the writes it still holds. The app does
+not yet show which changes are unsent; that is phase 8 work.
+
 - Treat each tenant as a single writer that assigns each operation a server
   sequence number. This keeps per-vault mutations serialized. Keep mutation IDs
   as the idempotency key.
@@ -361,6 +370,11 @@ the other's data.
 Run it as a service. Restore drills, history pruning, and the larger search gate
 come before phase 8. The rest waits until other people join.
 
+Status: restore drills landed 2026-12-23. Every nightly backup of the owner's server is
+restored and its canonical export compared before it is accepted, as
+[Deployment](deployment.md#back-up-with-iac) describes. The backups share a disk with the
+live state, so the owner still has to choose where a copy off the host goes.
+
 - Run on the owner's hosts through `iac`, adding hosts as tenants grow.
 - Back up each tenant with point-in-time restore, and run a restore drill on a
   schedule.
@@ -392,6 +406,14 @@ at a screen to review it. It also covers the Sources screen, animation and visua
 design, and voice input through a transcription service.
 Hex is a candidate, but its SDK needs a native helper, so it cannot run in
 Safari directly.
+
+The sync engine reports states that the app does not show yet, and this phase designs
+them:
+
+- The server is unreachable, or changes are waiting to be sent.
+- A note has conflict drafts, shown in the note list.
+- Your text continues as a new note because the note was deleted elsewhere.
+- The app cannot start because the server is unreachable and this browser has no copy.
 
 ### Principles
 
