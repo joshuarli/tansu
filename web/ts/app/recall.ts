@@ -1,7 +1,8 @@
 import { button, el, span } from "../dom.ts";
-import type { ClueCandidate, CluePassage, ClueRequest, ClueResponse } from "../types.generated.ts";
+import type { ClueCandidate, CluePassage, ClueRequest } from "../types.generated.ts";
 import { assetName, decodedPath } from "./asset-names.ts";
 import { parsePaletteQuery } from "./commands.ts";
+import type { FoundClues } from "./v2-api.ts";
 import { arrangeWall, clueRequest, markTyped, newHunt, type Hunt, type Wall } from "./recall-hunt.ts";
 import { glide, prefersStillness } from "./recall-motion.ts";
 import { followSidewaysDrags } from "./sideways-drag.ts";
@@ -12,6 +13,8 @@ const SWIPE_HINT_PX = 40;
 const MAX_WORDS_LENGTH = 300;
 const WIDE = "(min-width: 720px)";
 const SEARCH_IS_BEHIND = "Search is catching up. Your newest notes may be missing.";
+const FOUND_OFFLINE = "Offline, so this only matches exact words.";
+const OPENED_OFFLINE = "You’re offline. Search matches exact words for now.";
 const SWIPED_KEY = "tansu.recall.swiped.v1";
 
 export type Look = {
@@ -28,7 +31,7 @@ export type Look = {
 };
 
 export type RecallHost = {
-  findClues: (request: ClueRequest, signal: AbortSignal) => Promise<ClueResponse>;
+  findClues: (request: ClueRequest, signal: AbortSignal) => Promise<FoundClues>;
   loadAsset: (name: string, signal: AbortSignal) => Promise<Blob>;
   look: (look: Look) => void;
   leave: () => void;
@@ -39,6 +42,7 @@ export type RecallHost = {
   unsearchableNotes: () => number;
   onFailure: (error: unknown) => void;
   searchIsBehind: () => boolean;
+  isOffline: () => boolean;
   openSources: () => void;
 };
 
@@ -179,14 +183,15 @@ export class RecallScreen {
       const found = await this.host.findClues(request, abort.signal);
       if (abort.signal.aborted) return false;
       this.host.onShown(request.fragments.join(" "), found.candidates.map(({ noteId }) => noteId));
-      const show = () => this.showWall(arrangeWall(this.hunt, found, isWide()));
+      const caveat = found.offline ? FOUND_OFFLINE : this.host.searchIsBehind() ? SEARCH_IS_BEHIND : null;
+      const show = () => this.showWall(arrangeWall(this.hunt, found, isWide()), caveat);
       if (gliding) glide(show);
       else show();
       return true;
     } catch (error) {
       if (abort.signal.aborted) return false;
       this.host.onFailure(error);
-      this.showMessage("Search needs the server, and it did not answer. Check your connection, then change a word to try again.");
+      this.showMessage("Search needs the server, and it did not answer. Check your connection, then change a word to try again.", null);
       return false;
     }
   }
@@ -194,8 +199,13 @@ export class RecallScreen {
   private showOpening(): void {
     this.showChips();
     this.corner.classList.remove("recall-corner-away");
-    this.hint.textContent = "";
     this.stage.replaceChildren();
+    this.showConnection();
+  }
+
+  /** Says on the empty screen when only the offline copy can be searched. */
+  showConnection(): void {
+    if (this.stage.childElementCount === 0) this.hint.textContent = this.host.isOffline() ? OPENED_OFFLINE : "";
   }
 
   /** Enter can come before the pause in typing ends, so it waits for the wall of the typed words. */
@@ -211,10 +221,10 @@ export class RecallScreen {
     next.focus();
   }
 
-  private showMessage(message: string): void {
+  private showMessage(message: string, caveat: string | null): void {
     this.showChips();
     this.corner.classList.add("recall-corner-away");
-    this.hint.textContent = this.host.searchIsBehind() ? SEARCH_IS_BEHIND : "";
+    this.hint.textContent = caveat ?? "";
     this.stage.replaceChildren(el("p", "recall-message", message), ...this.unsearchable());
   }
 
@@ -234,14 +244,14 @@ export class RecallScreen {
     this.restart.hidden = this.hunt.words === "";
   }
 
-  private showWall(wall: Wall): void {
+  private showWall(wall: Wall, caveat: string | null): void {
     if (wall.faces.length === 0) {
-      this.showMessage("Nothing here fits. Try another word, or take something away.");
+      this.showMessage("Nothing here fits. Try another word, or take something away.", caveat);
       return;
     }
     this.showChips();
     this.corner.classList.add("recall-corner-away");
-    this.hint.textContent = this.host.searchIsBehind() ? SEARCH_IS_BEHIND
+    this.hint.textContent = caveat !== null ? caveat
       : wall.absent ? "Nothing mentions all of that. These come closest."
       : window.localStorage.getItem(SWIPED_KEY) !== null ? ""
       : hasTouchKeyboard() ? "Swipe right for more like it, left to drop it."

@@ -1232,6 +1232,11 @@ describe("real server harness", () => {
       await page.waitForSelector(".main", { state: "attached" });
       await expect.poll(() => page.locator("#editor-mount .cm-content").textContent())
         .toContain("Acceptance Created Offline");
+      await page.keyboard.press("ControlOrMeta+k");
+      await page.locator(".recall input").fill("server was down");
+      await page.locator('.recall-piece[title="Acceptance Offline"]').waitFor();
+      await expect.poll(() => page.locator(".recall-hint").textContent()).toBe("Offline, so this only matches exact words.");
+      await page.keyboard.press("Escape");
       await expect(readVaultFile("acceptance-offline.md")).resolves.toBe(online);
     } finally {
       await startFixtureServer();

@@ -456,12 +456,14 @@ design from walkable prototypes over a copy of their notes.
   between scraps.
 - When the collection probably lacks the item, it says so.
 
-Known limits: the screen needs the server, it does not search unsaved drafts, and "more
-like this" compares only words and links.
+Without the server, the screen searches this browser's offline copy and says that it matches only
+exact words. There it shows no pictures, suggests no words and cannot find "more like this".
+
+Known limits: it does not search unsaved drafts, and "more like this" compares only words and
+links.
 
 Not built:
 
-- Exact-word search over the offline copy while the server is unreachable.
 - Choosing line by line between two versions of a note, in the note itself. The conflict banner
   still offers whole versions.
 - Adding many photos at once, each as its own note.

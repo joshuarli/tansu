@@ -203,6 +203,38 @@ describe("the offline copy of a vault", () => {
     return vault.client;
   }
 
+  it("searches the copy while the server is unreachable, new text included", async () => {
+    const one = await server.put("n1", 1, "Bloom the paprika");
+    await server.put("n2", 1, "Salt the beans");
+    await visit(server);
+    server.online = false;
+    const client = open();
+    await client.bootstrap();
+    const seen = follow(client);
+    const find = async (words: string) => {
+      const { candidates, offline } = await client.findClues({ fragments: [words], close: [], dropped: [], limit: 10 });
+      return { found: candidates.map(({ noteId, phrase }) => [noteId, phrase?.text]), offline };
+    };
+    await expect(find("paprika")).resolves.toStrictEqual({ found: [["n1", "Bloom the paprika"]], offline: true });
+    await until(() => seen.sync.at(-1)?.offline === true);
+    await expect(find("beans")).resolves.toStrictEqual({ found: [["n2", "Salt the beans"]], offline: true });
+    await client.saveNote("n1", await saving(one, "Bloom the cumin"));
+    await expect(find("paprika")).resolves.toStrictEqual({ found: [], offline: true });
+    await expect(find("cumin")).resolves.toStrictEqual({ found: [["n1", "Bloom the cumin"]], offline: true });
+    const { mutationId, precondition } = await saving((await client.openNote("n2")).meta, "");
+    await client.renameNote("n2", { mutationId, precondition, path: "chickpeas.md" });
+    await expect(find("chickpeas")).resolves.toStrictEqual({ found: [["n2", "Salt the beans"]], offline: true });
+  });
+
+  it("leaves a search to the server while it answers", async () => {
+    await server.put("n1", 1, "Bloom the paprika");
+    await visit(server);
+    const client = open();
+    await client.bootstrap();
+    await expect(client.findClues({ fragments: ["paprika"], close: [], dropped: [], limit: 10 })).rejects.toBeInstanceOf(Error);
+    expect(server.bodies.some(({ path }) => path === "/search/clues")).toBeTruthy();
+  });
+
   it("shows, saves and creates notes offline and delivers them later", async () => {
     const one = await server.put("n1", 1, "one");
     await visit(server);

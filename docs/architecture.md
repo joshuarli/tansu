@@ -144,7 +144,8 @@ straight to the server and shows its error if it fails, so "Offline" no longer a
 count stays, because those changes are sent only when the vault is opened again.
 
 Notes can be opened and edited while the server is unreachable, and the page can be
-loaded, as [Loading the page offline](#loading-the-page-offline) describes. When two tabs edit one note offline, the first keeps saving and the
+loaded, as [Loading the page offline](#loading-the-page-offline) describes. Search runs over the offline copy too: `offline-search.ts` keeps the notes that
+hold every typed word. When two tabs edit one note offline, the first keeps saving and the
 second keeps its text as an unsaved draft until the server has answered the first.
 
 Every session starts from a complete note list, because startup reconciliation can

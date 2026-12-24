@@ -28,7 +28,7 @@ import { defaultServices, type AppServices } from "./app/services.ts";
 import { localDraftId, noteId, serverInstanceId, vaultId, type DocumentIdentity, type LocalDraftId, type NoteId, type ServerIdentity, type WorkspaceId } from "./app/identity.ts";
 import { sameTabIdentity, toTabKey, type TabIdentity } from "./app/tab-identity.ts";
 import { logClientEvent } from "./dev-log.ts";
-import { isRetryableV2Error, V2ApiError } from "./app/v2-api.ts";
+import { isRetryableV2Error, isUnreachable, V2ApiError } from "./app/v2-api.ts";
 import { titleFromSource } from "./app/note-title.ts";
 import { createNotePreviewCache } from "./app/note-previews.ts";
 import type { EditorHandle, EditorSession, EditorSnapshot } from "./editor/codemirror-adapter.ts";
@@ -166,6 +166,7 @@ export class TansuApp {
     onStartOver: () => this.finishHunt(null),
     unsearchableNotes: () => this.state.boot?.searchStatus.unindexedOversizeNotes ?? 0,
     searchIsBehind: () => this.state.boot?.searchStatus.degraded === true,
+    isOffline: () => this.state.syncStatus.offline,
     openSources: () => this.sourcesScreen.open(),
     onFailure: (error) => {
       if (error instanceof V2ApiError && error.kind?.code === "auth_required") {
@@ -863,6 +864,7 @@ export class TansuApp {
       onSyncStatus: (status) => {
         if (generation !== this.bootGeneration || !this.isCurrentVault(identity, client)) return;
         this.state.syncStatus = status;
+        this.recallScreen.showConnection();
         const notice = this.root.querySelector(".sync-status");
         if (notice instanceof HTMLElement) updateSyncStatus(notice, this.state);
       },
@@ -1743,7 +1745,9 @@ export class TansuApp {
       this.render();
     } catch (error) {
       if (abort.signal.aborted) return;
-      throw error;
+      if (!isUnreachable(error)) throw error;
+      this.state.commandHits = null;
+      this.render();
     } finally {
       if (this.commandSearchAbort === abort) this.commandSearchAbort = null;
     }
