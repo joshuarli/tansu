@@ -42,7 +42,10 @@ export class IndexedDbSyncStore implements SyncStore {
         requestResult<IDBValidKey[]>(store.getAllKeys()),
         requestResult<string[]>(store.getAll()),
       ]);
-      return (keys as [string, string][]).map(([noteId, sourceHash], index) => ({ noteId, sourceHash, text: texts[index]! }));
+      return (keys as [string, string][]).flatMap(([noteId, sourceHash], index) => {
+        const text = texts[index];
+        return text === undefined ? [] : [{ noteId, sourceHash, text }];
+      });
     });
   }
 

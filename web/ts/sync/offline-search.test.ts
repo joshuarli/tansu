@@ -70,4 +70,11 @@ describe("search in the offline copy", () => {
     expect(found?.phrase?.text).toMatch(/^…before .*paprika after .*after…$/);
     expect(found!.phrase!.text.length).toBeLessThan(245);
   });
+
+  it("keeps the match in view when no space comes before it", () => {
+    const link = `See https://example.test/${"x".repeat(120)}/paprika${" tail".repeat(60)}`;
+    expect(find([note("link", "Link", link)], "paprika")[0]?.phrase?.text).toContain("/paprika tail");
+    const chinese = `${"字".repeat(300)}喝茶${"字".repeat(300)}`;
+    expect(find([note("tea", "Tea", chinese)], "喝茶")[0]?.phrase?.text).toContain("喝茶");
+  });
 });

@@ -2,6 +2,7 @@ import { fold } from "../app/recall-hunt.ts";
 import type { ClueCandidate, CluePassage, ClueRequest, ClueResponse, V2NoteMeta } from "../types.generated.ts";
 
 const WORDS = /[\p{L}\p{N}]+/gu;
+const HAN = /\p{Script=Han}/u;
 const LONGEST_PHRASE = 240;
 const BEFORE_FIRST_WORD = 60;
 
@@ -64,7 +65,7 @@ function searchable(text: string): string {
 }
 
 function holds(words: string, word: string, mayContinue: boolean): boolean {
-  if (/\p{Script=Han}/u.test(word)) return words.includes(word);
+  if (HAN.test(word)) return words.includes(word);
   return words.includes(mayContinue ? ` ${word}` : ` ${word} `);
 }
 
@@ -103,8 +104,15 @@ function isProse(line: string): boolean {
 /** Shortens a long line around its first wanted word, between words. */
 function cut(line: string, wanted: readonly string[]): [number, number] {
   if (line.length <= LONGEST_PHRASE) return [0, line.length];
-  const first = [...line.matchAll(WORDS)].find(([word]) => wanted.some((want) => fold(word).startsWith(want)))?.index ?? 0;
-  const from = first <= BEFORE_FIRST_WORD ? 0 : line.indexOf(" ", first - BEFORE_FIRST_WORD) + 1;
+  const first = [...line.matchAll(WORDS)].flatMap((match) => {
+    const word = fold(match[0]);
+    const places = wanted.map((want) => HAN.test(want) ? word.indexOf(want) : word.startsWith(want) ? 0 : -1);
+    const place = places.find((at) => at !== -1);
+    return place === undefined ? [] : [match.index + place];
+  })[0] ?? 0;
+  const early = first - BEFORE_FIRST_WORD;
+  const space = line.indexOf(" ", Math.max(early, 0));
+  const from = early <= 0 ? 0 : space === -1 || space >= first ? early : space + 1;
   if (from + LONGEST_PHRASE >= line.length) return [from, line.length];
   const lastSpace = line.lastIndexOf(" ", from + LONGEST_PHRASE);
   return [from, lastSpace > first ? lastSpace : from + LONGEST_PHRASE];

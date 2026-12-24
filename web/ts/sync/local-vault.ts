@@ -287,7 +287,11 @@ export class LocalVault {
       }
     }
     return this.locally(
-      async (copy) => ({ ...findInCopy(await this.copiedNotes(copy), request), offline: true }),
+      async (copy) => {
+        const notes = await this.copiedNotes(copy);
+        signal?.throwIfAborted();
+        return { ...findInCopy(notes, request), offline: true };
+      },
       () => this.network.findClues(request, signal),
     );
   }
@@ -307,8 +311,8 @@ export class LocalVault {
       const { noteId } = note;
       const hash = visibleText(note);
       let copied = known.get(noteId);
-      if (hash !== null && copied?.meta.sourceHash !== hash) {
-        const text = await this.options.store.text(noteId, hash);
+      if (hash !== null && (copied?.meta.sourceHash !== hash || copied.meta.path !== visiblePath(note))) {
+        const text = copied?.meta.sourceHash === hash ? copied.text : await this.options.store.text(noteId, hash);
         copied = text === null ? undefined : copiedNote(this.describe(note, text), text);
         if (copied !== undefined) known.set(noteId, copied);
       }
@@ -487,7 +491,8 @@ export class LocalVault {
   private reportSync(offline: boolean) {
     const unsentNotes = this.engine?.unsentNotes() ?? this.syncStatus.unsentNotes;
     if (offline === this.syncStatus.offline && unsentNotes === this.syncStatus.unsentNotes) return;
-    this.syncStatus = { offline, unsentNotes };    this.subscriber?.handlers.onSyncStatus?.(this.syncStatus);
+    this.syncStatus = { offline, unsentNotes };
+    this.subscriber?.handlers.onSyncStatus?.(this.syncStatus);
   }
 
   private receive(noteIds: string[]) {

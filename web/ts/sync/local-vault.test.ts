@@ -221,6 +221,9 @@ describe("the offline copy of a vault", () => {
     await client.saveNote("n1", await saving(one, "Bloom the cumin"));
     await expect(find("paprika")).resolves.toStrictEqual({ found: [], offline: true });
     await expect(find("cumin")).resolves.toStrictEqual({ found: [["n1", "Bloom the cumin"]], offline: true });
+    const { mutationId, precondition } = await saving((await client.openNote("n2")).meta, "");
+    await client.renameNote("n2", { mutationId, precondition, path: "chickpeas.md" });
+    await expect(find("chickpeas")).resolves.toStrictEqual({ found: [["n2", "Salt the beans"]], offline: true });
   });
 
   it("leaves a search to the server while it answers", async () => {
