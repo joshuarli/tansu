@@ -371,6 +371,7 @@ function keyOf(world: World): string {
   );
   if (world.budget.restores === 0) world.backup = null;
   server.snapshots = server.snapshots.toSorted();
+  server.accepted = server.accepted.toSorted();
   for (const client of clients) client.notes = sorted(client.notes);
   server.notes = sorted(server.notes);
   world.parents = sorted(world.parents);
