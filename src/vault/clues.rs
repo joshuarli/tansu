@@ -1,6 +1,9 @@
 use super::{V2Result, V2VaultError, VaultRuntime, v2_search_error};
 use crate::Error;
-use crate::api_types::{ClueCandidate, ClueRequest, ClueResponse, ClueSource, V2ApiErrorKind};
+use crate::api_types::{
+    ClueCandidate, CluePassage, ClueRequest, ClueResponse, ClueSource, V2ApiErrorKind, V2SourceRange,
+};
+use tansu_search::Passage;
 
 const MAX_CANDIDATES: u16 = 10;
 const MAX_CLOSE: usize = 8;
@@ -33,6 +36,7 @@ impl VaultRuntime {
                 .ok_or_else(|| Error::NotFound(clue.note_id.clone()))?;
             let provenance = catalog.provenance(&clue.note_id)?;
             candidates.push(ClueCandidate {
+                revision: note.seq,
                 updated_at_ms: note.updated_at_ms,
                 source: provenance.source.map(|name| ClueSource {
                     name,
@@ -42,12 +46,26 @@ impl VaultRuntime {
                 note_id: clue.note_id,
                 title: clue.title,
                 path: clue.path,
-                image: clue.image,
-                phrase: clue.phrase,
+                image: clue.image.map(clue_passage),
+                phrase: clue.phrase.map(clue_passage),
                 missing: clue.missing,
             });
         }
-        Ok(ClueResponse { candidates, probably_absent: found.probably_absent })
+        Ok(ClueResponse {
+            candidates,
+            words: found.words,
+            probably_absent: found.probably_absent,
+        })
+    }
+}
+
+fn clue_passage(passage: Passage) -> CluePassage {
+    CluePassage {
+        text: passage.text,
+        source_range: V2SourceRange {
+            start_utf16: passage.range.start(),
+            end_utf16: passage.range.end(),
+        },
     }
 }
 
@@ -105,13 +123,56 @@ mod tests {
         assert!(paths(&first).contains(&"Trip.md"), "{first:?}");
         assert!(!first.probably_absent);
         let trip = first.candidates.iter().find(|candidate| candidate.path == "Trip.md").unwrap();
-        assert_eq!(trip.image.as_deref(), Some("plantation.webp"));
-        assert_eq!(trip.phrase.as_deref(), Some("Walked a Brazil plantation where coffee dried on patios."));
+        assert_eq!(
+            trip.image,
+            Some(CluePassage {
+                text: "plantation.webp".to_string(),
+                source_range: V2SourceRange { start_utf16: 8, end_utf16: 32 },
+            }),
+        );
+        assert_eq!(
+            trip.phrase,
+            Some(CluePassage {
+                text: "Walked a Brazil plantation where coffee dried on patios.".to_string(),
+                source_range: V2SourceRange { start_utf16: 34, end_utf16: 90 },
+            }),
+        );
 
         hunt.dropped = first.candidates.iter().map(|candidate| candidate.note_id.clone()).collect();
         let second = vault.clues(&hunt).unwrap();
         assert_eq!(second.candidates.len(), 1, "{second:?}");
         assert!(paths(&second).iter().all(|path| !paths(&first).contains(path)));
+    }
+
+    fn first_phrase(vault: &VaultRuntime, fragments: &[&str]) -> String {
+        let response = vault.clues(&request(fragments)).unwrap();
+        response.candidates[0].phrase.clone().expect("the note has a sentence").text
+    }
+
+    #[test]
+    fn the_phrase_shown_holds_the_words_typed() {
+        let vault = test_vault_with_notes(&[(
+            "Kitchen.md",
+            "# Kitchen\n\nThe zinc quokka xylophone outshines every marzipan zeppelin.\n\nToast the walnut halves until they smell sweet.\n",
+        )]);
+        assert_eq!(first_phrase(&vault, &["kitchen"]), "The zinc quokka xylophone outshines every marzipan zeppelin.");
+        assert_eq!(first_phrase(&vault, &["walnut"]), "Toast the walnut halves until they smell sweet.");
+        assert_eq!(first_phrase(&vault, &["kitchen", "waln"]), "Toast the walnut halves until they smell sweet.");
+    }
+
+    #[test]
+    fn a_word_still_being_typed_is_not_missing() {
+        let vault = coffee_vault();
+        let response = vault.clues(&request(&["brazil cof"])).unwrap();
+        assert!(!response.probably_absent);
+        assert!(response.candidates.iter().all(|candidate| candidate.missing.is_empty()), "{response:?}");
+    }
+
+    #[test]
+    fn suggested_words_split_the_matching_notes() {
+        let response = coffee_vault().clues(&request(&["machine coffee"])).unwrap();
+        assert!(response.words.contains(&"chocolate".to_string()), "{response:?}");
+        assert!(response.words.iter().all(|word| !["machine", "coffee", "marta"].contains(&word.as_str())), "{response:?}");
     }
 
     #[test]

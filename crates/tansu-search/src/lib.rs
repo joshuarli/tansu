@@ -8,7 +8,7 @@ mod service;
 mod tokenizer;
 mod types;
 
-pub use clues::{Clue, Clues};
+pub use clues::{Clue, Clues, Passage};
 pub use error::SearchError;
 pub use overlay::{MAX_OVERLAY_BYTES, MAX_OVERLAY_NOTES};
 pub use service::{CurrentNote, MAX_INDEXED_NOTE_BYTES, SearchService};

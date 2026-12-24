@@ -8,7 +8,7 @@ use deser::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 use ts_rs::TS;
 
-pub use clue::{ClueCandidate, ClueRequest, ClueResponse, ClueSource};
+pub use clue::{ClueCandidate, CluePassage, ClueRequest, ClueResponse, ClueSource};
 pub use epoch::{RecoverNoteRequest, RecoverNoteResponse, RecoverOutcome, RecoveredState};
 pub use hunt::{HuntOpened, HuntQuery, SearchHunt, SearchHuntResponse};
 pub use ingest::{

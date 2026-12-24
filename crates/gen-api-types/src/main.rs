@@ -92,6 +92,7 @@ fn main() {
     push::<RecoverNoteResponse>(&mut output);
     push::<ClueRequest>(&mut output);
     push::<ClueSource>(&mut output);
+    push::<CluePassage>(&mut output);
     push::<ClueCandidate>(&mut output);
     push::<ClueResponse>(&mut output);
     push::<HuntQuery>(&mut output);
