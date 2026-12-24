@@ -39,9 +39,12 @@ export function clueRequest(hunt: Hunt): ClueRequest | null {
   };
 }
 
-/** The more a hunt says, the more of its notes show whole faces instead of scraps. */
-export function arrangeWall(hunt: Hunt, found: ClueResponse): Wall {
-  const said = hunt.words.trim().split(/\s+/).length + hunt.close.length;
+/**
+ * The more a hunt says, the more of its notes show whole faces instead of scraps. A wide screen
+ * has a row for all of them from the start, so that typing does not rearrange it.
+ */
+export function arrangeWall(hunt: Hunt, found: ClueResponse, wide: boolean): Wall {
+  const said = wide ? MAX_FACES : hunt.words.trim().split(/\s+/).length + hunt.close.length;
   const faces = found.candidates.slice(0, Math.min(MAX_FACES, said));
   let pictures = 0;
   const scraps = found.candidates.slice(faces.length).map((note) => {

@@ -12,7 +12,7 @@ they produce shows its source material. Tansu ships no model yet. The
 
 Automatic related-note recommendations are rejected, even if implemented
 without AI. These features make the app infer what matters to the user through
-behavior that is difficult to predict. The phone's recall screen follows this too: it
+behavior that is difficult to predict. The recall screen follows this too: it
 shows no notes until you type.
 
 ## Local tag suggestions

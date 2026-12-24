@@ -232,7 +232,7 @@ async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, 
   const ensurePage = async () => {
     if (pageLoaded) return;
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     pageLoaded = true;
   };
   const steps = {
@@ -249,7 +249,7 @@ async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, 
       let activeNote = first;
       out.firstEditorInteractive = await measure(async () => {
         await page.goto(baseUrl);
-        await page.waitForSelector(".main");
+        await page.waitForSelector(".main", { state: "attached" });
         pageLoaded = true;
         await openNoteThroughSearch(page, first.title);
         await page.waitForSelector(".cm-editor");
@@ -274,8 +274,8 @@ async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, 
     search: async () => {
       await ensurePage();
       await page.keyboard.press("Control+/");
-      const searchInput = page.locator(".search-panel input");
-      const searchTiming = await measureSearchPaint(page, searchInput, searchQuery, SEARCH_RESULT_PATH);
+      const searchInput = page.locator(".recall input");
+      const searchTiming = await measureSearchPaint(page, searchInput, searchQuery);
       out.searchPainted = searchTiming.paintedMs;
       out.searchRequest = searchTiming.requestMs;
       out.searchRequestEnd = searchTiming.requestEndMs;
@@ -291,7 +291,7 @@ async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, 
         }
       });
       await page.keyboard.press("Escape");
-      await page.locator(".search-panel").waitFor({ state: "detached" });
+      await page.locator(".recall-piece").first().waitFor({ state: "detached" });
     },
     conflict: async () => {
       out.conflictRestore = await measure(async () => {
@@ -452,17 +452,17 @@ async function finishFirstDownload(page, baseUrl) {
   };
   page.on("request", onRequest);
   await page.goto(baseUrl);
-  await page.waitForSelector(".main");
+  await page.waitForSelector(".main", { state: "attached" });
   await poll(() => performance.now() - lastRequest > 5_000, 30_000 + extraNotes * 40);
   page.off("request", onRequest);
 }
 
 async function openNoteThroughSearch(page, title) {
-  await page.keyboard.press("Control+/");
-  const panel = page.locator(".search-panel");
+  await page.keyboard.press("Control+p");
+  const panel = page.locator(".command-panel");
   await panel.waitFor({ state: "visible" });
   await panel.locator(".command-input").fill(title);
-  const row = panel.locator(".search-result-row:not(.recent-search-result)").filter({ hasText: title }).first();
+  const row = panel.locator(".palette-note-row").filter({ hasText: title }).first();
   await row.waitFor({ state: "visible" });
   await row.click();
   await panel.waitFor({ state: "detached" });
@@ -498,7 +498,7 @@ async function measure(fn) {
   return values;
 }
 
-async function measureSearchPaint(page, input, query, expectedPath) {
+async function measureSearchPaint(page, input, query) {
   await page.evaluate(() => {
     globalThis.__tansuSearchLongTasks = [];
     globalThis.__tansuSearchLongTaskObserver = new PerformanceObserver((list) => {
@@ -508,7 +508,7 @@ async function measureSearchPaint(page, input, query, expectedPath) {
   });
   const measureOne = async () => {
     await input.fill("");
-    await page.locator(".search-panel .search-result-row:not(.recent-search-result)").first().waitFor({ state: "detached" });
+    await page.locator(".recall-piece").first().waitFor({ state: "detached" });
     await page.evaluate(() => {
       performance.clearResourceTimings();
       performance.clearMarks("tansu:search:start");
@@ -517,25 +517,24 @@ async function measureSearchPaint(page, input, query, expectedPath) {
       globalThis.__tansuSearchResultInsertedAt = null;
       globalThis.__tansuSearchMutationObserver?.disconnect();
       globalThis.__tansuSearchMutationObserver = new MutationObserver(() => {
-        if (document.querySelector(".search-panel .search-result-row:not(.recent-search-result)") !== null) {
+        if (document.querySelector(".recall-piece") !== null) {
           globalThis.__tansuSearchResultInsertedAt ??= performance.now();
         }
       });
       globalThis.__tansuSearchMutationObserver.observe(
-        document.querySelector(".search-panel .command-list"),
+        document.querySelector(".recall-stage"),
         { childList: true, subtree: true },
       );
     });
     await input.fill(query);
-    return await page.evaluate(async (expectedPath) => {
-      const expectedResult = () => [...document.querySelectorAll(".search-panel .search-result-row:not(.recent-search-result)")]
-        .find((row) => row.textContent?.includes(expectedPath) && row.getClientRects().length > 0);
-      if (expectedResult() === undefined) {
+    return await page.evaluate(async () => {
+      const isShown = () => (document.querySelector(".recall-piece")?.getClientRects().length ?? 0) > 0;
+      if (!isShown()) {
         await new Promise((resolve) => {
-          const list = document.querySelector(".search-panel .command-list");
+          const list = document.querySelector(".recall-stage");
           if (list === null) throw new Error("search result list is missing");
           const observer = new MutationObserver(() => {
-            if (expectedResult() !== undefined) {
+            if (isShown()) {
               observer.disconnect();
               resolve();
             }
@@ -543,12 +542,12 @@ async function measureSearchPaint(page, input, query, expectedPath) {
           observer.observe(list, { childList: true, subtree: true });
         });
       }
-      if (expectedResult() === undefined) throw new Error("search results did not contain the expected note");
+      if (!isShown()) throw new Error("search showed no notes");
       const start = performance.getEntriesByName("tansu:search:start", "mark").at(-1);
       const observer = globalThis.__tansuSearchLongTaskObserver;
       globalThis.__tansuSearchLongTasks.push(...observer.takeRecords().map(({ startTime, duration }) => ({ startTime, duration })));
       const request = performance.getEntriesByType("resource")
-        .findLast((entry) => new URL(entry.name).pathname.endsWith("/search"));
+        .findLast((entry) => new URL(entry.name).pathname.endsWith("/search/clues"));
       if (start === undefined || request === undefined) throw new Error("search request timing is missing");
       const paintedMs = await new Promise((resolve) => {
         requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -567,7 +566,7 @@ async function measureSearchPaint(page, input, query, expectedPath) {
           .filter((task) => task.startTime >= start.startTime && task.startTime < start.startTime + paintedMs)
           .map((task) => task.duration)),
       };
-    }, expectedPath);
+    });
   };
   for (let i = 0; i < warmups; i += 1) await measureOne();
   const values = { paintedMs: [], requestMs: [], requestEndMs: [], resultInsertedMs: [], longTaskMs: [] };

@@ -94,7 +94,8 @@ describe("real server harness", () => {
     vaultTwoId = bootstrap.vaults.find((vault) => vault.name === "Two")?.vaultId ?? "";
     if (vaultOneId === "") throw new Error("missing seeded vault One");
     if (vaultTwoId === "") throw new Error("missing seeded vault Two");
-    browser = await e2eBrowser.launch();
+    // Lossy WebP baselines cannot hold the coloured fringes of subpixel text.
+    browser = await e2eBrowser.launch(e2eBrowser === chromium ? { args: ["--disable-lcd-text"] } : {});
   });
 
   beforeEach((context) => {
@@ -163,10 +164,9 @@ describe("real server harness", () => {
       return request.method() === "GET" && url.pathname === "/api/v2/bootstrap";
     });
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await expect.poll(() => page.locator(".vault-label").isVisible()).toBe(true);
-    await page.keyboard.press("Control+/");
-    await expect.poll(() => page.locator(".recent-search-result").first().isVisible()).toBe(true);
+    await expect.poll(() => page.locator(".recall input").evaluate((input) => input === document.activeElement)).toBe(true);
     await bootstrapRequest;
     expect(startupRequests[0]).toBe("GET /api/v2/bootstrap");
     expect(startupRequests.some((request) => request.includes(`/vaults/${vaultOneId}/events?after=`))).toBeTruthy();
@@ -174,8 +174,7 @@ describe("real server harness", () => {
       .then((response) => response.json() as Promise<{ notes: TestNoteMeta[] }>);
     const existingNotes = new Set(existing.map(({ noteId }) => `GET /api/v2/vaults/${vaultOneId}/notes/${noteId}`));
     expect(startupRequests.filter((request) => existingNotes.has(request)).length).toBeLessThanOrEqual(3);
-    await page.locator('.recent-search-result[title="one.md"]').click();
-    await expect.poll(() => page.locator("#editor-mount .cm-content").textContent()).not.toBe("");
+    await openSearchNote(page, "One");
     await openSearchNote(page, "visual");
     await page.waitForSelector('.cm-content .cm-atomic-image[data-image-name="z-images/sample.webp"] img');
     await page.waitForFunction(() => {
@@ -208,7 +207,7 @@ describe("real server harness", () => {
       }
     });
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await openSearchNote(page, "Restored Scroll Probe");
     await expect.poll(() => assetRequests.length).toBe(count);
     await page.waitForFunction(() => {
@@ -252,7 +251,7 @@ describe("real server harness", () => {
     for (let run = 0; run < 5; run += 1) {
       assetRequests.length = 0;
       await page.reload();
-      await page.waitForSelector(".main");
+      await page.waitForSelector(".main", { state: "attached" });
       await page.waitForSelector("#editor-mount .cm-scroller");
       await expect.poll(() => page.locator("#editor-mount .cm-scroller").evaluate((scroller) => scroller.scrollTop))
         .toBeGreaterThan(100);
@@ -290,7 +289,7 @@ describe("real server harness", () => {
       };
     });
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await createCodeMirrorNote(page, "Link Hover");
     const saved = page.waitForResponse((response) =>
       response.request().method() === "PUT" && response.status() === 200
@@ -327,7 +326,7 @@ describe("real server harness", () => {
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor))
       .toBe("rgb(23, 23, 23)");
     await page.reload();
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await expect.poll(() => page.locator("html").getAttribute("data-theme")).toBe("dark");
     await page.locator(".theme-toggle").click();
     await expect.poll(() => page.locator("html").getAttribute("data-theme")).toBe("paper");
@@ -339,7 +338,7 @@ describe("real server harness", () => {
   it("highlights the active outline heading as the reader scrolls", async () => {
     const page = await newLoggedPage();
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await openSearchNote(page, "Visual Check");
 
     const firstHeading = page.locator(".outline-row").filter({ hasText: "Visual Check" });
@@ -361,7 +360,7 @@ describe("real server harness", () => {
     const page = await newLoggedPage();
     await page.setViewportSize({ width: 1600, height: 1000 });
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
 
     await createCodeMirrorNote(page, "Plain Article");
     const plainSave = page.waitForResponse((response) =>
@@ -458,7 +457,7 @@ describe("real server harness", () => {
       await waitForNoteByPath(path);
       const page = await newLoggedPage();
       await page.goto(baseUrl);
-      await page.waitForSelector(".main");
+      await page.waitForSelector(".main", { state: "attached" });
       await openSearchNote(page, "frontmatter ui");
       const content = page.locator("#editor-mount .cm-content");
       await expect.poll(() => content.textContent()).toContain("Body");
@@ -476,12 +475,9 @@ describe("real server harness", () => {
       throw new Error(`unexpected native dialog: ${dialog.type()} ${dialog.message()}`);
     });
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
-    await page.keyboard.press("Control+/");
-    await page.waitForSelector(".search-panel .command-input");
-    await page.keyboard.press("Escape");
-    await page.waitForSelector(".search-panel", { state: "detached" });
-    await page.keyboard.press(`${shortcutModifier()}+k`);
+    await page.waitForSelector(".main", { state: "attached" });
+    await page.waitForSelector(".recall input");
+    await page.keyboard.press("Control+p");
     await page.waitForSelector(".command-panel .command-input");
     await page.keyboard.press("Escape");
     await page.waitForSelector(".command-panel", { state: "detached" });
@@ -533,7 +529,7 @@ describe("real server harness", () => {
   it("keeps note bodies isolated when switching notes before saving", async () => {
     const page = await newLoggedPage();
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     const searchBefore = await openSeededDocument("search.md");
 
     await openSearchNote(page, "One");
@@ -559,7 +555,7 @@ describe("real server harness", () => {
   it("keeps large-note keyboard edits and V2 saves intact", async () => {
     const page = await newLoggedPage();
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await createCodeMirrorNote(page, "Large Note Editing");
 
     const source = `# Large Note Editing\n\n${Array.from(
@@ -653,7 +649,7 @@ describe("real server harness", () => {
     await page.close();
   });
 
-  it("hides frontmatter tags in recent search, search results, and the editor", async () => {
+  it("hides frontmatter tags in recent notes, search results, and the editor", async () => {
     const tagsDir = join(vaultOnePath, "tags");
     await cp(resolve("tests", "fixtures", "demo-vault", "tags"), tagsDir, { recursive: true });
     await stopFixtureServer();
@@ -664,37 +660,18 @@ describe("real server harness", () => {
       }
       const page = await newLoggedPage();
       await page.goto(baseUrl);
-      await page.waitForSelector(".main");
-      await page.keyboard.press("Control+/");
-      const panel = page.locator(".search-panel");
-      await panel.waitFor({ state: "visible" });
+      await page.waitForSelector(".main", { state: "attached" });
+      await page.keyboard.press("Control+p");
+      await page.locator('.palette-note-row[title^="tags/"]').first().waitFor({ state: "visible" });
+      await expect(page.locator(".command-panel .tag-pill").count()).resolves.toBe(0);
+      await page.keyboard.press("Escape");
 
-      const recentRow = panel.locator('.recent-search-result[title="tags/pantry-inventory.md"]');
-      await recentRow.waitFor({ state: "visible" });
-      await expect(recentRow.locator(".tag-pill, .search-result-tags").count()).resolves.toBe(0);
-      const recentBoxes = await panel.locator(".recent-search-result").evaluateAll((nodes) =>
-        nodes.map((node) => {
-          const row = node.getBoundingClientRect();
-          const content = [...node.children].map((child) => child.getBoundingClientRect());
-          return { top: row.top, bottom: row.bottom, contentBottom: Math.max(...content.map((box) => box.bottom)) };
-        })
-      );
-      expect(recentBoxes.length).toBeGreaterThan(5);
-      for (const [index, box] of recentBoxes.entries()) {
-        expect(box.contentBottom, `recent row ${index} content stays inside its row`).toBeLessThanOrEqual(box.bottom + 0.5);
-        if (index > 0) {
-          expect(box.top, `recent row ${index} starts below the previous row`).toBeGreaterThanOrEqual(recentBoxes[index - 1]!.bottom - 0.5);
-        }
-      }
-
-      await panel.locator(".command-input").fill("Storm log");
-      const rows = panel.locator(".search-result-row");
-      await expect.poll(() => rows.count()).toBeGreaterThan(0);
-      await expect(rows.first().locator(".tag-pill, .search-result-tags").count()).resolves.toBe(0);
-      await expect(rows.first().textContent()).resolves.toContain("Storm log");
-
-      await rows.first().click();
-      await panel.waitFor({ state: "detached" });
+      await page.locator(".recall input").fill("Storm log");
+      const storm = page.locator('.recall-piece[title="Storm log"]');
+      await storm.waitFor();
+      await expect(storm.textContent()).resolves.not.toContain("tags:");
+      await storm.click();
+      await page.waitForSelector(".main.recall-looking");
       await expect(page.locator("#editor-mount .tag-row, #editor-mount .tag-frontmatter-toggle").count()).resolves.toBe(0);
       await expect(page.locator("#editor-mount .cm-content").textContent()).resolves.not.toContain("tags:");
       await page.close();
@@ -735,7 +712,7 @@ describe("real server harness", () => {
     }).toBeTruthy();
     const page = await newLoggedPage();
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await openSearchNote(page, "quasar current");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "Suggest tags", exact: true })
@@ -751,7 +728,7 @@ describe("real server harness", () => {
     expect(document.meta.tags).toStrictEqual(["systems"]);
     expect(document.content.endsWith(body)).toBeTruthy();
     await page.reload();
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await page.getByRole("button", { name: "Suggest tags", exact: true })
       .evaluate((button) => (button as HTMLButtonElement).click());
     await expect.poll(() => page.locator(".note-tag").allTextContents()).toContain("systems");
@@ -782,7 +759,7 @@ describe("real server harness", () => {
 
     const page = await browser!.newPage({ serviceWorkers: "block", viewport: { width: 390, height: 844 }, hasTouch: true });
     await page.goto(baseUrl);
-    await page.getByText("What do you remember?").waitFor();
+    await page.getByPlaceholder("What do you remember?").waitFor();
     await page.locator(".recall input").fill("quillon lantern");
     const harbour = page.locator('.recall-piece[title="Harbour"]');
     await harbour.waitFor();
@@ -823,6 +800,36 @@ describe("real server harness", () => {
       await expect(page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).resolves.toBeTruthy();
     }
     await page.close();
+  });
+
+  it("keeps the search field in place while a search is typed, narrowed, and cleared", async () => {
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+      const page = await browser!.newPage({ serviceWorkers: "block", viewport });
+      await page.goto(baseUrl);
+      const input = page.locator(".recall input");
+      await input.waitFor();
+      const top = async () => [
+        (await page.locator(".recall-field").boundingBox())?.y,
+        await page.locator(".recall-stage").evaluate((stage) => stage.getBoundingClientRect().y),
+      ];
+      const start = await top();
+      expect(start[0]).toBeLessThan(100);
+      await input.fill("note");
+      const pieces = page.locator(".recall-piece");
+      await pieces.first().waitFor();
+      await expect(top()).resolves.toStrictEqual(start);
+      await pieces.first().focus();
+      await page.keyboard.press("ArrowRight");
+      await page.locator(".recall-chip").waitFor();
+      await expect(top()).resolves.toStrictEqual(start);
+      await input.fill("note zzqxv");
+      await page.waitForResponse((response) => response.url().endsWith("/search/clues"));
+      await expect(top()).resolves.toStrictEqual(start);
+      await page.locator(".recall-restart").click();
+      await pieces.first().waitFor({ state: "detached" });
+      await expect(top()).resolves.toStrictEqual(start);
+      await page.close();
+    }
   });
 
   it("restores revisions and serves vault-scoped image assets", async () => {
@@ -957,7 +964,7 @@ describe("real server harness", () => {
   it("applies V2 delta edits against the requested source revision", async () => {
     const page = await newLoggedPage();
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await createCodeMirrorNote(page, "Delta Body");
 
     const baseContent = `# Delta Body\n${Array.from({ length: 80 }, (_, index) => `line ${index + 1}`).join("\n")}`;
@@ -1008,7 +1015,7 @@ describe("real server harness", () => {
   it("preserves the V2 note lifecycle through restart and conflict recovery", async () => {
     const page = await newLoggedPage();
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await createCodeMirrorNote(page, "Cross Engine Lifecycle");
 
     const edited = "# Cross Engine Lifecycle\n\n\nsearchable lifecycle baseline\n";
@@ -1028,13 +1035,12 @@ describe("real server harness", () => {
     await expectSavedContent("cross-engine-lifecycle.md", edited);
 
     await page.keyboard.press("Control+/");
-    await page.locator(".search-panel input").fill("searchable lifecycle");
-    await page.waitForSelector(".search-snippet mark");
+    await page.locator(".recall input").fill("searchable lifecycle");
     await expect
-      .poll(() => page.locator(".search-snippet").first().textContent())
+      .poll(() => page.locator(".recall-piece", { has: page.locator("mark") }).first().textContent())
       .toContain("searchable lifecycle");
     await page.keyboard.press("Escape");
-    await page.waitForSelector(".search-panel", { state: "detached" });
+    await page.waitForSelector(".recall", { state: "detached" });
 
     await page.locator(".document-title").click();
     await page.locator('.document-title[contenteditable="true"]').fill("Cross Engine Renamed");
@@ -1155,7 +1161,7 @@ describe("real server harness", () => {
   it("acceptance: an edit closed immediately is on disk and visible from a second browser context", async () => {
     const page = await newLoggedPage();
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await createCodeMirrorNote(page, "Acceptance Close Tab");
     const content = "# Acceptance Close Tab\n\nwritten just before the tab closed\n";
 
@@ -1167,7 +1173,7 @@ describe("real server harness", () => {
     await expect.poll(() => readVaultFile("acceptance-close-tab.md")).toBe(content);
     const otherContext = await newLoggedPage();
     await otherContext.goto(baseUrl);
-    await otherContext.waitForSelector(".main");
+    await otherContext.waitForSelector(".main", { state: "attached" });
     await openSearchNote(otherContext, "Acceptance Close Tab");
     await expect.poll(() => otherContext.locator("#editor-mount .cm-content").textContent()).toContain(
       "written just before the tab closed",
@@ -1180,7 +1186,7 @@ describe("real server harness", () => {
   it("acceptance: a save held in flight across a server restart lands on disk", async () => {
     const page = await newLoggedPage();
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await createCodeMirrorNote(page, "Acceptance Restart");
     const content = "# Acceptance Restart\n\nsaved while the server restarted\n";
     const heldSave = holdNextNoteSave(page);
@@ -1203,7 +1209,7 @@ describe("real server harness", () => {
   it("acceptance: the app reloads while the server is down and sends offline edits when it returns", async () => {
     const page = await newLoggedPage("allow");
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await createCodeMirrorNote(page, "Acceptance Offline");
     const online = "# Acceptance Offline\n\nwritten online\n";
     const offline = "# Acceptance Offline\n\nwritten while the server was down\n";
@@ -1215,7 +1221,7 @@ describe("real server harness", () => {
     await stopFixtureServer();
     try {
       await page.reload();
-      await page.waitForSelector(".main");
+      await page.waitForSelector(".main", { state: "attached" });
       await expect.poll(() => page.locator("#editor-mount .cm-content").textContent()).toContain("written online");
       await expect.poll(() => page.locator(".sync-status").innerText()).toBe("Offline");
       await replaceEditorContent(page, offline);
@@ -1223,7 +1229,7 @@ describe("real server harness", () => {
       await expect.poll(() => page.locator(".sync-status").innerText())
         .toBe("Offline · 2 notes changed only on this device");
       await page.reload();
-      await page.waitForSelector(".main");
+      await page.waitForSelector(".main", { state: "attached" });
       await expect.poll(() => page.locator("#editor-mount .cm-content").textContent())
         .toContain("Acceptance Created Offline");
       await expect(readVaultFile("acceptance-offline.md")).resolves.toBe(online);
@@ -1242,7 +1248,7 @@ describe("real server harness", () => {
     const page = await newLoggedPage();
     await page.route((url) => url.pathname.endsWith("/events"), (route) => route.abort());
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await createCodeMirrorNote(page, "Acceptance Conflict");
     const draftContent = "# Acceptance Conflict\n\nthe stale tab's draft\n";
     const winningContent = "# Acceptance Conflict\n\nthe other writer's canonical text\n";
@@ -1288,7 +1294,7 @@ describe("real server harness", () => {
   it("acceptance: a save that hits network failures is retried under one mutation id and lands once", async () => {
     const page = await newLoggedPage();
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await createCodeMirrorNote(page, "Acceptance Retry");
     const base = await waitForNoteByPath("acceptance-retry.md");
     const content = "# Acceptance Retry\n\nsent after two dropped connections\n";
@@ -1326,7 +1332,7 @@ describe("real server harness", () => {
       await context.addInitScript((value) => window.localStorage.setItem("tansu.theme.v1", value), theme);
       const page = await context.newPage();
       await page.goto(baseUrl);
-      await page.waitForSelector(".main");
+      await page.waitForSelector(".main", { state: "attached" });
       await openSearchNote(page, "visual");
       await page.waitForFunction(() => {
         const image = document.querySelector<HTMLImageElement>("#editor-mount .cm-atomic-image img");
@@ -1337,7 +1343,7 @@ describe("real server harness", () => {
       await page.evaluate(() => document.fonts.ready);
       await expectMatchesBaseline(page, `${theme}-note`);
 
-      await page.keyboard.press(`${shortcutModifier()}+k`);
+      await page.keyboard.press("Control+p");
       const paletteInput = page.locator(".command-panel .command-input");
       await paletteInput.waitFor({ state: "visible" });
       await paletteInput.fill(">");
@@ -1388,7 +1394,7 @@ describe("real server harness", () => {
       });
     });
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     const leaks = () => page.evaluate(() =>
       (window as unknown as { __tansuLeaks: () => { blobUrls: number; workers: number; editors: number } })
         .__tansuLeaks()
@@ -1440,7 +1446,7 @@ describe("real server harness", () => {
   it("acceptance: auth expiring while an image upload is in flight locks the app without losing the note", async () => {
     const page = await newLoggedPage();
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await createCodeMirrorNote(page, "Acceptance Auth Upload");
     await waitForNoteByPath("acceptance-auth-upload.md");
     const content = "# Acceptance Auth Upload\n\ntyped before the session expired\n";
@@ -1473,7 +1479,7 @@ describe("real server harness", () => {
     await expect(readVaultFile("acceptance-auth-upload.md")).resolves.not.toContain("![[");
     expired = false;
     await page.reload();
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await expect.poll(() => page.locator("#editor-mount .cm-content").textContent()).toContain(
       "typed during the upload",
     );
@@ -1502,7 +1508,7 @@ describe("real server harness", () => {
       });
     });
     await page.goto(baseUrl);
-    await page.waitForSelector(".main");
+    await page.waitForSelector(".main", { state: "attached" });
     await expect.poll(() => streamRequests.length).toBe(1);
     const replayFrom = await currentEventVersion();
 
@@ -1538,10 +1544,10 @@ describe("real server harness", () => {
     expect(staleFrame).not.toBe("");
     releaseFirstStream();
 
-    await page.keyboard.press("Control+/");
-    await page.locator(`.recent-search-result[title="${renamed}"]`).waitFor();
-    await expect(page.locator(`.recent-search-result[title="${original}"]`).count()).resolves.toBe(0);
-    await expect(page.locator(`.recent-search-result[title="${renamed}"]`).count()).resolves.toBe(1);
+    await page.keyboard.press("Control+p");
+    await page.locator(`.palette-note-row[title="${renamed}"]`).waitFor();
+    await expect(page.locator(`.palette-note-row[title="${original}"]`).count()).resolves.toBe(0);
+    await expect(page.locator(`.palette-note-row[title="${renamed}"]`).count()).resolves.toBe(1);
 
     await expect.poll(() => streamRequests.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
     const lastVersion = Number(JSON.parse(replayFrames.at(-1)!.split("\n").find((line) => line.startsWith("data: "))!.slice(6)).eventVersion);
@@ -1563,8 +1569,8 @@ describe("real server harness", () => {
         path: later,
       }),
     });
-    await page.locator(`.recent-search-result[title="${later}"]`).waitFor();
-    await expect(page.locator(`.recent-search-result[title="${renamed}"]`).count()).resolves.toBe(0);
+    await page.locator(`.palette-note-row[title="${later}"]`).waitFor();
+    await expect(page.locator(`.palette-note-row[title="${renamed}"]`).count()).resolves.toBe(0);
     await page.close();
   }, 120_000);
 });
@@ -1791,8 +1797,8 @@ async function createCodeMirrorNote(page: Page, title: string): Promise<void> {
 }
 
 async function runPaletteCommand(page: Page, commandID: string): Promise<void> {
-  await page.waitForSelector(".main");
-  await page.keyboard.press(`${shortcutModifier()}+k`);
+  await page.waitForSelector(".main", { state: "attached" });
+  await page.keyboard.press("Control+p");
   const input = page.locator(".command-panel .command-input");
   await input.waitFor({ state: "visible" });
   await input.fill(commandID);
@@ -1800,11 +1806,11 @@ async function runPaletteCommand(page: Page, commandID: string): Promise<void> {
 }
 
 async function openSearchNote(page: Page, query: string): Promise<void> {
-  await page.keyboard.press("Control+/");
-  const panel = page.locator(".search-panel");
+  await page.keyboard.press("Control+p");
+  const panel = page.locator(".command-panel");
   await panel.waitFor({ state: "visible" });
   await panel.locator(".command-input").fill(query);
-  await panel.locator(".search-result-row").first().click();
+  await panel.locator(".palette-note-row").first().click();
   await panel.waitFor({ state: "detached" });
   await expect.poll(() => page.locator("#editor-mount .cm-content").textContent()).not.toBe("");
 }

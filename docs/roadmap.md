@@ -405,7 +405,7 @@ and deletes nothing. Build it when a vault's history passes 1 GB or tenants get 
 Exit: a restore drill produces a canonical export identical to the backed-up
 tenant's, and the objectives are reported.
 
-## Phase 8: Recall UI for mobile web
+## Phase 8: Recall UI
 
 You open Tansu on a phone, remember fragments, and recognize the item within a
 few taps. Tansu helps you remember instead of asking you to recall.
@@ -436,11 +436,11 @@ look. It also designs the states that the app does not show yet:
 
 ### Status
 
-The search screen for phones is built. The owner chose its design from walkable
-prototypes over a copy of their notes. Desktop search is unchanged.
+The search screen is built, and is the same on phones and desktops. The owner chose its
+design from walkable prototypes over a copy of their notes.
 
-- It opens with one question and a field within thumb reach, and shows no notes until
-  two characters are typed.
+- It opens with one question in a field at the top, and shows no notes until two
+  characters are typed. The field never moves.
 - Then it shows a wall of scraps, each a picture or a sentence from a note, mixed with
   words that would narrow the hunt. Up to three of the likeliest notes grow larger as
   words and reactions add up.
@@ -449,6 +449,8 @@ prototypes over a copy of their notes. Desktop search is unchanged.
 - Tapping a scrap expands it into the whole note at that sentence or picture. Swiping
   either way returns to the wall and judges nothing. Touching the text accepts the note
   and starts editing.
+- With a keyboard, Enter opens the likeliest note for editing, and arrow keys move
+  between scraps.
 - When the collection probably lacks the item, it says so.
 
 Known limits: the screen needs the server, it does not search unsaved drafts, and "more
@@ -471,10 +473,10 @@ handwritten notes.
 
 ### Validation
 
-The search journal records each hunt on this screen, as it does for desktop search.
+The search journal records each hunt on this screen.
 
 Open question: which clue types matter most, out of people, images, time, and source.
 Real hunts settle it.
 
-Exit: the chosen design beats current search on the search journal's success
+Exit: the chosen design beats the ranked list it replaced on the search journal's success
 rate and time to recognition.

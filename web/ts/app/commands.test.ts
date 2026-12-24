@@ -18,7 +18,7 @@ describe("native command palette definitions", () => {
     expect(items.map(({ id, label, shortcut }) => [id, label, shortcut])).toStrictEqual([
       ["create", "New Note", "Ctrl+Alt+N / Ctrl+N / Ctrl+T / ⌘⌥N"],
       ["save", "Save Note", "Ctrl+S / ⌘S"],
-      ["search", "Search Notes", "Ctrl+/ / ⌘⇧F"],
+      ["search", "Search Notes", "Ctrl+K / ⌘K / Ctrl+/ / ⌘⇧F"],
       ["find", "Find in Note", "Ctrl+F / ⌘F"],
       ["rename", "Rename Current Note", "Ctrl+L"],
       ["close", "Close Current Tab", "Ctrl+X"],

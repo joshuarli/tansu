@@ -70,13 +70,13 @@ describe("view rendering", () => {
     state.notes.set(active.noteId, active.doc!.meta);
     state.pinned.add("n1");
     state.contextMenu = { noteId: toNoteId("n1"), x: 12, y: 24 };
-    state.activeOverlay = "search";
+    state.activeOverlay = "command";
     const actions = actionSpies();
     const root = render(state, actions);
 
     root.querySelector<HTMLSelectElement>(".vault-select")!.value = "vault-1";
     root.querySelector<HTMLSelectElement>(".vault-select")!.dispatchEvent(new Event("change"));
-    root.querySelector<HTMLButtonElement>(".recent-search-result")!.click();
+    root.querySelector<HTMLButtonElement>(".palette-note-row")!.click();
     root.querySelector<HTMLButtonElement>('[title="New note"]')!.click();
     root.querySelectorAll<HTMLButtonElement>(".tab-close")[1]!.click();
     root.querySelector<HTMLButtonElement>('[title="Two"]')!.click();
@@ -297,14 +297,13 @@ describe("view rendering", () => {
     root.querySelector<HTMLButtonElement>(".command-row")!.click();
     expect(actions.commandItems).toHaveBeenCalledWith();
 
-    state.activeOverlay = "search";
-    state.searchOverlayQuery = "alpha";
-    state.searchOverlayHits = [searchHit(noteData, "hit alpha", [{ startUtf16: 4, endUtf16: 9 }])];
+    state.commandFilter = "alpha";
+    state.commandHits = [searchHit(noteData, "hit alpha", [{ startUtf16: 4, endUtf16: 9 }])];
     root = render(state, actions);
     root.querySelector<HTMLInputElement>(".command-input")!.value = "beta";
     root.querySelector<HTMLInputElement>(".command-input")!.dispatchEvent(new Event("input"));
-    root.querySelector<HTMLButtonElement>(".search-result-row")!.click();
-    expectDispatched(actions, { type: "search.overlayInput", query: "beta" });
+    root.querySelector<HTMLButtonElement>(".palette-note-row")!.click();
+    expectDispatched(actions, { type: "command.filter", query: "beta" });
     expect(actions.dispatch).toHaveBeenCalledWith(expect.objectContaining({
       type: "search.hitOpen",
       hit: expect.objectContaining({ excerpt: "hit alpha", identity: expect.objectContaining({ noteId: "n1" }) }),
@@ -474,72 +473,18 @@ describe("view rendering", () => {
       .toBe(String(SETTINGS_LIMITS.undoStackMax.max));
   });
 
-  it("renders empty search and delete dialogs", () => {
+  it("renders an empty palette and delete dialogs", () => {
     const state = baseState();
     state.notes.set("n1", note("n1", "one.md", "One"));
-    state.activeOverlay = "search";
-    state.searchOverlayQuery = "no matching note";
+    state.activeOverlay = "command";
+    state.commandFilter = "no matching note";
     state.noteDialog = { kind: "delete", noteId: toNoteId("n1") };
     const actions = actionSpies();
     const root = render(state, actions);
-    expect(root.querySelector(".search-result-row")).toBeNull();
+    expect(root.querySelector(".palette-note-row")).toBeNull();
     root.querySelector<HTMLButtonElement>(".danger-button")!.click();
     expectDispatched(actions, { type: "dialog.submit" });
 
-  });
-
-  it("tells the user how many notes search cannot find because they are too large", () => {
-    const state = baseState();
-    state.activeOverlay = "search";
-    state.searchOverlayQuery = "alpha";
-    state.searchOverlayHits = [];
-    expect(render(state).querySelector(".search-unindexed")).toBeNull();
-
-    state.boot!.searchStatus.unindexedOversizeNotes = 1;
-    expect(render(state).querySelector(".search-unindexed")?.textContent)
-      .toBe("1 note is too large to search.");
-
-    state.boot!.searchStatus.unindexedOversizeNotes = 3;
-    expect(render(state).querySelector(".search-unindexed")?.textContent)
-      .toBe("3 notes are too large to search.");
-  });
-
-  it("renders search excerpts as text and preserves highlighted ranges", () => {
-    const state = baseState();
-    state.activeOverlay = "search";
-    state.searchOverlayQuery = "quote";
-    state.searchOverlayHits = [searchHit(note("n1", "one.md", "One"), '"quote" <tag>', [{ startUtf16: 1, endUtf16: 6 }])];
-
-    const root = render(state);
-    const snippet = root.querySelector(".search-snippet")!;
-
-    expect(snippet.textContent).toBe('"quote" <tag>');
-    expect(snippet.querySelector("mark")?.textContent).toBe("quote");
-    expect(snippet.querySelector("tag")).toBeNull();
-  });
-
-  it("keeps search snippets within the matched paragraph and removes a repeated heading", () => {
-    const state = baseState();
-    state.activeOverlay = "search";
-    state.searchOverlayQuery = "Claude";
-    const excerpt = "# Claude Search Notes\n\nSearch in Tansu should keep the surrounding text visible.\nA second Claude result makes the result list geometry stable.\nThis fixture covers source context.\n\nAnother paragraph.";
-    const headingStart = excerpt.indexOf("Claude");
-    const bodyStart = excerpt.indexOf("Claude", headingStart + 1);
-    state.searchOverlayHits = [searchHit(
-      note("n1", "Claude Search Notes.md", "Claude Search Notes"),
-      excerpt,
-      [
-        { startUtf16: headingStart, endUtf16: headingStart + "Claude".length },
-        { startUtf16: bodyStart, endUtf16: bodyStart + "Claude".length },
-      ],
-    )];
-
-    const root = render(state);
-    const snippet = root.querySelector(".search-snippet")!;
-
-    expect(snippet.textContent).toBe("Search in Tansu should keep the surrounding text visible.\nA second Claude result makes the result list geometry stable.\nThis fixture covers source context.");
-    expect(snippet.querySelectorAll("mark")).toHaveLength(1);
-    expect(snippet.querySelector("mark")?.textContent).toBe("Claude");
   });
 
   it("does not show a detached note outline when no tab is active", () => {
@@ -565,7 +510,6 @@ function render(state: State, actions = actionSpies()): HTMLElement {
 type ViewActionSpies = {
   dispatch: ReturnType<typeof vi.fn<(event: ViewEvent) => void>>;
   commandItems: ReturnType<typeof vi.fn<() => CommandItem[]>>;
-  recentPreview: ReturnType<typeof vi.fn<(noteId: string) => string | null>>;
   findMatches: ReturnType<typeof vi.fn<() => readonly { from: number; to: number }[]>>;
   outline: ReturnType<typeof vi.fn<() => Outline>>;
   activeHeadingFrom: number | null;
@@ -577,7 +521,6 @@ function actionSpies(): ViewActionSpies {
   return {
     dispatch: vi.fn<(event: ViewEvent) => void>(),
     commandItems: vi.fn<() => CommandItem[]>(() => commands),
-    recentPreview: vi.fn<(noteId: string) => string | null>(() => null),
     findMatches: vi.fn<() => readonly { from: number; to: number }[]>(() => []),
     outline: vi.fn<() => Outline>(() => ({ headings: [], complete: true })),
     activeHeadingFrom: null,

@@ -1,14 +1,16 @@
 import { button, el, span } from "../dom.ts";
 import type { ClueCandidate, CluePassage, ClueRequest, ClueResponse } from "../types.generated.ts";
 import { assetName, decodedPath } from "./asset-names.ts";
+import { parsePaletteQuery } from "./commands.ts";
 import { arrangeWall, clueRequest, markTyped, newHunt, type Hunt, type Wall } from "./recall-hunt.ts";
 import { glide, prefersStillness } from "./recall-motion.ts";
 import { followSidewaysDrags } from "./sideways-drag.ts";
 
-const TYPING_PAUSE_MS = 90;
+const TYPING_PAUSE_MS = 60;
 const SWIPE_PX = 80;
 const SWIPE_HINT_PX = 40;
 const MAX_WORDS_LENGTH = 300;
+const WIDE = "(min-width: 720px)";
 const SWIPED_KEY = "tansu.recall.swiped.v1";
 
 export type Look = {
@@ -20,6 +22,8 @@ export type Look = {
   /** What the scrap showed, so that the note opens at it. */
   passage: CluePassage | null;
   isPicture: boolean;
+  /** Chosen with Enter, which opens the note instead of only showing it. */
+  accepted: boolean;
 };
 
 export type RecallHost = {
@@ -27,13 +31,24 @@ export type RecallHost = {
   loadAsset: (name: string, signal: AbortSignal) => Promise<Blob>;
   look: (look: Look) => void;
   leave: () => void;
+  openActions: () => void;
   onShown: (query: string, noteIds: string[]) => void;
   onStartOver: () => void;
+  /** Notes that are too large to index. */
+  unsearchableNotes: () => number;
   onFailure: (error: unknown) => void;
 };
 
+function isWide(): boolean {
+  return window.matchMedia(WIDE).matches;
+}
+
+export function hasTouchKeyboard(): boolean {
+  return window.matchMedia("(pointer: coarse)").matches;
+}
+
 /**
- * The phone's search screen: type a word or two, then tap, keep or drop what turns up.
+ * The search screen: type a word or two, then tap, keep or drop what turns up.
  * It owns its elements, so the app's renderer never rebuilds a scrap during a swipe.
  */
 export class RecallScreen {
@@ -45,9 +60,9 @@ export class RecallScreen {
   private readonly pictureUrls = new Map<string, Promise<string>>();
   private readonly chips = el("div", "recall-chips");
   private readonly stage = el("div", "recall-stage");
-  private readonly hint = el("p", "recall-hint", "Swipe right for more like it, left to drop it.");
+  private readonly hint = el("p", "recall-hint");
   private readonly input = document.createElement("input");
-  private readonly restart = button("Start over", "Start over", () => this.startOver(), "recall-restart");
+  private readonly restart = button("Start over", "Start over", () => this.clear(), "recall-restart");
 
   constructor(private readonly host: RecallHost) {
     this.input.type = "search";
@@ -56,9 +71,13 @@ export class RecallScreen {
     this.input.autocapitalize = "off";
     this.input.spellcheck = false;
     this.input.maxLength = MAX_WORDS_LENGTH;
-    this.input.placeholder = "A word or two is enough";
+    this.input.placeholder = "What do you remember?";
     this.input.setAttribute("aria-label", "What you remember");
     this.input.addEventListener("input", () => {
+      if (parsePaletteQuery(this.input.value).mode === "actions") {
+        this.host.openActions();
+        return;
+      }
       this.hunt.words = this.input.value;
       window.clearTimeout(this.pause);
       this.pause = window.setTimeout(() => void this.update(false), TYPING_PAUSE_MS);
@@ -66,14 +85,20 @@ export class RecallScreen {
     const field = el("form", "recall-field", this.input, this.restart);
     field.addEventListener("submit", (event) => {
       event.preventDefault();
-      this.input.blur();
+      if (hasTouchKeyboard()) this.input.blur();
+      else void this.openFirst();
+    });
+    this.element.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown") this.moveFocus(event, 1);
+      else if (event.key === "ArrowUp") this.moveFocus(event, -1);
     });
     const close = button("×", "Close search", () => this.host.leave(), "recall-close");
-    this.element.append(el("div", "recall-top", this.chips, close), this.stage, el("div", "recall-foot", this.hint, field));
+    this.element.append(close, el("div", "recall-head", field, el("div", "recall-under", this.chips, this.hint)), this.stage);
   }
 
   /** Starts a new hunt. Focus needs the tap that opened the screen, or phones keep the keyboard closed. */
-  open(focus: boolean): void {
+  open({ overNote, focus }: { overNote: boolean; focus: boolean }): void {
+    this.element.classList.toggle("recall-over-note", overNote);
     this.fitKeyboard();
     window.visualViewport?.addEventListener("resize", this.fitKeyboard);
     window.visualViewport?.addEventListener("scroll", this.fitKeyboard);
@@ -103,11 +128,14 @@ export class RecallScreen {
     this.element.style.setProperty("--recall-height", `${viewport?.height ?? window.innerHeight}px`);
   };
 
-  private startOver(): void {
+  /** Empties the field. False when it was empty already. */
+  clear(): boolean {
+    if (this.hunt.words === "") return false;
     this.hunt.words = "";
     this.input.value = "";
     void this.update(false);
     this.input.focus({ preventScroll: true });
+    return true;
   }
 
   private change(next: Partial<Hunt>): void {
@@ -116,8 +144,8 @@ export class RecallScreen {
     void this.update(true);
   }
 
-  /** After a tap or a swipe, what stays on screen glides to its new place. Typing redraws at once. */
-  private async update(gliding: boolean): Promise<void> {
+  /** After a tap or a swipe, what stays on screen glides to its new place. Typing redraws at once. True once the wall shows the current words. */
+  private async update(gliding: boolean): Promise<boolean> {
     window.clearTimeout(this.pause);
     this.request?.abort();
     const request = clueRequest(this.hunt);
@@ -128,34 +156,49 @@ export class RecallScreen {
         this.host.onStartOver();
       }
       this.showOpening();
-      return;
+      return false;
     }
     const abort = new AbortController();
     this.request = abort;
     try {
       const found = await this.host.findClues(request, abort.signal);
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted) return false;
       this.host.onShown(request.fragments.join(" "), found.candidates.map(({ noteId }) => noteId));
-      const show = () => this.showWall(arrangeWall(this.hunt, found));
+      const show = () => this.showWall(arrangeWall(this.hunt, found, isWide()));
       if (gliding) glide(show);
       else show();
+      return true;
     } catch (error) {
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted) return false;
       this.host.onFailure(error);
       this.showMessage("Search needs the server, and it did not answer. Check your connection, then change a word to try again.");
+      return false;
     }
   }
 
   private showOpening(): void {
     this.showChips();
-    this.hint.hidden = true;
-    this.stage.replaceChildren(el("p", "recall-question", "What do you remember?"));
+    this.hint.textContent = "";
+    this.stage.replaceChildren();
+  }
+
+  /** Enter can come before the pause in typing ends, so it waits for the wall of the typed words. */
+  private async openFirst(): Promise<void> {
+    if (await this.update(false)) this.element.querySelector(".recall-piece")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  }
+
+  private moveFocus(event: KeyboardEvent, by: -1 | 1): void {
+    const stops = [this.input, ...this.stage.querySelectorAll<HTMLElement>(".recall-piece")];
+    const next = stops[stops.findIndex((stop) => stop.matches(":focus")) + by];
+    if (next === undefined) return;
+    event.preventDefault();
+    next.focus();
   }
 
   private showMessage(message: string): void {
     this.showChips();
-    this.hint.hidden = true;
-    this.stage.replaceChildren(el("p", "recall-message", message));
+    this.hint.textContent = "";
+    this.stage.replaceChildren(el("p", "recall-message", message), ...this.unsearchable());
   }
 
   private showChips(): void {
@@ -180,19 +223,19 @@ export class RecallScreen {
       return;
     }
     this.showChips();
-    this.hint.hidden = window.localStorage.getItem(SWIPED_KEY) !== null;
+    this.hint.textContent = wall.absent ? "Nothing mentions all of that. These come closest."
+      : window.localStorage.getItem(SWIPED_KEY) !== null ? ""
+      : hasTouchKeyboard() ? "Swipe right for more like it, left to drop it."
+      : "Enter opens the first one. Drag a scrap right for more like it, left to drop it.";
     const board = el("div", "recall-wall");
-    if (wall.absent) board.append(el("p", "recall-absent", "Nothing here mentions all of that. These come closest."));
     const [first, ...others] = wall.faces.map((note) => this.face(note));
     if (first !== undefined) board.append(first);
-    if (wall.narrowing.length > 0) board.append(el("div", "recall-words", ...wall.narrowing.map((word) => this.word(word))));
+    board.append(el("div", "recall-words", ...wall.narrowing.map((word) => this.word(word))));
     board.append(...others);
-    const columns = [
-      { element: el("div", "recall-column"), filled: 0 },
-      { element: el("div", "recall-column"), filled: 0 },
-    ] satisfies [unknown, unknown];
+    const columns = Array.from({ length: isWide() ? 3 : 2 }, () => ({ element: el("div", "recall-column"), filled: 0 }));
     const put = (element: HTMLElement, height: number) => {
-      const column = columns[0].filled <= columns[1].filled ? columns[0] : columns[1];
+      const shortest = Math.min(...columns.map(({ filled }) => filled));
+      const column = columns.find(({ filled }) => filled === shortest)!;
       column.element.append(element);
       column.filled += height;
     };
@@ -202,8 +245,14 @@ export class RecallScreen {
       const word = index % 2 === 0 ? looseWords.shift() : undefined;
       if (word !== undefined) put(this.word(word), 48);
     });
-    board.append(el("div", "recall-columns", ...columns.map(({ element }) => element)));
+    board.append(el("div", "recall-columns", ...columns.map(({ element }) => element)), ...this.unsearchable());
     this.stage.replaceChildren(board);
+  }
+
+  private unsearchable(): HTMLElement[] {
+    const count = this.host.unsearchableNotes();
+    if (count === 0) return [];
+    return [el("p", "recall-message", count === 1 ? "1 note is too large to search." : `${count} notes are too large to search.`)];
   }
 
   private word(word: string): HTMLElement {
@@ -237,10 +286,11 @@ export class RecallScreen {
 
   private piece(note: ClueCandidate, kind: string, passage: CluePassage | null, isPicture: boolean): HTMLElement {
     const { noteId, title, revision } = note;
-    const piece = button("", title, () => {
+    const look = (accepted: boolean) => {
       this.input.blur();
-      this.host.look({ noteId, title, origin: piece, revision, passage, isPicture });
-    }, `recall-piece ${kind}`);
+      this.host.look({ noteId, title, origin: piece, revision, passage, isPicture, accepted });
+    };
+    const piece = button("", title, () => look(false), `recall-piece ${kind}`);
     piece.style.setProperty("view-transition-name", `recall-${noteId}`);
     const hunt = this.hunt;
     let judged = false;
@@ -269,7 +319,10 @@ export class RecallScreen {
       },
     });
     piece.addEventListener("keydown", (event) => {
-      if (event.key === "ArrowRight") judge(1);
+      if (event.key === "Enter") {
+        event.preventDefault();
+        look(true);
+      } else if (event.key === "ArrowRight") judge(1);
       else if (event.key === "ArrowLeft") judge(-1);
     });
     return piece;
