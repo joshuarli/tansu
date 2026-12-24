@@ -6,15 +6,21 @@ editor snapshots and recovery checkpoints are described in
 the recorded result are below.
 
 The vault calls the search service directly while holding its search mutex.
-Rebuild clears and recreates only the derived index from canonical note
-documents. On startup, the host compares the index with the catalog and
-rebuilds it when needed, including after an interrupted rebuild.
+A rebuild reads the canonical notes one at a time into a new index beside the
+old one, then puts the new index in its place, so memory use does not grow with
+the vault and a failed rebuild leaves the old index in use. On startup, the host
+compares the index with the catalog and rebuilds it when needed, including after
+an interrupted rebuild. Each save adds one small index segment. Segments under
+64 notes are merged together, and a segment above 1,000 notes is left alone, so
+the cost of a save does not grow with the vault. The save's index writer waits
+for its merges before it closes.
 Search schema version 4 stores field lengths, so a short note about a topic
 ranks above a long note that mentions it. An index with an older version is
 rebuilt from canonical notes when opened.
 
 Run the focused benchmarks with `make bench`. Run the wider browser and sample
-set with `make bench-full`. Both targets are defined in the root `Makefile` and run `perf-gate-ready` before measuring and
+set with `make bench-full`, which then repeats the startup, editor, save and
+search workloads on a vault with 21,000 more notes. Both targets are defined in the root `Makefile` and run `perf-gate-ready` before measuring and
 `perf-gate-ready -1` right after. If either check reports a busy host, the
 target deletes the result files written during the run, prints `perf gate
 deferred: host busy`, and exits 75. A deferred run is not a pass. The shared
@@ -33,6 +39,11 @@ change, and use separate profiling runs for resource attribution.
   so a subset sees less accumulated history than a full run; compare
   subset results only with subset results. `--check-budgets` applies only to
   the metrics a run produced.
+- `--notes=<count>` adds that many generated notes, with the length spread of a
+  real vault, before the server starts. The search workload then uses the query
+  `alpha body content`, whose words appear in many of those notes. Each browser
+  downloads every note once before the first measurement. The `coldStartup`
+  budget is not checked, because that start imports the whole vault.
 - `--binary=<path>` benchmarks an existing server binary instead of building
   one. `--profile=release` builds and runs `target/release/tansu`; the
   default is `debug`.
@@ -115,6 +126,24 @@ end-to-end latency difference is within the observed spread. `/search` measured
 overlap. Median server RSS fell from 59,146,240 bytes (56,918,016–61,227,008)
 to 52,068,352 bytes (51,281,920–53,264,384). The release server binary fell
 from 8,771,904 to 8,704,800 bytes.
+
+On 2026-12-23, the release build ran the startup, editor, save and search
+workloads with 21,000 added notes, and again without them, ten runs each. The
+host was busy (1-minute load 27–54), so the 100 ms gate is deferred. The slowest
+runs were over 100 ms at both sizes in Chromium, and only without the added
+notes in WebKit.
+
+| Median | 21,000 added notes | Fixture only |
+| --- | ---: | ---: |
+| `chromium.searchPainted` | 97 ms | 77 ms |
+| `webkit.searchPainted` | 66 ms | 59 ms |
+| `webkit.searchApi` | 2.6 ms | 1.1 ms |
+| `webkit.editSave` | 105 ms | 99 ms |
+
+On the same day, one run each of the server alone with 21,000 notes compared the
+code before and after these changes. A search fell from 39–43 ms to 2–6 ms, the
+vault bootstrap from 434 ms to 52–59 ms, server CPU time for 30 small saves from
+36 s to 0.6 s, and the index directory from 501 MB to 69 MB.
 
 On 2026-10-23, five baseline reloads with 96 cold wiki images and four
 concurrent requests first requested a restored-viewport image in round 21 or 22.

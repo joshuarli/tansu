@@ -386,8 +386,10 @@ live state, so the owner still has to choose where a copy off the host goes.
   data schema, as [Deployment](deployment.md) notes.
 - Report service-level objectives for availability, write durability, and
   search latency through Stats.
-- Extend the 100 ms search-to-painted gate in [Performance](performance.md) to
-  WebKit and to a tenant ten times the size of the owner's vault.
+- Pass the 100 ms search-to-painted gate in [Performance](performance.md) on an
+  idle host. `make bench-full` checks it in Chromium and WebKit, on the small
+  fixture and on a vault ten times the size of the owner's. Runs on a busy host
+  gave similar medians for both sizes.
 - Write a multi-tenant threat model and review it.
 - Carry one trace ID from each user action through client and server log
   events. Log completion durations for note opens, saves, and ingest jobs,
