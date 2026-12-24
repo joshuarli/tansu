@@ -526,7 +526,8 @@ function traceTo(id: string, visits: Map<string, Visit>): string[] {
 }
 
 describe("two devices and a server", () => {
-  const scenarios: [string, Partial<Budget>][] = [
+  type Scenario = [name: string, budget: Partial<Budget>, before?: string[]];
+  const scenarios: Scenario[] = [
     ["edits with lost messages", { edits: 2, losses: 1 }],
     ["an edit, a delete and a lost message", { edits: 1, deletes: 1, losses: 1 }],
     ["an edit of an earlier text", { edits: 1, lateEdits: 1, losses: 1 }],
@@ -542,7 +543,7 @@ describe("two devices and a server", () => {
     ["a new note with a delete, a lost message and a broken stream", { creates: 1, deletes: 1, losses: 1, reconnects: 1 }],
     ["an interrupted create and an edit", { creates: 1, edits: 1, outsideEdits: 1 }],
   ];
-  const large: [string, Partial<Budget>][] = [
+  const large: Scenario[] = [
     ["a new note with an edit and a lost message", { creates: 1, edits: 1, losses: 1 }],
     ["edits and a restore", { edits: 2, restores: 1 }],
     ["an edit and two restores", { edits: 1, restores: 2 }],
@@ -550,7 +551,20 @@ describe("two devices and a server", () => {
     ["a rename, an edit of an earlier text and a lost message", { edits: 1, lateEdits: 1, renames: 1, losses: 1 }],
     ["a rename, an edit and a restore", { edits: 1, renames: 1, restores: 1 }],
     ["a delete, an edit and a restore", { edits: 1, deletes: 1, restores: 1 }],
-    ["an edit of an earlier text, a delete and a restore", { edits: 1, lateEdits: 1, deletes: 1, restores: 1 }],
+    [
+      "an edit of an earlier text, a delete and a restore that undoes a save",
+      { edits: 1, lateEdits: 1, deletes: 1, restores: 1 },
+      [
+        "back up",
+        "A edits region 0 of shared",
+        "A requests shared",
+        "A receives a response",
+        "B receives an event",
+        "B requests shared",
+        "B receives a response",
+        "A edits region 0 of the first text",
+      ],
+    ],
     ["an interrupted create, an edit and a lost message", { creates: 1, edits: 1, losses: 1, outsideEdits: 1 }],
     ["a delete, an edit, a lost message and a broken stream", { edits: 1, deletes: 1, losses: 1, reconnects: 1 }],
     ["a new note with an edit, a delete and a broken stream", { creates: 1, edits: 1, deletes: 1, reconnects: 1 }],
@@ -558,10 +572,10 @@ describe("two devices and a server", () => {
   ];
   it.each(process.env["TANSU_SYNC_MODEL"] === "full" ? [...scenarios, ...large] : scenarios)(
     "lose nothing and converge after %s",
-    (_name, budget) => {
-      expect(explore(start(budget))).toBeGreaterThan(20);
+    (_name, budget, before = []) => {
+      expect(explore(after(start(budget), before))).toBeGreaterThan(20);
     },
-    900_000,
+    1_800_000,
   );
 
   it("lose nothing when a save crashes after two restores took its base away", () => {

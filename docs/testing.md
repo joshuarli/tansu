@@ -70,7 +70,8 @@ sides does not matter. The diff that finds the changes is outside the model. The
 visits every order in which two devices can edit, send, receive, and lose messages within a small
 budget of actions. In each state it checks that no write is lost, and that both devices show what the
 server holds once traffic stops. The unit tests run the small scenarios. `make test-sync-model` adds
-the large ones, which take several minutes.
+the large ones, which take about 40 minutes. Scenarios that would visit too many orders start after a
+fixed list of steps.
 
 `make test-sync` builds a server with the `failure-points` feature and runs three devices against it
 for 90 random steps per seed. The steps edit, create, rename, and delete notes, cut connections, lose
