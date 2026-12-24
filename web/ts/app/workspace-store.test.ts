@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 
-import { ClientStorageFailureError } from "./browser-storage.ts";
+import { ClientStorageFailureError, requestResult, transactionDone } from "./browser-storage.ts";
 import {
   DraftJournal,
   createWorkspaceId,
@@ -329,23 +329,26 @@ describe("private workspace storage", () => {
     });
   });
 
-  it("drops the note bodies of a version 1 database and keeps its drafts", async () => {
+  it("keeps the layout of earlier releases and clears their note bodies", async () => {
     const identity = { serverInstanceId: serverInstanceId("server-1"), vaultId: vaultId("vault-1") };
-    const draft = draftRecord(1, "# Unsaved\n");
-    const old = await openedDatabase(1, (db) => {
-      db.createObjectStore("cleanNotes", { keyPath: "noteId" }).put({ noteId: "note-1", content: "# Body\n" });
-      db.createObjectStore("workspaces", { keyPath: ["formatVersion", "serverInstanceId", "vaultId", "workspaceId"] });
-      db.createObjectStore("draftJournal", {
-        keyPath: ["formatVersion", "serverInstanceId", "vaultId", "workspaceId", "noteId"],
-      }).put(draft);
+    await writeDraftCheckpoint(draftRecord(1, "# Unsaved\n"));
+    const earlier = await openedAtVersion1();
+    const caching = earlier.transaction("cleanNotes", "readwrite");
+    caching.objectStore("cleanNotes").put({
+      formatVersion: 2, ...identity, noteId: "note-1", sourceHash: "hash", content: "# Body\n", cachedAtMs: 1,
     });
-    old.close();
+    await transactionDone(caching);
+    earlier.close();
 
-    await expect(getDraftCheckpoint(identity, workspaceId("workspace-1"), "note-1")).resolves.toMatchObject({ source: draft.source });
+    await getOrCreateWorkspace(identity, workspaceId("workspace-1"));
 
-    const upgraded = await openedDatabase();
-    expect([...upgraded.objectStoreNames]).toStrictEqual(["draftJournal", "workspaces"]);
-    upgraded.close();
+    const rolledBack = await openedAtVersion1();
+    const reading = rolledBack.transaction(["cleanNotes", "draftJournal"], "readonly");
+    const bodies = reading.objectStore("cleanNotes");
+    expect([...bodies.indexNames]).toStrictEqual(["by-cache-time", "by-note-identity"]);
+    await expect(requestResult(bodies.count())).resolves.toBe(0);
+    await expect(requestResult(reading.objectStore("draftJournal").count())).resolves.toBe(1);
+    rolledBack.close();
   });
 
   it("creates an empty workspace and preserves it after edits", async () => {
@@ -755,13 +758,8 @@ describe("private workspace storage", () => {
   });
 });
 
-function openedDatabase(version?: number, create?: (db: IDBDatabase) => void): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open("tansu-client-state-v2", version);
-    request.onupgradeneeded = () => create?.(request.result);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("Opening failed"));
-  });
+function openedAtVersion1(): Promise<IDBDatabase> {
+  return requestResult(indexedDB.open("tansu-client-state-v2", 1));
 }
 
 function documentIdentity(id: string) {

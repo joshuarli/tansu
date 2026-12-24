@@ -3,8 +3,8 @@ import { ClientStorageFailureError, requestResult, storageFailure, transactionDo
 import { localDraftId, type DocumentIdentity, type LocalDraftId, type ServerIdentity, type WorkspaceId } from "./identity.ts";
 
 const DATABASE_NAME = "tansu-client-state-v2";
-const DATABASE_VERSION = 2;
-const V1_NOTE_BODIES = "cleanNotes";
+const DATABASE_VERSION = 1;
+const OLD_NOTE_BODIES = "cleanNotes";
 const WORKSPACES = "workspaces";
 const DRAFTS = "draftJournal";
 
@@ -379,14 +379,16 @@ export async function saveWorkspaceState(state: WorkspaceState): Promise<void> {
   }
 }
 
+/** Also clears the note bodies that an earlier release cached. The offline copy of the vault replaces them. */
 export async function getOrCreateWorkspace(
   identity: ServerIdentity,
   workspace: WorkspaceId,
 ): Promise<WorkspaceState> {
   const db = await openDatabase();
   try {
-    const transaction = db.transaction(WORKSPACES, "readwrite");
+    const transaction = db.transaction([WORKSPACES, OLD_NOTE_BODIES], "readwrite");
     const done = transactionDone(transaction);
+    transaction.objectStore(OLD_NOTE_BODIES).clear();
     const store = transaction.objectStore(WORKSPACES);
     const key = workspaceKey(identity, workspace);
     const raw = await requestResult(store.get(key) as IDBRequest<unknown>);
@@ -1017,6 +1019,10 @@ function assertWorkspaceKey(state: WorkspaceState, identity: ServerIdentity, wor
   }
 }
 
+/**
+ * Opens the database in the layout of every earlier release, so that rolling back a release keeps
+ * workspaces and drafts. Only earlier releases use `OLD_NOTE_BODIES`.
+ */
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const factory = globalThis.indexedDB;
@@ -1025,12 +1031,13 @@ function openDatabase(): Promise<IDBDatabase> {
       return;
     }
     const request = factory.open(DATABASE_NAME, DATABASE_VERSION);
-    request.onupgradeneeded = ({ oldVersion }) => {
+    request.onupgradeneeded = () => {
       const db = request.result;
-      if (oldVersion === 1) {
-        db.deleteObjectStore(V1_NOTE_BODIES);
-        return;
-      }
+      const bodies = db.createObjectStore(OLD_NOTE_BODIES, {
+        keyPath: ["formatVersion", "serverInstanceId", "vaultId", "noteId", "sourceHash"],
+      });
+      bodies.createIndex("by-note-identity", ["serverInstanceId", "vaultId", "noteId"]);
+      bodies.createIndex("by-cache-time", "cachedAtMs");
       db.createObjectStore(WORKSPACES, {
         keyPath: ["formatVersion", "serverInstanceId", "vaultId", "workspaceId"],
       });

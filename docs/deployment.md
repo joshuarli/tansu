@@ -356,6 +356,14 @@ that does, back up the data. To roll back past it, restore that backup too.
 Releases before migrations existed do not check the schema and can open a newer
 catalog.
 
+To be able to roll back a web app change without a backup, deploy a release that has the
+new schema but not the web app change first. It becomes the release to roll back to.
+
+Do not clear the site's data in the browser when you roll back. Workspaces and drafts
+work in both releases. Releases from before the offline copy ignore it, so changes that
+have not reached the server stay in the browser and are not shown. They are sent when a
+release with the offline copy runs again.
+
 ### Restore from a backup
 
 Stop the server and restore the matching settings, vaults, and app data as
