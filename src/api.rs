@@ -25,36 +25,18 @@ struct HealthResponse {
 }
 
 pub fn handle_v2_api(app: &App, request: &HttpRequest, request_id: &str) -> HttpResponse {
-    respond(request, request_id, || dispatch_v2_api(app, request))
+    dispatch_v2_api(app, request).unwrap_or_else(|error| v2_vault_error_response(error, request_id))
 }
 
-fn respond(
-    request: &HttpRequest,
-    request_id: &str,
-    dispatch: impl FnOnce() -> std::result::Result<HttpResponse, V2VaultError>,
-) -> HttpResponse {
-    let started = Instant::now();
-    let response = match dispatch() {
-        Ok(response) => response,
-        Err(error) => v2_vault_error_response(error, request_id),
-    };
-    telemetry::record(
-        http_operation(request),
-        if response.status() < 400 { "ok" } else { "failed" },
-        started.elapsed().as_millis() as u64,
-        [("request_bytes", request.body.len() as u64), ("response_bytes", response.body().len() as u64)],
-    );
-    response
-}
-
-fn http_operation(request: &HttpRequest) -> &'static str {
-    let path = request.path.split_once('?').map_or(request.path.as_str(), |(path, _)| path);
-    let method = request.method.as_str();
+pub(crate) fn http_operation(method: &str, path: &str) -> &'static str {
     if path == "/api/v2/health" {
         return "http.health";
     }
     if path == "/api/v2/bootstrap" {
         return "http.bootstrap";
+    }
+    if path.starts_with("/api/v2/auth/") {
+        return "http.auth";
     }
     if let Some(route) = path.strip_prefix(client::PATH) {
         return match route {
@@ -76,6 +58,12 @@ fn http_operation(request: &HttpRequest) -> &'static str {
         };
     }
     if path.starts_with("/api/v2/vaults/") {
+        if path.ends_with("/bootstrap") {
+            return "http.vaults.bootstrap";
+        }
+        if path.ends_with("/events") {
+            return "http.vaults.events";
+        }
         if path.ends_with("/imports") {
             return "http.vaults.imports";
         }
@@ -90,6 +78,12 @@ fn http_operation(request: &HttpRequest) -> &'static str {
         }
         if method == "POST" && path.ends_with("/search/clues") {
             return "http.vaults.search.clues";
+        }
+        if method == "POST" && path.ends_with("/search/hunts") {
+            return "http.vaults.search.hunts";
+        }
+        if method == "POST" && path.ends_with("/notes/contents") {
+            return "http.vaults.notes.contents";
         }
         if method == "POST" && path.ends_with("/notes") {
             return "http.vaults.notes.create";

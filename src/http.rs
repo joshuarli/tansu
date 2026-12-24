@@ -20,7 +20,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use rustc_hash::FxHashMap;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
-use hyper::body::{Bytes, Frame, Incoming};
+use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, ORIGIN};
 use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
@@ -36,6 +36,7 @@ use crate::auth::{
 };
 use crate::embedded_assets;
 use crate::logging::{IncomingLogBatch, LogLevel, fields};
+use crate::telemetry;
 use tansu_webauthn::{AuthenticationResponse, RegistrationResponse, RelyingParty};
 use crate::{CancellationToken, Error, Result};
 
@@ -84,6 +85,9 @@ pub struct HttpRequest {
     pub body: Vec<u8>,
 }
 
+#[derive(Clone)]
+struct ApiErrorCode(String);
+
 #[derive(Debug)]
 pub struct HttpResponse {
     status: u16,
@@ -130,6 +134,7 @@ impl HttpResponse {
     }
 
     fn into_hyper(self) -> Response<HttpBody> {
+        let error_code = api_error_field(&self).get("code").and_then(|code| code.as_str().map(str::to_owned));
         let mut builder = Response::builder()
             .status(StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
             .header(CONTENT_TYPE, self.content_type)
@@ -142,6 +147,9 @@ impl HttpResponse {
             );
         for (name, value) in self.headers {
             builder = builder.header(name, value);
+        }
+        if let Some(code) = error_code {
+            builder = builder.extension(ApiErrorCode(code));
         }
         builder.body(Full::new(Bytes::from(self.body)).boxed_unsync()).expect("valid fixed response")
     }
@@ -724,11 +732,24 @@ async fn write_overloaded(stream: &mut TcpStream) -> io::Result<()> {
 }
 
 async fn handle_request(request: Request<Incoming>, state: ServerState) -> Response<HttpBody> {
-    let is_v2 = is_v2_path(request.uri().path());
-    let mut response = handle_request_inner(request, state).await;
-    if is_v2 {
-        add_v2_protocol_headers(&mut response);
+    if !is_v2_path(request.uri().path()) {
+        return handle_request_inner(request, state).await;
     }
+    let started = Instant::now();
+    let operation = api::http_operation(request.method().as_str(), request.uri().path());
+    let request_bytes = request.body().size_hint().exact().unwrap_or(0);
+    let mut response = handle_request_inner(request, state).await;
+    add_v2_protocol_headers(&mut response);
+    let error_code = response.status().as_u16().ge(&400).then(|| {
+        response.extensions().get::<ApiErrorCode>().map_or("unknown", |ApiErrorCode(code)| code.as_str())
+    });
+    telemetry::record_response(
+        operation,
+        error_code,
+        started.elapsed().as_millis() as u64,
+        request_bytes,
+        response.body().size_hint().exact().unwrap_or(0),
+    );
     response
 }
 

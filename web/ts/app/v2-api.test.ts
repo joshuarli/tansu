@@ -474,7 +474,7 @@ describe("v2 API client", () => {
       .rejects.toBeInstanceOf(V2ProtocolError);
   });
 
-  it("reads the shared CSRF cookie for mutations and sends it with image uploads", async () => {
+  it("sends the CSRF token with every request that the server checks it for", async () => {
     const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
     Object.defineProperty(globalThis, "document", {
       configurable: true,
@@ -482,7 +482,12 @@ describe("v2 API client", () => {
     });
     try {
       const fetchCalls: Array<{ path: string; init: RequestInit }> = [];
-      const responses = [jsonResponse(mutationResponse("create-1")), jsonResponse({ mutationId: "image-1", name: "z-images/a.webp", markdown: "![[a]]" })];
+      const responses = [
+        jsonResponse(mutationResponse("create-1")),
+        jsonResponse({ mutationId: "image-1", name: "z-images/a.webp", markdown: "![[a]]" }),
+        jsonResponse({ hits: [], overlayCoverage: { status: "complete" } }),
+        jsonResponse({ candidates: [], words: [], probablyAbsent: true }),
+      ];
       const api = createV2ApiClient({
         fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
           fetchCalls.push({ path: String(input), init: init ?? {} });
@@ -495,8 +500,11 @@ describe("v2 API client", () => {
       await vault.createNote({ mutationId: "create-1", path: "A.md", content: "A", sourceHash });
       await vault.uploadImage("image-1", new Blob(["x"], { type: "image/webp" }));
 
-      expect(new Headers(at(fetchCalls, 0).init.headers).get("X-Tansu-CSRF")).toBe("csrf-token");
-      expect(new Headers(at(fetchCalls, 1).init.headers).get("X-Tansu-CSRF")).toBe("csrf-token");
+      await vault.search({ query: "a", mode: "default", limit: 10, overlays: [] });
+      await vault.findClues({ fragments: ["a"], close: [], dropped: [], limit: 10 });
+
+      expect(fetchCalls.map(({ init }) => new Headers(init.headers).get("X-Tansu-CSRF")))
+        .toStrictEqual(["csrf-token", "csrf-token", "csrf-token", "csrf-token"]);
       expect(at(fetchCalls, 0).init.credentials).toBe("same-origin");
       expect(at(fetchCalls, 1).init.credentials).toBe("same-origin");
     } finally {

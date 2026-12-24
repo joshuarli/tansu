@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{mcp, parse_v2_body, record_operation, require_webp, respond, v2_json};
+use super::{mcp, parse_v2_body, record_operation, require_webp, v2_json, v2_vault_error_response};
 use crate::api_types::{
     CheckpointSourceRequest, ClaimImportRequest, ClaimImportResponse, ClaimSourceRequest,
     ClaimSourceResponse, ClientInfo, ClientScope, CompleteImportRequest, FailImportRequest,
@@ -50,7 +50,7 @@ pub(crate) fn is_client_path(path: &str) -> bool {
 }
 
 pub(crate) fn handle(session: &ClientSession, request: &HttpRequest, request_id: &str) -> HttpResponse {
-    respond(request, request_id, || dispatch(session, request))
+    dispatch(session, request).unwrap_or_else(|error| v2_vault_error_response(error, request_id))
 }
 
 fn dispatch(session: &ClientSession, request: &HttpRequest) -> Result<HttpResponse, V2VaultError> {
