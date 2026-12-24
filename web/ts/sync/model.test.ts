@@ -42,7 +42,7 @@ type World = {
   /** Each edit writes a new token in one region; its parent is the token it replaced. */
   parents: Record<string, string | null>;
   /**
-   * Tokens that need not survive. A person deleted a note after the device showed them in it, or
+   * Tokens that need not survive. A person deleted a note while the device showed them in it, or
    * no surviving device or server held them after a restore.
    */
   released: string[];
@@ -262,7 +262,7 @@ function steps(world: World): Step[] {
           }
         }
         spend("deletes", `${client.name} deletes ${noteId}`, (next) => {
-          next.released.push(...[...referencedTexts(note)].flatMap((shown) => shown.split("|")));
+          next.released.push(...text.split("|"));
           apply(at(next), noteId, { kind: "removed" });
         });
       }
@@ -468,6 +468,7 @@ describe("two devices and a server", () => {
     ["edits with lost messages", { edits: 2, losses: 1 }],
     ["an edit, a delete and a lost message", { edits: 1, deletes: 1, losses: 1 }],
     ["an edit of an earlier text", { edits: 1, lateEdits: 1, losses: 1 }],
+    ["an edit of an earlier text and a delete", { edits: 1, lateEdits: 1, deletes: 1 }],
     ["an edit of an earlier text and a restore", { edits: 1, lateEdits: 1, restores: 1 }],
     ["an edit and a rename", { edits: 1, renames: 1, losses: 1 }],
     ["two renames", { renames: 2 }],

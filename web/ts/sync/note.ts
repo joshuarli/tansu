@@ -398,10 +398,14 @@ function exactBase(version: ServerVersion): Base {
   return { sourceHash: version.sourceHash, diskHash: version.diskHash, revision: version.revision };
 }
 
-/** The server text that a delete made now applies to. */
+/**
+ * The server text that a delete made now applies to. An edit of an earlier text hides the base, so
+ * the delete does not apply to the base.
+ */
 function seenText(note: Note): string | null {
-  const { base, sending, server } = note;
+  const { base, local, sending, server } = note;
   if (sending?.kind === "create" || sending?.kind === "save") return sending.sourceHash;
+  if (local?.kind === "edit" && local.sourceHash !== null) return local.from ?? base?.sourceHash ?? local.sourceHash;
   return base?.sourceHash ?? (server.state === "live" ? server.version.sourceHash : null);
 }
 
