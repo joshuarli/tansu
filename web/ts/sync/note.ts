@@ -348,6 +348,9 @@ function epochChanged(note: Note, from: string, listed: ServerVersion | null): N
     return { ...next, base: submitted, sending: null };
   }
   if (base === null || base.revision === null) {
+    if (note.local?.kind === "delete" && note.local.sourceHash === base?.sourceHash) {
+      return listed === null ? null : { ...next, base: null, sending: null };
+    }
     const text = localText(note) ?? base?.sourceHash ?? null;
     if (text === null) return listed === null ? null : { ...next, sending: null };
     return withLocalEdit({ ...next, base: null, sending: null }, {

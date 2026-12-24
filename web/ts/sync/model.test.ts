@@ -537,7 +537,8 @@ describe("two devices and a server", () => {
     ["new notes at one path", { creates: 2 }],
     ["a new note with an edit", { creates: 1, edits: 1 }],
     ["an edit, a lost message and a restore", { edits: 1, losses: 1, restores: 1 }],
-    ["a new note and a restore", { creates: 1, restores: 1 }],    ["an interrupted create and a lost message", { creates: 1, losses: 1, outsideEdits: 1 }],
+    ["a new note and a restore", { creates: 1, restores: 1 }],
+    ["an interrupted create and a lost message", { creates: 1, losses: 1, outsideEdits: 1 }],
     ["a new note with a delete, a lost message and a broken stream", { creates: 1, deletes: 1, losses: 1, reconnects: 1 }],
     ["an interrupted create and an edit", { creates: 1, edits: 1, outsideEdits: 1 }],
   ];
@@ -552,7 +553,7 @@ describe("two devices and a server", () => {
     ["an edit of an earlier text, a delete and a restore", { edits: 1, lateEdits: 1, deletes: 1, restores: 1 }],
     ["an interrupted create, an edit and a lost message", { creates: 1, edits: 1, losses: 1, outsideEdits: 1 }],
     ["a delete, an edit, a lost message and a broken stream", { edits: 1, deletes: 1, losses: 1, reconnects: 1 }],
-    ["a new note with an edit, a delete and a broken stream", { creates: 1, edits: 1, deletes: 1, losses: 1, reconnects: 1 }],
+    ["a new note with an edit, a delete and a broken stream", { creates: 1, edits: 1, deletes: 1, reconnects: 1 }],
     ["an interrupted create and a delete", { creates: 1, deletes: 1, losses: 1, outsideEdits: 1 }],
   ];
   it.each(process.env["TANSU_SYNC_MODEL"] === "full" ? [...scenarios, ...large] : scenarios)(
@@ -599,6 +600,26 @@ describe("two devices and a server", () => {
       "A receives an event",
     ]);
     expect(world.clients[0]?.notes["nA1"]).toMatchObject({ base: { revision: null }, server: { state: "absent" } });
+    expect(explore(world)).toBeGreaterThan(20);
+  });
+
+  it("keep a recovered note deleted when the next restored backup does not have it", () => {
+    const world = after(start({ creates: 1, edits: 1, deletes: 1, losses: 1, restores: 2 }), [
+      "back up",
+      "A creates a note",
+      "A requests nA1",
+      "A receives a response",
+      "A requests nA1",
+      "A receives a response",
+      "restore",
+      "A receives an event",
+      "A requests nA1",
+      "A receives a response",
+      "A deletes nA1",
+      "restore",
+      "A receives an event",
+    ]);
+    expect(world.clients[0]?.notes).not.toHaveProperty("nA1");
     expect(explore(world)).toBeGreaterThan(20);
   });
 
