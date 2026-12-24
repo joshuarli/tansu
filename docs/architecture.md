@@ -227,8 +227,10 @@ read-only until that holder flushes its recovery records and releases the lock.
 A failed flush keeps the lock. A window that no longer holds it does not write
 or clear recovery records.
 
-At phone width (up to 539 CSS pixels), search is the recall screen: `web/ts/app/recall.ts`
-over the clue API. It opens by itself when no note is open. It owns its elements and sits
+Search is the recall screen at every width: `web/ts/app/recall.ts` over the clue API. It
+opens by itself when no note is open. The field keeps one position and the rows under it
+keep their height, so typing never moves them. The command palette is the fast path: it
+matches recent and named notes, unsaved drafts included. The recall screen owns its elements and sits
 behind the main view, outside the renderer that rebuilds the rest, so a render cannot
 disturb a swipe. `state.recall` says which of three steps it is in:
 
