@@ -812,7 +812,7 @@ impl Catalog {
     }
 
     pub fn note_row_by_id(&self, note_id: &str) -> Result<Option<NoteRow>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT note_id, path, title, tags_json, seq, content_hash, visible_hash, updated_at_ms, tombstoned, unresolved_reason FROM notes WHERE note_id=?1",
         )?;
         stmt.query_row(params![note_id], row_from_sql)
@@ -867,13 +867,17 @@ impl Catalog {
     }
 
     pub fn live_notes(&self) -> Result<Vec<NoteMeta>> {
+        Ok(self.live_rows()?.into_iter().map(|row| row.meta).collect())
+    }
+
+    pub fn live_rows(&self) -> Result<Vec<NoteRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT note_id, path, title, tags_json, seq, content_hash, visible_hash, updated_at_ms, tombstoned, unresolved_reason FROM notes WHERE tombstoned=0 AND unresolved_reason IS NULL ORDER BY path COLLATE NOCASE",
         )?;
         let rows = stmt.query_map([], row_from_sql)?;
         let mut notes = Vec::new();
         for row in rows {
-            notes.push(row?.meta);
+            notes.push(row?);
         }
         Ok(notes)
     }

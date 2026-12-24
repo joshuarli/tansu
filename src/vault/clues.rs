@@ -1,6 +1,5 @@
-use std::collections::HashMap;
-
 use super::{V2Result, V2VaultError, VaultRuntime, v2_search_error};
+use crate::Error;
 use crate::api_types::{ClueCandidate, ClueRequest, ClueResponse, ClueSource, V2ApiErrorKind};
 
 const MAX_CANDIDATES: u16 = 10;
@@ -12,30 +11,29 @@ impl VaultRuntime {
         validate(request)
             .map_err(|message| V2VaultError::Api(V2ApiErrorKind::BadRequest { message: message.to_string() }))?;
         let _op = self.lock_op();
-        let (notes, settings) = {
+        let found = {
             let catalog = self.lock_catalog();
-            (catalog.live_notes()?, catalog.settings()?)
+            let settings = catalog.settings()?;
+            self.search.lock().expect("search mutex poisoned").clues(
+                &request.fragments.join(" "),
+                &request.close,
+                &request.dropped,
+                usize::from(request.limit),
+                &catalog,
+                &settings,
+            )
         };
-        let found = self.search.lock().expect("search mutex poisoned").clues(
-            &request.fragments.join(" "),
-            &request.close,
-            &request.dropped,
-            usize::from(request.limit),
-            &notes,
-            &settings,
-        );
         self.persist_search_status();
         let found = found.map_err(v2_search_error)?;
-        let updated = notes
-            .iter()
-            .map(|note| (note.note_id.as_str(), note.updated_at_ms))
-            .collect::<HashMap<_, _>>();
         let catalog = self.lock_catalog();
         let mut candidates = Vec::with_capacity(found.candidates.len());
         for clue in found.candidates {
+            let note = catalog
+                .note_by_id(&clue.note_id)?
+                .ok_or_else(|| Error::NotFound(clue.note_id.clone()))?;
             let provenance = catalog.provenance(&clue.note_id)?;
             candidates.push(ClueCandidate {
-                updated_at_ms: updated[clue.note_id.as_str()],
+                updated_at_ms: note.updated_at_ms,
                 source: provenance.source.map(|name| ClueSource {
                     name,
                     url: provenance.original_url,

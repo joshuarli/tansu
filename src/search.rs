@@ -4,11 +4,10 @@ use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use tansu_search::{
     Clues, DirtyNoteSnapshot, DocumentInput, Fuzziness, NoteIdentity, OverlaySearchResult,
     SearchLimit, SearchMode, SearchOptions, SearchService, SearchWeights, MAX_INDEXED_NOTE_BYTES,
-    MAX_REBUILD_NOTES, MAX_REBUILD_SOURCE_BYTES,
 };
 
 use crate::api_types::{NoteMeta, Settings};
-use crate::catalog::now_ms;
+use crate::catalog::{Catalog, now_ms};
 use crate::history;
 use crate::paths::visible_path;
 use crate::tags::parse_markdown;
@@ -93,23 +92,26 @@ impl SearchIndex {
             .iter()
             .map(note_identity)
             .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(search_error)?;
+            .map_err(Error::from)?;
         if !self.needs_reconciliation()
             && self
                 .call_service(|service| service.is_current(identities.clone()))
-                .map_err(search_error)?
+                .map_err(Error::from)?
         {
             return Ok(());
         }
-        let documents = match read_documents(root, notes, identities) {
-            Ok(documents) => documents,
-            Err(error) => {
-                self.mark_needs_reconciliation(true);
-                return Err(error);
-            }
-        };
-        self.call_service(|service| service.rebuild(documents))
-            .map_err(search_error)?;
+        let documents = notes
+            .iter()
+            .zip(identities)
+            .map(|(note, identity)| read_document(root, note, identity));
+        let rebuilt = self
+            .ensure_service()
+            .map_err(Error::from)
+            .and_then(|service| service.rebuild(documents));
+        if let Err(error) = rebuilt {
+            self.mark_needs_reconciliation(true);
+            return Err(error);
+        }
         self.mark_rebuilt();
         Ok(())
     }
@@ -122,7 +124,7 @@ impl SearchIndex {
             return Ok(());
         }
         self.skipped_oversize.retain(|note_id| note_id != &meta.note_id);
-        let identity = note_identity(&meta).map_err(search_error)?;
+        let identity = note_identity(&meta).map_err(Error::from)?;
         let document = match DocumentInput::new(
             identity,
             to_lf(content),
@@ -131,24 +133,24 @@ impl SearchIndex {
             Ok(document) => document,
             Err(error) => {
                 self.mark_needs_reconciliation(true);
-                return Err(search_error(error));
+                return Err(error.into());
             }
         };
         self.call_service(|service| service.upsert(document))
-            .map_err(search_error)?;
+            .map_err(Error::from)?;
         Ok(())
     }
 
     pub fn try_remove_note(&mut self, note_id: &str, revision: i64) -> Result<()> {
         self.call_service(|service| service.remove(note_id.to_owned(), revision))
-            .map_err(search_error)?;
+            .map_err(Error::from)?;
         Ok(())
     }
 
     pub fn try_search_with_overlay(
         &mut self,
         query: &str,
-        current: &[NoteMeta],
+        catalog: &Catalog,
         limit: usize,
         mode: SearchMode,
         snapshots: &[DirtyNoteSnapshot],
@@ -161,12 +163,8 @@ impl SearchIndex {
         )?
         .with_weights(search_weights(settings)?)
         .with_now_ms(now_ms());
-        let identities = current
-            .iter()
-            .map(note_identity)
-            .collect::<std::result::Result<Vec<_>, _>>()?;
         self.call_service(|service| {
-            service.search_with_overlay(query.to_owned(), options, identities, snapshots)
+            service.search_with_overlay(query.to_owned(), options, &|id| live_identity(catalog, id), snapshots)
         })
     }
 
@@ -176,7 +174,7 @@ impl SearchIndex {
         close: &[String],
         seen: &[String],
         limit: usize,
-        current: &[NoteMeta],
+        catalog: &Catalog,
         settings: &Settings,
     ) -> std::result::Result<Clues, tansu_search::SearchError> {
         let options = SearchOptions::new(
@@ -186,11 +184,9 @@ impl SearchIndex {
         )?
         .with_weights(search_weights(settings)?)
         .with_now_ms(now_ms());
-        let identities = current
-            .iter()
-            .map(note_identity)
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        self.call_service(|service| service.clues(fragments, close, seen, options, &identities))
+        self.call_service(|service| {
+            service.clues(fragments, close, seen, options, &|id| live_identity(catalog, id))
+        })
     }
 
     pub fn search_status(&self) -> tansu_search::SearchStatus {
@@ -268,6 +264,7 @@ impl SearchIndex {
                         | tansu_search::SearchError::QueryTooLong { .. }
                         | tansu_search::SearchError::InvalidRange { .. }
                         | tansu_search::SearchError::DuplicateOverlayNote
+                        | tansu_search::SearchError::CurrentNote { .. }
                 ) {
                     self.mark_needs_reconciliation(true);
                 }
@@ -298,6 +295,17 @@ impl SearchIndex {
     }
 }
 
+fn live_identity(
+    catalog: &Catalog,
+    note_id: &str,
+) -> std::result::Result<Option<NoteIdentity>, tansu_search::SearchError> {
+    catalog
+        .note_by_id(note_id)
+        .map_err(|error| tansu_search::SearchError::CurrentNote { source: Box::new(error) })?
+        .map(|note| note_identity(&note))
+        .transpose()
+}
+
 fn note_identity(
     note: &NoteMeta,
 ) -> std::result::Result<NoteIdentity, tansu_search::SearchError> {
@@ -312,9 +320,8 @@ fn note_identity(
     .map(|identity| identity.with_updated_at_ms(note.updated_at_ms))
 }
 
-/// Separates notes whose file is over `MAX_INDEXED_NOTE_BYTES` so one oversize
-/// note cannot push the whole rebuild past its bounds. Returns the notes to
-/// index and the ids skipped.
+/// Separates notes whose file is over `MAX_INDEXED_NOTE_BYTES`. Returns the
+/// notes to index and the ids skipped.
 fn split_oversize(root: &Path, notes: &[NoteMeta]) -> Result<(Vec<NoteMeta>, Vec<String>)> {
     let mut indexable = Vec::with_capacity(notes.len());
     let mut skipped = Vec::new();
@@ -329,32 +336,11 @@ fn split_oversize(root: &Path, notes: &[NoteMeta]) -> Result<(Vec<NoteMeta>, Vec
     Ok((indexable, skipped))
 }
 
-fn read_documents(
-    root: &Path,
-    notes: &[NoteMeta],
-    identities: Vec<NoteIdentity>,
-) -> Result<Vec<DocumentInput>> {
-    if notes.len() > MAX_REBUILD_NOTES {
-        return Err(Error::Internal("search rebuild note limit exceeded".to_string()));
-    }
-    let mut bytes_read = 0usize;
-    let mut documents = Vec::with_capacity(notes.len());
-    for (note, identity) in notes.iter().zip(identities) {
-        let visible = visible_path(root, &note.path);
-        let expected_bytes = usize::try_from(std::fs::metadata(&visible)?.len())
-            .map_err(|_| Error::Internal("search rebuild file is too large".to_string()))?;
-        bytes_read = bytes_read
-            .checked_add(expected_bytes)
-            .filter(|bytes| *bytes <= MAX_REBUILD_SOURCE_BYTES)
-            .ok_or_else(|| Error::Internal("search rebuild source limit exceeded".to_string()))?;
-        let bytes = std::fs::read(visible)?;
-        let canonical = history::validate_and_canonicalize(&bytes)?;
-        let source = to_lf(&canonical);
-        DocumentInput::new(identity, source, extract_headings(&canonical))
-            .map(|document| documents.push(document))
-            .map_err(search_error)?;
-    }
-    Ok(documents)
+fn read_document(root: &Path, note: &NoteMeta, identity: NoteIdentity) -> Result<DocumentInput> {
+    let bytes = std::fs::read(visible_path(root, &note.path))?;
+    let canonical = history::validate_and_canonicalize(&bytes)?;
+    DocumentInput::new(identity, to_lf(&canonical), extract_headings(&canonical))
+        .map_err(Error::from)
 }
 
 fn extract_headings(markdown: &str) -> String {
@@ -381,13 +367,17 @@ fn to_lf(source: &str) -> String {
     source.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-fn search_error(error: tansu_search::SearchError) -> Error {
-    Error::Internal(error.to_string())
+impl From<tansu_search::SearchError> for Error {
+    fn from(error: tansu_search::SearchError) -> Self {
+        Self::Internal(error.to_string())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api_types::{NoteEventKind, NoteEventSource};
+    use crate::catalog::InsertNote;
 
     fn note_meta(note_id: &str) -> NoteMeta {
         NoteMeta {
@@ -440,14 +430,29 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&state_root).unwrap();
         std::fs::write(root.join("small.md"), "# Small\n\nneedle in a small note\n").unwrap();
-        // Over MAX_REBUILD_SOURCE_BYTES on its own: before the per-note limit
-        // this failed the whole rebuild and left search degraded.
         write_repeated(
             &root.join("huge.md"),
             b'a',
-            MAX_REBUILD_SOURCE_BYTES + 1024 * 1024,
+            MAX_INDEXED_NOTE_BYTES + 1,
         );
-        let notes = vec![note_meta("small"), note_meta("huge")];
+        let mut catalog = Catalog::open(&state_root.join("vault.db")).unwrap();
+        for note in [note_meta("small"), note_meta("huge")] {
+            catalog
+                .insert_note_with_id(&note.note_id, InsertNote {
+                    path: &note.path,
+                    path_key: &note.path,
+                    title: &note.title,
+                    tags: &note.tags,
+                    content_hash: &note.content_hash,
+                    visible_hash: &note.content_hash,
+                    kind: NoteEventKind::Create,
+                    source: NoteEventSource::User,
+                    unresolved: None,
+                    ingested_from: None,
+                })
+                .unwrap();
+        }
+        let notes = catalog.live_notes().unwrap();
         let mut search = SearchIndex::open(&state_root);
         search.rebuild(&root, &notes).unwrap();
         assert_eq!(search.skipped_oversize(), ["huge".to_owned()]);
@@ -455,7 +460,7 @@ mod tests {
         assert!(!status.dirty && !status.degraded);
         let settings = Settings::default();
         let hits = search
-            .try_search_with_overlay("needle", &notes, 10, SearchMode::ExactPrefix, &[], &settings)
+            .try_search_with_overlay("needle", &catalog, 10, SearchMode::ExactPrefix, &[], &settings)
             .unwrap()
             .hits;
         assert_eq!(hits.len(), 1);

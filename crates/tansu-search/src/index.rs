@@ -5,6 +5,7 @@ use std::sync::{Condvar, Mutex};
 use tantivy::collector::Count;
 use tantivy::collector::TopDocs;
 use tantivy::directory::MmapDirectory;
+use tantivy::indexer::LogMergePolicy;
 use tantivy::query::{AllQuery, TermQuery};
 use tantivy::schema::{IndexRecordOption, Value};
 use tantivy::tokenizer::TokenFilter;
@@ -19,6 +20,11 @@ const SCHEMA_VERSION: u32 = 4;
 const ANALYZER_VERSION: u32 = 2;
 const MAX_SHARED_WRITER_MEMORY_BUDGET: usize = 64 * 1024 * 1024;
 const WRITER_MEMORY_BUDGET: usize = 15_000_000;
+/// Segments holding more notes than this are not merged again, so a save never
+/// rewrites a large part of the index while searches wait for it.
+const MAX_MERGED_SEGMENT_NOTES: usize = 1_000;
+/// Segments below this size count as equally small.
+const SMALL_SEGMENT_NOTES: u32 = 64;
 const WRITER_COUNT: usize = MAX_SHARED_WRITER_MEMORY_BUDGET / WRITER_MEMORY_BUDGET;
 
 static WRITER_COUNT_IN_USE: Mutex<usize> = Mutex::new(0);
@@ -146,6 +152,7 @@ impl IndexManager {
             let writer = self
                 .index
                 .writer_with_num_threads(1, WRITER_MEMORY_BUDGET)?;
+            writer.set_merge_policy(Box::new(merge_policy()));
             self.writer = Some((writer, permit));
         }
         Ok(&mut self.writer.as_mut().unwrap().0)
@@ -156,13 +163,12 @@ impl IndexManager {
         Ok(self.apply_batch(&[IndexMutation::Upsert(input.clone())])?[0])
     }
 
-    pub fn upsert_batch(&mut self, inputs: &[DocumentInput]) -> Result<(), SearchError> {
-        let mutations = inputs
-            .iter()
-            .cloned()
-            .map(IndexMutation::Upsert)
-            .collect::<Vec<_>>();
-        self.apply_batch(&mutations).map(|_| ())
+    /// Adds a note the index does not hold yet, without committing.
+    pub fn add(&mut self, input: &DocumentInput) -> Result<(), SearchError> {
+        let document = build_tantivy_doc(&self.fields, input);
+        self.writer()?.add_document(document)?;
+        self.watermark = self.watermark.max(input.revision());
+        Ok(())
     }
 
     #[cfg(test)]
@@ -224,11 +230,11 @@ impl IndexManager {
             }
             accepted[index] = true;
         }
-        self.commit_no_merge()?;
+        self.commit_pending()?;
         Ok(accepted)
     }
 
-    pub fn commit_no_merge(&mut self) -> Result<(), SearchError> {
+    pub fn commit_pending(&mut self) -> Result<(), SearchError> {
         if let Some((writer, _)) = self.writer.as_mut() {
             let mut commit = writer.prepare_commit()?;
             commit.set_payload(&watermark_payload(self.watermark));
@@ -239,13 +245,19 @@ impl IndexManager {
         Ok(())
     }
 
-    pub fn close_writer(&mut self) {
-        self.writer = None;
+    /// Lets the merges that the commits started finish. Dropping the writer
+    /// instead would discard them, and the next commit would start them again.
+    pub fn close_writer(&mut self) -> Result<(), SearchError> {
+        if let Some((writer, _permit)) = self.writer.take() {
+            writer.wait_merging_threads()?;
+            self.reader.reload()?;
+        }
+        Ok(())
     }
 
-    pub fn initialize_metadata(&mut self) -> Result<(), SearchError> {
+    pub fn commit(&mut self) -> Result<(), SearchError> {
         self.writer()?;
-        self.commit_no_merge()
+        self.commit_pending()
     }
 
     pub fn reader(&self) -> &IndexReader {
@@ -344,10 +356,16 @@ impl IndexManager {
         Ok(count > 0)
     }
 
-    #[cfg(test)]
-    pub fn document_count(&self) -> u64 {
-        self.reader.searcher().num_docs()
+    pub fn document_count(&self) -> usize {
+        self.reader.searcher().num_docs() as usize
     }
+}
+
+fn merge_policy() -> LogMergePolicy {
+    let mut policy = LogMergePolicy::default();
+    policy.set_min_layer_size(SMALL_SEGMENT_NOTES);
+    policy.set_max_docs_before_merge(MAX_MERGED_SEGMENT_NOTES);
+    policy
 }
 
 fn build_tantivy_doc(fields: &FieldHandles, input: &DocumentInput) -> TantivyDocument {
@@ -413,7 +431,10 @@ mod tests {
 
     fn setup_index(docs: &[DocumentInput]) -> IndexManager {
         let mut manager = IndexManager::new_in_memory().unwrap();
-        manager.upsert_batch(docs).unwrap();
+        for doc in docs {
+            manager.add(doc).unwrap();
+        }
+        manager.commit().unwrap();
         manager
     }
 
