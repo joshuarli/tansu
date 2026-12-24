@@ -15,8 +15,10 @@ import {
   writeLocalDraftCheckpoint,
 } from "./workspace-store.ts";
 import type { WorkspaceWriteGate } from "./workspace-ownership.ts";
-import type { WorkspaceId } from "./identity.ts";
+import type { ServerIdentity, WorkspaceId } from "./identity.ts";
 import { enrollPasskey, loginWithPasskey } from "./passkeys.ts";
+import { IndexedDbPhotoStore, type PhotoStore } from "./photo-store.ts";
+import { convertImageToWebp } from "../editor/image-webp.ts";
 import { forgettingFetch } from "../sync/known-vaults.ts";
 import { createLocalApi } from "../sync/local-api.ts";
 import { createV2ApiClient, type V2ApiClient } from "./v2-api.ts";
@@ -42,10 +44,17 @@ export type AppServices = {
     getLocalDraftCheckpoint: typeof getLocalDraftCheckpoint;
     promoteLocalDraftCheckpoint: typeof promoteLocalDraftCheckpoint;
   };
+  photos: {
+    openStore: (identity: ServerIdentity) => PhotoStore;
+    toWebp: (image: Blob, quality: number) => Promise<Blob>;
+  };
   storage: {
     requestPersistent: () => Promise<boolean>;
   };
 };
+
+/** Enough to read a page of text, and small enough to upload over a slow connection before the server gives up on the request. */
+const LONGEST_PHOTO_SIDE = 2_560;
 
 function gateWrite<Args extends unknown[]>(
   gate: WorkspaceWriteGate | undefined,
@@ -82,6 +91,10 @@ export const defaultServices: AppServices = {
     getDraftCheckpoint,
     getLocalDraftCheckpoint,
     promoteLocalDraftCheckpoint,
+  },
+  photos: {
+    openStore: (identity) => new IndexedDbPhotoStore(identity),
+    toWebp: (image, quality) => convertImageToWebp(image, quality, LONGEST_PHOTO_SIDE),
   },
   storage: {
     requestPersistent: async () => navigator.storage?.persist() ?? false,

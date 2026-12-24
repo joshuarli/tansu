@@ -28,9 +28,10 @@ import { defaultServices, type AppServices } from "./app/services.ts";
 import { localDraftId, noteId, serverInstanceId, vaultId, type DocumentIdentity, type LocalDraftId, type NoteId, type ServerIdentity, type WorkspaceId } from "./app/identity.ts";
 import { sameTabIdentity, toTabKey, type TabIdentity } from "./app/tab-identity.ts";
 import { logClientEvent } from "./dev-log.ts";
-import { isRetryableV2Error, isUnreachable, V2ApiError } from "./app/v2-api.ts";
+import { isRetryableV2Error, isUnreachable, V2ApiError, type V2VaultClient } from "./app/v2-api.ts";
 import { titleFromSource } from "./app/note-title.ts";
 import { createNotePreviewCache } from "./app/note-previews.ts";
+import { PhotoQueue } from "./app/photo-queue.ts";
 import type { EditorHandle, EditorSession, EditorSnapshot } from "./editor/codemirror-adapter.ts";
 import type { EditorConfig } from "./editor/tansu-extensions.ts";
 import { resolveWikiTarget } from "./editor/wiki-target.ts";
@@ -176,8 +177,11 @@ export class TansuApp {
       } else logClientEvent("warn", "client.recall", { error: errorSummary(error) });
     },
   });
+  private photos: PhotoQueue | null = null;
   private readonly sourcesScreen = new SourcesScreen({
     trouble: () => this.trouble(),
+    photos: () => this.photos,
+    addPhotos: (files) => this.runAsync(this.addPhotos(files), "Photos could not be added"),
     refresh: () => this.refreshSources(),
     onPageOpened: () => {
       this.backLevels.push();
@@ -359,6 +363,7 @@ export class TansuApp {
     this.transitioningVault = false;
     this.scheduleWorkspaceSave();
     this.connectEvents(generation);
+    this.openPhotos(nextIdentity, nextClient);
     this.render();
     const active = activeTab(this.state);
     if (active !== undefined) await this.ensureTabLoaded(active);
@@ -770,6 +775,7 @@ export class TansuApp {
     for (const cleanup of this.globalEventCleanups.splice(0)) cleanup();
     window.clearTimeout(this.startTimer);
     this.sourcesScreen.close();
+    this.closePhotos();
     this.recallScreen.close();
     this.captureActiveEditor();
     this.eventSubscription?.close();
@@ -1825,7 +1831,47 @@ export class TansuApp {
       list: this.sourceList,
       unreadable: this.state.boot?.skippedEntries ?? [],
       doubled: [...this.unresolvedConflicts.values()].map(({ outcome: { current: { meta } } }) => ({ noteId: meta.noteId, title: meta.title })),
+      photos: this.photos?.shown ?? [],
     };
+  }
+
+  private openPhotos(identity: ServerIdentity, client: V2VaultClient): void {
+    this.closePhotos();
+    const manager = workspaceLocks();
+    const { openStore, toWebp } = this.services.photos;
+    this.photos = new PhotoQueue({
+      store: openStore(identity),
+      client,
+      lock: manager === null ? null : { manager, name: `tansu-photos:${identity.serverInstanceId}:${identity.vaultId}` },
+      toWebp: (image) => {
+        const quality = this.state.boot?.settings.imageWebpQuality;
+        if (quality === undefined) throw new Error("No vault is open");
+        return toWebp(image, quality);
+      },
+      newId: mutationId,
+      usedPaths: () => [...this.state.notes.values()].map(({ path }) => path),
+      onChange: () => this.showNeeds(),
+      onSaved: (note) => {
+        this.state.notes.set(note.noteId, note);
+        this.render();
+      },
+      onFailure: (error) => {
+        if (error instanceof V2ApiError && error.kind?.code === "auth_required") {
+          this.runAsync(this.lockForAuthentication(), "Local recovery storage failed", false);
+        } else logClientEvent("warn", "client.photos", { error: errorSummary(error) });
+      },
+    });
+    this.photos.start();
+  }
+
+  private closePhotos(): void {
+    this.photos?.stop();
+    this.photos = null;
+  }
+
+  private async addPhotos(files: File[]): Promise<void> {
+    const left = await this.photos?.add(files) ?? files.length;
+    if (left > 0) this.notify(`${left === 1 ? "One photo wasn’t" : `${left} photos weren’t`} added. This browser could not store ${left === 1 ? "it" : "them"}.`);
   }
 
   /** Never rejects. The corner keeps what it last knew when the server does not answer. */
@@ -3290,6 +3336,7 @@ export class TansuApp {
     this.state.authBusy = null;
     this.state.authError = null;
     this.state.boot = null;
+    this.closePhotos();
     this.state.activeOverlay = null;
     this.state.noteDialog = null;
     this.state.contextMenu = null;

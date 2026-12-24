@@ -73,7 +73,7 @@ out deletes the copy of each vault, except one with a change the server does not
 it stays until that change is sent and you sign out again. An expired or revoked session
 does not delete a copy. Clear the site's data to remove copies from a browser you no
 longer use, which also discards unsent changes. Unsaved drafts are stored separately and
-stay after signing out.
+stay after signing out, as do photos that you added and that are not notes yet.
 
 The browser also keeps the page itself and the names of your vaults, so the app opens
 while the server is unreachable. It cannot check your session then. Anyone using that

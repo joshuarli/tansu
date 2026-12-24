@@ -251,9 +251,19 @@ close one at a time. The first step has none when the screen opened by itself.
 
 The corner of the search screen leads to `sources.ts`, which stacks its own pages over it and
 gives each one a history entry too. `sources-report.ts` decides what needs the owner and words
-it: sources that stopped, files that cannot be read, and notes with two versions. The app asks
+it: sources that stopped, files that cannot be read, photos that were not added, and notes with two versions. The app asks
 for source health when the search screen opens, then every minute while the sources are shown,
 or every five seconds while one of them is being read.
+
+"Add photos" on that screen makes one note for each chosen photo, at
+`imports/Photo <date> at <time>.md`, named after the date the browser gives the file.
+`photo-store.ts` keeps the chosen files in their own IndexedDB database until each is a
+note. `photo-queue.ts` takes them one at a time: it makes a WebP image no longer than
+2,560 pixels on a side, uploads it, and creates the note. It stores the image, the path and
+the mutation IDs before it sends them, so a step repeated after a closed page or a lost
+answer changes nothing. A browser lock lets one tab send at a time. The queue retries while
+the server is away, and sets a photo aside when the browser cannot open it or the server
+refuses it.
 
 `web/ts/editor/` owns Markdown editing behavior. The app owns tabs, each tab's
 editor session and view, settings, and the shared asset URL cache. A per-note

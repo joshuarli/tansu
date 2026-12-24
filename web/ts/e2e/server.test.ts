@@ -169,7 +169,7 @@ describe("real server harness", () => {
     await expect.poll(() => page.locator(".recall input").evaluate((input) => input === document.activeElement)).toBe(true);
     await bootstrapRequest;
     expect(startupRequests[0]).toBe("GET /api/v2/bootstrap");
-    expect(startupRequests.some((request) => request.includes(`/vaults/${vaultOneId}/events?after=`))).toBeTruthy();
+    await expect.poll(() => startupRequests.some((request) => request.includes(`/vaults/${vaultOneId}/events?after=`))).toBeTruthy();
     const { notes: existing } = await v2Request(vaultOneId, "/bootstrap")
       .then((response) => response.json() as Promise<{ notes: TestNoteMeta[] }>);
     const existingNotes = new Set(existing.map(({ noteId }) => `GET /api/v2/vaults/${vaultOneId}/notes/${noteId}`));
@@ -1266,6 +1266,69 @@ describe("real server harness", () => {
     await page.locator(".recall input").fill("ha");
     await expect.poll(() => corner.isVisible()).toBeFalsy();
     await page.close();
+  }, 120_000);
+
+  it("acceptance: photos chosen together become notes, also when the page closes before they are saved", async () => {
+    const context = await browser!.newContext({ serviceWorkers: "block" });
+    try {
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      await page.waitForSelector(".main", { state: "attached" });
+      const files = await page.evaluate(async () => {
+        const drawn: { name: string; mimeType: string; base64: string }[] = [];
+        for (const [name, width, height] of [["wide.png", 3000, 1000], ["small.png", 40, 30]] as const) {
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          canvas.getContext("2d")!.fillRect(0, 0, width / 2, height);
+          drawn.push({ name, mimeType: "image/png", base64: canvas.toDataURL("image/png").split(",")[1]! });
+        }
+        return drawn;
+      });
+      const images = /\/api\/v2\/vaults\/[^/]+\/images$/u;
+      await context.route(images, (route) => route.abort());
+      if (await page.locator(".recall").count() === 0) await page.keyboard.press("ControlOrMeta+k");
+      await page.locator(".recall-corner").click();
+      const chooser = page.waitForEvent("filechooser");
+      await page.getByRole("button", { name: "Add photos" }).click();
+      await (await chooser).setFiles([
+        ...files.map(({ name, mimeType, base64 }) => ({ name, mimeType, buffer: Buffer.from(base64, "base64") })),
+        { name: "broken.jpg", mimeType: "image/jpeg", buffer: Buffer.from("not a picture") },
+      ]);
+      await page.getByText("Waiting for the server to answer.").waitFor();
+      await expect(page.locator(".photo-tile").count()).resolves.toBe(3);
+      await page.close();
+
+      await context.unroute(images);
+      const later = await context.newPage();
+      await later.goto(baseUrl);
+      await later.waitForSelector(".main", { state: "attached" });
+      if (await later.locator(".recall").count() === 0) await later.keyboard.press("ControlOrMeta+k");
+      await later.getByText("1 photo wasn’t added").click();
+      await later.getByText("This browser can’t open broken.jpg.").waitFor();
+      await later.getByRole("button", { name: "Leave out" }).click();
+      await later.locator(".photo-tile.unreadable").waitFor({ state: "detached" });
+      const added = async () => {
+        const { notes } = await (await v2Request(vaultOneId, "/bootstrap")).json() as { notes: TestNoteMeta[] };
+        return notes.filter(({ path }) => path.startsWith("imports/Photo "));
+      };
+      await expect.poll(async () => (await added()).length).toBe(2);
+      const widths = await Promise.all((await added()).map(async ({ path }) => {
+        const { content } = await loadNoteByPath(vaultOneId, path);
+        const name = /!\[\[(.+)\]\]/u.exec(content)![1]!;
+        const image = await v2Request(vaultOneId, `/assets?name=${encodeURIComponent(name)}`);
+        const base64 = Buffer.from(await image.arrayBuffer()).toString("base64");
+        return later.evaluate(async (source) => {
+          const picture = new Image();
+          picture.src = source;
+          await picture.decode();
+          return picture.naturalWidth;
+        }, `data:image/webp;base64,${base64}`);
+      }));
+      expect(widths.toSorted((left, right) => left - right)).toStrictEqual([40, 2560]);
+    } finally {
+      await context.close();
+    }
   }, 120_000);
 
   it("acceptance: a stale save offers both versions in the note, and a choice can be taken back", async () => {
