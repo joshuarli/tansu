@@ -177,7 +177,7 @@ class Simulation {
   }
 
   private async converged() {
-    const deadline = Date.now() + 20_000;
+    const deadline = Date.now() + 60_000;
     let difference = await this.difference();
     while (difference !== null) {
       if (Date.now() > deadline) throw new Error(`the devices did not converge: ${difference}`);

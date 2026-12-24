@@ -140,7 +140,7 @@ export class SimulatedServer {
       fetch: async (input, init) => {
         for (;;) {
           const response = await this.fetch(input, init).catch(() => null);
-          if (response !== null && response.status !== 429) return response;
+          if (response !== null && response.status !== 429 && response.status !== 503) return response;
           await this.start();
           await new Promise((resolve) => {
             setTimeout(resolve, 50);

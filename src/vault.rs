@@ -1842,6 +1842,9 @@ impl VaultRuntime {
         submitted: &SubmittedSource,
         plan: &SavePlan,
     ) -> V2Result<Option<SubmittedSource>> {
+        if precondition.base_source_hash == submitted.source_hash() {
+            return Ok(None);
+        }
         let base = match history::read_snapshot_bytes_for_reconciliation(
             &self.state_root,
             note_id,
@@ -5324,6 +5327,7 @@ pub(crate) mod tests {
             (true, overlapping, None),
             (false, MERGE_OURS, None),
             (true, MERGE_OURS, Some(unknown_base)),
+            (true, MERGE_BASE, None),
         ] {
             let vault = test_vault();
             let mut base = v2_create(&vault, "M.md", MERGE_BASE);

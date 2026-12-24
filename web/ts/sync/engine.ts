@@ -126,8 +126,11 @@ export class SyncEngine {
     await this.changeLocally(noteId, { kind: "renamed", path });
   }
 
+  /** Deletes the note that this engine shows. The note stays when another tab has changed its text. */
   async remove(noteId: string): Promise<void> {
-    await this.changeLocally(noteId, { kind: "removed" });
+    const shown = this.notes.get(noteId);
+    const text = shown === undefined ? null : visibleText(shown);
+    await this.changeLocally(noteId, { kind: "removed" }, (note) => visibleText(note) === text);
   }
 
   /** Forgets conflict drafts that the person has dealt with. The server keeps them. */
@@ -391,14 +394,18 @@ export class SyncEngine {
     for (const [noteId] of answers) this.attempts.delete(noteId);
   }
 
-  private async changeLocally(noteId: string, event: NoteEvent): Promise<void> {
+  private async changeLocally(
+    noteId: string,
+    event: NoteEvent,
+    applies: (note: Note) => boolean = () => true,
+  ): Promise<void> {
     await this.change([noteId], (draft) => {
       const note = draft.get(noteId);
       if (note === undefined) throw new Error(`there is no note ${noteId}`);
       if (note.server.state === "live" && visibleText(note) === null) {
         throw new Error(`the text of ${noteId} has not been read yet`);
       }
-      draft.apply(note, event);
+      if (applies(note)) draft.apply(note, event);
     });
   }
 

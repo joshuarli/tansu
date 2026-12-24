@@ -129,7 +129,9 @@ A request is stored with its mutation ID before it is sent, and repeated unchang
 until the server answers it. The server keeps mutation outcomes, so a repeated request
 cannot apply twice. A save asks the server to merge. When the server refuses, the
 engine shows the server's text, and the submitted text stays in a conflict draft on the
-server. An edit of a note that was deleted elsewhere continues as a new note.
+server. An edit of a note that was deleted elsewhere continues as a new note. A delete
+applies only to the text that was shown when it was made. When another tab, device, or
+program has changed that text, the note stays.
 
 Notes can be opened and edited while the server is unreachable. Loading the page still
 needs the server. When two tabs edit one note offline, the first keeps saving and the

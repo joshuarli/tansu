@@ -153,6 +153,21 @@ describe("the sync engine", () => {
     }, async () => { await retry.promise; }, store);
   });
 
+  it("keeps a note that another tab has edited since this tab showed it", async () => {
+    const store = new MemorySyncStore();
+    const server = new FakeServer(() => json({ error: { code: "internal", requestId: "r1" } }, 500));
+    await running(server, async (first) => {
+      await first.create("a.md", "one");
+      await running(server, async (second) => {
+        await first.edit("id-1", await canonicalSourceHash("one"), "one, edited");
+        await second.remove("id-1");
+        await expect(second.text("id-1")).resolves.toBe("one, edited");
+        await second.remove("id-1");
+        expect(second.visibleNotes()).toHaveLength(0);
+      }, soon, store);
+    }, soon, store);
+  });
+
   it("starts a new session when another tab has entered a new epoch", async () => {
     const store = new MemorySyncStore();
     const server = new FakeServer((path, body) => {

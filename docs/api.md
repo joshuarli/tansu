@@ -156,7 +156,8 @@ returned `sourceHash` then differs from the submitted one, and the client reads
 the note to get the merged text. The server also keeps a snapshot of the
 submitted text, so the client can use that hash as `baseSourceHash` for its next
 save. Edits that clash, or a base the server does not hold, give `conflict` as
-without the flag.
+without the flag. So does a base equal to the submitted text: a client that no
+longer knows its base sends that, and its edit must not count as unchanged.
 
 Note create, save, delta, rename, delete, and restore responses use
 `V2MutationResponse`. Its `outcome` is a discriminated union:

@@ -15,8 +15,8 @@ export type Precondition = {
 };
 
 /**
- * The cached server text that local edits start from. `revision` is null after the server
- * merged this text into a newer version that the client has not read yet.
+ * The cached server text that local edits start from. `revision` is null after the server merged
+ * or recovered this text into a version that the client has not read yet.
  */
 export type Base = { sourceHash: string; diskHash: string; revision: number | null };
 
@@ -197,11 +197,25 @@ export function beginSending(note: Note, mutationId: string): Note & { sending: 
 }
 
 /**
- * Applies one event. The result has no note when nothing is left to keep, and two when a local
- * edit outlives the note it was made in and continues as a new note.
+ * Applies one event. The result has no note when nothing is left to keep, and two when a text
+ * can no longer reach the server in the note it belongs to and continues as a new note.
  */
 export function applyNoteEvent(note: Note, event: NoteEvent, newNoteId: string): Note[] {
-  return settle(transition(note, event), newNoteId);
+  const notes = settle(transition(note, event), newNoteId);
+  if (event.kind !== "epochChanged") return notes;
+  const hidden = hiddenText(note);
+  if (hidden === null || event.listed?.sourceHash === hidden) return notes;
+  return [...notes, newNote(newNoteId, visiblePath(note), hidden)];
+}
+
+/**
+ * A text that no revision identifies and that an edit of an earlier text hides. The edit does not
+ * contain it, so a new epoch would lose it.
+ */
+function hiddenText({ base, local, server }: Note): string | null {
+  return server.state === "live" && base?.revision === null && local?.kind === "edit" && local.from !== null
+    ? base.sourceHash
+    : null;
 }
 
 function transition(note: Note, event: NoteEvent): Note | null {
@@ -249,7 +263,8 @@ function transition(note: Note, event: NoteEvent): Note | null {
         : next;
     }
     case "recovered": {
-      return { ...note, sending: null, stale: true };
+      const base = note.base === null ? null : { ...note.base, revision: null };
+      return { ...note, base, sending: null, stale: true };
     }
     case "rejected": {
       return rejected(note, event.reason);

@@ -40,7 +40,7 @@ export function restored(backup: ModelServer, epoch: number): ModelServer {
   for (const [noteId, { revision, text, path }] of Object.entries(server.notes)) {
     bases[noteId] = { revision, text, path };
   }
-  return { ...server, epoch, events: [], epochBases: { ...server.epochBases, [epoch - 1]: bases } };
+  return { ...server, epoch, events: [], epochBases: { ...server.epochBases, [server.epoch]: bases } };
 }
 
 export function versionOf(server: ModelServer, noteId: string): ServerVersion | null {
@@ -87,6 +87,11 @@ export function interruptedCreate(
   return outcome;
 }
 
+/** A save that ends in a crash after the server keeps the text and before it records the request. */
+export function interruptedSave(server: ModelServer, noteId: string, request: Extract<Sending, { kind: "save" }>) {
+  if (server.outcomes[request.mutationId] === undefined) keep(server, noteId, request.sourceHash);
+}
+
 function write(
   server: ModelServer,
   noteId: string,
@@ -123,7 +128,7 @@ function save(
   submitted: string,
 ): NoteEvent {
   if (submitted === current.sourceHash) return { kind: "accepted", version: current };
-  const known = base !== null && server.snapshots.includes(snapshot(noteId, base));
+  const known = base !== null && base !== submitted && server.snapshots.includes(snapshot(noteId, base));
   const merged = known ? merge(base, submitted, current.sourceHash) : null;
   if (merged === null) {
     server.drafts.push(submitted);
@@ -136,11 +141,14 @@ function save(
 
 function recover(server: ModelServer, noteId: string, request: Extract<Sending, { kind: "recover" }>) {
   const bases = server.epochBases[request.epoch];
-  if (bases === undefined) throw new Error("the model keeps every epoch");
-  const base = bases[noteId];
+  if (bases === undefined && request.live !== null) {
+    const known = [...server.snapshots, ...server.drafts.map((text) => snapshot(noteId, text))];
+    if (known.includes(snapshot(noteId, request.live.sourceHash))) return;
+  }
+  const base = bases?.[noteId];
   const row = server.notes[noteId];
   if (request.live === null) {
-    if (base === undefined || base.revision > request.revision) return;
+    if (bases === undefined || base === undefined || base.revision > request.revision) return;
     if (row === undefined || row.deleted || row.text !== base.text) return;
     remove(server, noteId);
     bases[noteId] = { ...base, revision: request.revision };
@@ -161,7 +169,7 @@ function recover(server: ModelServer, noteId: string, request: Extract<Sending, 
       else put(server, noteId, path, now.sourceHash);
     }
   }
-  bases[noteId] = { revision: request.revision, text: sourceHash, path: seenPath };
+  if (bases !== undefined) bases[noteId] = { revision: request.revision, text: sourceHash, path: seenPath };
 }
 
 export function merge(base: string, ours: string, theirs: string): string | null {

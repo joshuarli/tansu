@@ -12,7 +12,16 @@ import {
   visiblePath,
   visibleText,
 } from "./note.js";
-import { handle, interruptedCreate, type ModelServer, newServer, read, restored, versionOf } from "./model-server.js";
+import {
+  handle,
+  interruptedCreate,
+  interruptedSave,
+  type ModelServer,
+  newServer,
+  read,
+  restored,
+  versionOf,
+} from "./model-server.js";
 
 type Client = {
   name: string;
@@ -33,6 +42,7 @@ type Budget = {
   losses: number;
   restores: number;
   outsideEdits: number;
+  crashes: number;
 };
 
 type World = {
@@ -75,7 +85,18 @@ function start(budget: Partial<Budget>): World {
     clients: [client("A"), client("B")],
     parents: { x0: null, y0: null },
     released: [],
-    budget: { edits: 0, lateEdits: 0, creates: 0, renames: 0, deletes: 0, losses: 0, restores: 0, outsideEdits: 0, ...budget },
+    budget: {
+      edits: 0,
+      lateEdits: 0,
+      creates: 0,
+      renames: 0,
+      deletes: 0,
+      losses: 0,
+      restores: 0,
+      outsideEdits: 0,
+      crashes: 0,
+      ...budget,
+    },
   };
 }
 
@@ -178,6 +199,12 @@ function request(world: World, client: Client, noteId: string, arrives: boolean)
   client.response = { noteId, event };
 }
 
+function requestInterruptedSave(world: World, client: Client, noteId: string) {
+  request(world, client, noteId, false);
+  const sending = client.notes[noteId]?.sending;
+  if (sending?.kind === "save" && client.epoch === world.server.epoch) interruptedSave(world.server, noteId, sending);
+}
+
 function requestInterruptedCreate(world: World, client: Client, noteId: string) {
   const note = client.notes[noteId];
   if (note === undefined) throw new Error("the note exists");
@@ -212,7 +239,7 @@ function steps(world: World): Step[] {
   const { budget } = world;
   const unedited = Object.values(world.parents).every((parent) => parent === null);
   const regions = unedited ? [0] : [0, 1];
-  if (budget.restores > 0 && world.backup === null) {
+  if (budget.restores > 0 && world.backup?.epoch !== world.server.epoch) {
     step("back up", (next) => {
       next.backup = copy(next.server);
     });
@@ -240,6 +267,11 @@ function steps(world: World): Step[] {
         if (note.sending?.kind === "create" || (note.sending === null && note.server.state === "absent")) {
           spend("outsideEdits", `${client.name} requests ${noteId} and another program edits its file`, (next) =>
             requestInterruptedCreate(next, at(next), noteId),
+          );
+        }
+        if (nextStep(note) === "send" && (note.sending ?? beginSending(note, "next").sending).kind === "save") {
+          spend("crashes", `${client.name} requests ${noteId} and the server crashes`, (next) =>
+            requestInterruptedSave(next, at(next), noteId),
           );
         }
         if (note.sending === null && nextStep(note) === "send") {
@@ -410,8 +442,18 @@ function convergenceProblem(world: World): string | null {
 
 type Visit = { from: string | null; step: string };
 
-function explore(budget: Partial<Budget>): number {
-  const firstKey = keyOf(start(budget));
+function after(world: World, names: string[]): World {
+  let at = world;
+  for (const name of names) {
+    const next = steps(at).find((step) => step.name === name);
+    if (next === undefined) throw new Error(`the step "${name}" is possible`);
+    at = next.world;
+  }
+  return at;
+}
+
+function explore(first: World): number {
+  const firstKey = keyOf(first);
   const visits = new Map<string, Visit>([[digest(firstKey), { from: null, step: "start" }]]);
   const converging = new Set<string>();
   let frontier = [firstKey];
@@ -475,25 +517,43 @@ describe("two devices and a server", () => {
     ["new notes at one path", { creates: 2 }],
     ["a new note with an edit", { creates: 1, edits: 1 }],
     ["an edit, a lost message and a restore", { edits: 1, losses: 1, restores: 1 }],
-    ["a new note and a restore", { creates: 1, restores: 1 }],
-    ["an interrupted create and a lost message", { creates: 1, losses: 1, outsideEdits: 1 }],
+    ["a new note and a restore", { creates: 1, restores: 1 }],    ["an interrupted create and a lost message", { creates: 1, losses: 1, outsideEdits: 1 }],
     ["an interrupted create and an edit", { creates: 1, edits: 1, outsideEdits: 1 }],
   ];
   const large: [string, Partial<Budget>][] = [
     ["a new note with an edit and a lost message", { creates: 1, edits: 1, losses: 1 }],
     ["edits and a restore", { edits: 2, restores: 1 }],
+    ["an edit and two restores", { edits: 1, restores: 2 }],
     ["edits of an earlier text and a delete", { edits: 1, lateEdits: 2, deletes: 1 }],
     ["a rename, an edit of an earlier text and a lost message", { edits: 1, lateEdits: 1, renames: 1, losses: 1 }],
     ["a rename, an edit and a restore", { edits: 1, renames: 1, restores: 1 }],
     ["a delete, an edit and a restore", { edits: 1, deletes: 1, restores: 1 }],
+    ["an edit of an earlier text, a delete and a restore", { edits: 1, lateEdits: 1, deletes: 1, restores: 1 }],
     ["an interrupted create, an edit and a lost message", { creates: 1, edits: 1, losses: 1, outsideEdits: 1 }],
     ["an interrupted create and a delete", { creates: 1, deletes: 1, losses: 1, outsideEdits: 1 }],
   ];
   it.each(process.env["TANSU_SYNC_MODEL"] === "full" ? [...scenarios, ...large] : scenarios)(
     "lose nothing and converge after %s",
     (_name, budget) => {
-      expect(explore(budget)).toBeGreaterThan(20);
+      expect(explore(start(budget))).toBeGreaterThan(20);
     },
     900_000,
   );
+
+  it("lose nothing when a save crashes after two restores took its base away", () => {
+    const world = after(start({ edits: 2, restores: 2, crashes: 1, losses: 1 }), [
+      "A edits region 0 of shared",
+      "A requests shared",
+      "back up",
+      "B edits region 0 of shared",
+      "restore",
+      "B receives an event",
+      "B requests shared",
+      "B receives a response",
+      "restore",
+      "B receives an event",
+    ]);
+    expect(world.clients[1]?.notes[FIRST_NOTE]).toMatchObject({ base: null, local: { sourceHash: "xB1|y0" } });
+    expect(explore(world)).toBeGreaterThan(20);
+  });
 });
