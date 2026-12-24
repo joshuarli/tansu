@@ -156,7 +156,6 @@ describe("v2 API client", () => {
       jsonResponse({ revision: revisionMeta("note/id", 1), content: "# Old\n" }),
       jsonResponse(mutationResponse("restore-1")),
       jsonResponse({ draft: conflictMeta("note/id"), content: "# Draft\n" }),
-      jsonResponse(mutationResponse("restore-draft-1")),
       jsonResponse({ mutationId: "settings-1", settings: settings() }),
       jsonResponse({ hits: [], overlayCoverage: { status: "complete" } }),
       jsonResponse({ mutationId: "image-1", name: "z-images/a.webp", markdown: "![[a.webp]]" }),
@@ -184,7 +183,6 @@ describe("v2 API client", () => {
     await vault.openRevision("note/id", 1);
     await vault.restoreRevision("note/id", 1, { mutationId: "restore-1", precondition: precondition() });
     await vault.openConflictDraft("note/id", 7);
-    await vault.restoreConflictDraft("note/id", 7, { mutationId: "restore-draft-1", precondition: precondition() });
     await vault.saveSettings({ mutationId: "settings-1", settings: settings() });
     await vault.search({ query: "needle", mode: "default", limit: 20, overlays: [] });
     await vault.uploadImage("image-1", new Blob(["webp"], { type: "image/webp" }));
@@ -201,7 +199,6 @@ describe("v2 API client", () => {
       "/api/v2/vaults/vault%20space/notes/note%2Fid/revisions/1",
       "/api/v2/vaults/vault%20space/notes/note%2Fid/revisions/1/restore",
       "/api/v2/vaults/vault%20space/notes/note%2Fid/conflicts/7",
-      "/api/v2/vaults/vault%20space/notes/note%2Fid/conflicts/7/restore",
       "/api/v2/vaults/vault%20space/settings",
       "/api/v2/vaults/vault%20space/search",
       "/api/v2/vaults/vault%20space/images",
@@ -211,9 +208,9 @@ describe("v2 API client", () => {
     for (const { init } of fetchCalls.slice(1)) {
       expect(new Headers(init.headers).get("X-Tansu-Server-Instance")).toBe("server-1");
     }
-    expect(new Headers(at(fetchCalls, 13).init.headers).get("X-Tansu-Mutation-Id")).toBe("image-1");
-    expect(new Headers(at(fetchCalls, 13).init.headers).get("Content-Type")).toBe("image/webp");
-    expect(new Headers(at(fetchCalls, 14).init.headers).get("X-Tansu-Server-Instance")).toBe("server-1");
+    expect(new Headers(at(fetchCalls, 12).init.headers).get("X-Tansu-Mutation-Id")).toBe("image-1");
+    expect(new Headers(at(fetchCalls, 12).init.headers).get("Content-Type")).toBe("image/webp");
+    expect(new Headers(at(fetchCalls, 13).init.headers).get("X-Tansu-Server-Instance")).toBe("server-1");
   });
 
   it("decodes bounded v2 data and rejects incompatible hashes and event flags", () => {

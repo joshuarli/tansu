@@ -12,7 +12,7 @@ import {
   toRevisionEventId,
   type State,
 } from "./state.ts";
-import type { Settings, V2ConflictDraftDocument, V2NoteMeta, V2RevisionMeta } from "./types.generated.ts";
+import type { Settings, V2NoteMeta, V2RevisionMeta } from "./types.generated.ts";
 import { renderApp, renderAuthGate, renderLoading, renderStatusBar, renderSyncStatus } from "./view.ts";
 import type { Outline } from "./editor/source-navigation.js";
 
@@ -79,8 +79,6 @@ describe("view rendering", () => {
     root
       .querySelector<HTMLButtonElement>('[title="One"]')!
       .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 3, clientY: 4 }));
-    root.querySelector<HTMLButtonElement>('[title="View conflict draft"]')!.click();
-    root.querySelector<HTMLButtonElement>('[title="Restore conflict draft"]')!.click();
     root.querySelector<HTMLButtonElement>('[title="Unpin note"]')!.click();
     root.querySelector<HTMLButtonElement>('[title="Delete note"]')!.click();
 
@@ -93,7 +91,7 @@ describe("view rendering", () => {
     expectDispatched(actions, { type: "note.pin", noteId: toNoteId("n1") });
     expect(root.querySelector('[title="Rename note"]')).toBeNull();
     expectDispatched(actions, { type: "note.delete", noteId: toNoteId("n1") });
-    expect(root.textContent).toContain("Save conflict");
+    expect(root.querySelector(".tab.active .tab-conflict")).not.toBeNull();
     expect(root.querySelector(".sidebar")).toBeNull();
     expect(root.querySelector(".toolbar")).toBeNull();
     expect(root.querySelector<HTMLButtonElement>(".tab.active")?.title).toBe("One");
@@ -342,19 +340,6 @@ describe("view rendering", () => {
       },
     });
     expectDispatched(actions, { type: "dialog.submit" });
-
-    state.activeOverlay = null;
-    state.conflictDraft = conflictDocument("n1");
-    tab.conflict = true;
-    const conflictRoot = render(state, actions);
-    expect(conflictRoot.querySelector('[data-key="history-edge:conflict"]')).not.toBeNull();
-    expect(conflictRoot.textContent).toContain("Conflict merge");
-    expect(conflictRoot.querySelector<HTMLDetailsElement>(".conflict-draft-recovery")?.open).toBeTruthy();
-    expect(conflictRoot.querySelector(".conflict-draft-recovery pre")?.textContent).toBe("# Draft\n");
-    conflictRoot.querySelector<HTMLButtonElement>('[title="Restore conflict draft"]')!.click();
-    conflictRoot.querySelector<HTMLButtonElement>('[title="Save merge against the latest canonical revision"]')!.click();
-    expectDispatched(actions, { type: "conflict.restore" });
-    expectDispatched(actions, { type: "conflict.merge" });
   });
 
   it("scrubs revisions in chronological order and aligns inserted and removed lines", () => {
@@ -580,20 +565,6 @@ function revisionMeta(revision: number): V2RevisionMeta {
     source: "user",
     sourceHash: `blake3-v3:${"c".repeat(64)}`,
     createdAtMs: 1,
-  };
-}
-
-function conflictDocument(noteId: string): V2ConflictDraftDocument {
-  return {
-    draft: {
-      draftId: 7,
-      noteId,
-      baseRevision: 1,
-      baseSourceHash: `blake3-v3:${"a".repeat(64)}`,
-      sourceHash: `blake3-v3:${"d".repeat(64)}`,
-      createdAtMs: 1,
-    },
-    content: "# Draft\n",
   };
 }
 

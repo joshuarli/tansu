@@ -103,10 +103,10 @@ function draft(noteId: string, draftId: number) {
   return { draftId, noteId, baseRevision: 1, baseSourceHash: hash, sourceHash: hash, createdAtMs: 1 };
 }
 
-type Seen = { continued: string[][]; events: string[]; conflicts: V2MutationOutcome[]; restarts: number; errors: unknown[]; sync: SyncStatus[] };
+type Seen = { asides: string[]; continued: string[][]; events: string[]; conflicts: V2MutationOutcome[]; restarts: number; errors: unknown[]; sync: SyncStatus[] };
 
 function follow(client: V2VaultClient): Seen {
-  const seen: Seen = { continued: [], events: [], conflicts: [], restarts: 0, errors: [], sync: [] };
+  const seen: Seen = { asides: [], continued: [], events: [], conflicts: [], restarts: 0, errors: [], sync: [] };
   const handlers: V2EventHandlers = {
     onEvent: ({ update }) => {
       if (update.kind === "noteChanged") seen.events.push(`changed ${update.note.noteId} ${update.note.revision}`);
@@ -116,9 +116,10 @@ function follow(client: V2VaultClient): Seen {
     onResync: ({ notes }) => {
       seen.events.push(`resync ${notes.length}`);
     },
-    onConflict: (outcome) => {
+    onConflict: (outcome, aside) => {
       seen.events.push("conflict");
       seen.conflicts.push(outcome);
+      seen.asides.push(aside);
     },
     onContinued: (deletedNoteId, successor) => {
       seen.continued.push([deletedNoteId, successor.noteId]);
@@ -330,6 +331,7 @@ describe("the offline copy of a vault", () => {
     await client.saveNote("n1", await saving(one, "mine"));
     await until(() => seen.conflicts.length === 1);
     expect(seen.conflicts[0]).toMatchObject({ current: { content: "theirs" }, draft: { draftId: 7 } });
+    expect(seen.asides).toStrictEqual(["mine"]);
     expect(seen.events[0]).toBe("conflict");
     await opened.pop()!.close();
 

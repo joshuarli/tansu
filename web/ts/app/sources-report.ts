@@ -134,9 +134,19 @@ function counted(time: number, unit: number, name: string): string {
   return `${count} ${name}${count === 1 ? "" : "s"}`;
 }
 
+/** Names the version of a note that lost to the text in the note. */
+export function asideLabel(writtenAt: number, now: number): string {
+  const day = dayOf(writtenAt, now);
+  return `Written ${day === "today" ? `at ${clockOf(writtenAt)}` : day}, set aside`;
+}
+
 function momentOf(at: number, now: number): string {
+  return `${dayOf(at, now)} at ${clockOf(at)}`;
+}
+
+function clockOf(at: number): string {
   const time = new Date(at);
-  return `${dayOf(at, now)} at ${time.getHours()}:${String(time.getMinutes()).padStart(2, "0")}`;
+  return `${time.getHours()}:${String(time.getMinutes()).padStart(2, "0")}`;
 }
 
 function dayOf(at: number, now: number): string {

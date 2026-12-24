@@ -405,3 +405,62 @@
     animation: none;
   }
 }
+
+.version-pair {
+  display: grid;
+  gap: 8px;
+  margin-inline: -12px;
+  padding-block: 4px 10px;
+}
+
+.version-choice {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 12px;
+  background: var(--color-warning-bg);
+  color: inherit;
+  padding: 10px 14px 12px;
+  font: inherit;
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.version-choice small {
+  display: block;
+  color: var(--color-warning);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.version-both,
+.version-undo {
+  min-height: var(--touch-target);
+  border: 0;
+  background: none;
+  color: var(--color-link);
+  padding: 0 14px;
+  font-family: var(--font-body);
+  font-size: 15px;
+  touch-action: manipulation;
+}
+
+.version-both {
+  justify-self: start;
+}
+
+.version-kept {
+  color: var(--color-text-muted);
+  font-family: var(--font-body);
+  font-size: 15px;
+}
+
+@media (hover: hover) {
+  .version-choice:hover {
+    background: color-mix(in srgb, var(--color-warning) 12%, var(--color-warning-bg));
+  }
+}

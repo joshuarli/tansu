@@ -1268,7 +1268,7 @@ describe("real server harness", () => {
     await page.close();
   }, 120_000);
 
-  it("acceptance: a stale save creates a conflict draft that restores against the canonical revision", async () => {
+  it("acceptance: a stale save offers both versions in the note, and a choice can be taken back", async () => {
     const page = await newLoggedPage();
     await page.route((url) => url.pathname.endsWith("/events"), (route) => route.abort());
     await page.goto(baseUrl);
@@ -1303,13 +1303,16 @@ describe("real server harness", () => {
     const rejection = await (await rejected).json() as { outcome: { state: string; draft?: { draftId: number } } };
     expect(rejection.outcome.state).toBe("conflict");
     expect(rejection.outcome.draft?.draftId).toBeDefined();
-    await page.waitForSelector(".conflict-banner");
+    await page.waitForSelector(".version-pair");
+    await expect(page.locator(".version-choice span").allTextContents()).resolves.toStrictEqual([
+      "the other writer's canonical text", "the stale tab's draft",
+    ]);
     await expect(readVaultFile("acceptance-conflict.md")).resolves.toBe(winningContent);
 
-    await page.locator('.conflict-banner [title="View conflict draft"]').click();
-    await expect.poll(() => page.locator(".conflict-draft-recovery .diff-preview").textContent()).toBe(draftContent);
-    await page.locator('.revisions-panel [title="Restore conflict draft"]').click();
-    await page.waitForSelector(".conflict-banner", { state: "detached" });
+    await page.locator(".version-choice").first().click();
+    await page.waitForSelector(".tab-conflict", { state: "detached" });
+    await page.locator(".version-undo").click();
+    await page.locator(".version-choice").last().click();
 
     await expect.poll(() => readVaultFile("acceptance-conflict.md")).toBe(draftContent);
     await page.close();

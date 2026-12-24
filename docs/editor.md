@@ -12,14 +12,28 @@ make it dirty; selection and mode changes do not. The app marks a session saved
 only when the saved revision is still current. Clean reloads replace the state
 and clear its undo history; dirty sessions are not replaced.
 
-Conflict edits remain in the document session and checkpoint the source and
-selection. The history edge shows the latest canonical source as a read-only
-diff. Save merge submits the current draft against the latest canonical
-revision, source hash, and disk hash. If the canonical note changes during the
-request, the app keeps the local draft and opens a new conflict. An accepted
-merge that is still being materialized remains pending with its checkpoint
-until the canonical note confirms it. If you edit during a merge request, an
-accepted earlier draft does not replace your newer source or selection.
+### Two versions
+
+When a save conflicts, the document holds the text that was set aside, and
+`EditorHandle.showVersions` doubles only the lines where the note's own text
+differs. Each pair hides its lines in the document and offers "In the note now",
+the text that was set aside, or both. A choice is one undoable edit, and "Undo"
+under the lines takes it back until the next edit. A table is chosen whole, since
+it is drawn as one block. Frontmatter is one choice without "both". Lines that
+differ only in blank space are not asked about.
+
+Text around a pair stays editable. Typing that would reach into the hidden lines,
+or join another line onto them, is refused. The document, not the pair, is what
+`getSnapshot` returns, so an unfinished choice keeps the text that was set aside.
+
+After the last choice the editor calls `onVersionsSettled`, and the app saves
+against the latest canonical revision, source hash, and disk hash. Until then
+nothing is saved, and edits checkpoint the source and selection. If the note
+changes first, the pairs are made again from its new text. If it changes during
+the save, the app keeps the local draft and opens a new conflict. An accepted
+save that is still being materialized remains pending with its checkpoint until
+the canonical note confirms it. An edit made during the save stays, and is saved
+next. The server keeps the version that was not chosen.
 
 Source mode shows Markdown source in the same editor. Live mode renders Markdown
 decorations without changing source. Frontmatter stays folded and manual editor

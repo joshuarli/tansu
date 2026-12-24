@@ -76,9 +76,6 @@ export type ViewEvent =
   | { type: "revisions.select"; eventId: RevisionEventId }
   | { type: "revisions.branch" }
   | { type: "revisions.restore" }
-  | { type: "conflict.view" }
-  | { type: "conflict.merge" }
-  | { type: "conflict.restore" }
   | { type: "continued.dismiss"; noteId: NoteId }
   | { type: "start.retry" }
   | { type: "draft.export" }

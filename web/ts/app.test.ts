@@ -469,7 +469,7 @@ describe("v2 desktop shell", () => {
         await app.boot();
         client.eventHandlers!.onConflict!({
           state: "conflict", current: documentFor(lamp, "# From the server\n"), draft: conflictDraft(lamp.noteId),
-        });
+        }, "# Set aside\n");
         await until(() => corner(root).textContent === "3 things need you");
         corner(root).click();
         click(root, '.sources-row[title="One file can’t be read"]');
@@ -535,9 +535,55 @@ describe("v2 desktop shell", () => {
       const client = configureVault([note], openTab());
       const { app, root } = mountApp();
       await app.boot();
-      client.eventHandlers!.onConflict!(found);
-      await until(() => root.querySelector(".conflict-banner") !== null);
-      expect(root.querySelector(".tab-conflict")).not.toBeNull();
+      client.eventHandlers!.onConflict!(found, "# Written offline\n");
+      await until(() => root.querySelector(".tab-conflict") !== null);
+      const editor = editorMock.instances[0]!;
+      expect(editor.getSnapshot()?.source).toBe("# Written offline\n");
+      expect(editor.versions.at(-1)).toMatchObject({ inNote: "# From the server\n" });
+
+      client.saveNote.mockImplementationOnce(async (_id, request) => accepted(
+        request.mutationId,
+        noteMeta(note.noteId, note.path, note.title, [], 3, request.sourceHash),
+      ));
+      editor.settleVersions("# From the server\n");
+      await until(() => root.querySelector(".tab-conflict") === null);
+      expect(client.saveNote.mock.calls.map(([, request]) => [request.content, request.precondition.baseRevision])).toStrictEqual([
+        ["# From the server\n", 2],
+      ]);
+    });
+
+    it("saves what was typed onto the note's own text before it shows the text that was set aside", async () => {
+      useFakeTimers();
+      const client = configureVault([note], openTab());
+      const { app, root } = mountApp();
+      await app.boot();
+      const editor = editorMock.instances[0]!;
+      editor.simulateEdit("# One, typed on\n");
+      const saved = deferred<V2MutationResponse>();
+      client.saveNote.mockReturnValueOnce(saved.promise);
+      client.eventHandlers!.onConflict!({ ...found, current: documentFor(note, "# One\n") }, "# Written offline\n");
+      await flushAsync();
+      expect(root.querySelector(".tab-conflict")).toBeNull();
+      await vi.advanceTimersByTimeAsync(900);
+      await until(() => client.saveNote.mock.calls.length === 1);
+      const request = client.saveNote.mock.calls[0]![1];
+      saved.resolve(accepted(request.mutationId, noteMeta(note.noteId, note.path, note.title, [], 2, request.sourceHash)));
+      await until(() => root.querySelector(".tab-conflict") !== null);
+      expect(editor.getSnapshot()?.source).toBe("# Written offline\n");
+      expect(editor.versions.at(-1)).toMatchObject({ inNote: "# One, typed on\n" });
+    });
+
+    it("settles by itself when both versions say the same", async () => {
+      const client = configureVault([note], openTab());
+      const { app, root } = mountApp();
+      await app.boot();
+      client.saveNote.mockImplementationOnce(async (_id, request) => accepted(
+        request.mutationId,
+        noteMeta(note.noteId, note.path, note.title, [], 3, request.sourceHash),
+      ));
+      client.eventHandlers!.onConflict!(found, "# From the server\n");
+      await until(() => client.saveNote.mock.calls.length === 1);
+      await until(() => root.querySelector(".tab-conflict") === null);
     });
 
     it("announces a conflict in a closed note and shows it when the note opens", async () => {
@@ -549,8 +595,8 @@ describe("v2 desktop shell", () => {
       client.search.mockResolvedValue(searchResponse([searchHit(note)]));
       const { app, root } = mountApp();
       await app.boot();
-      client.eventHandlers!.onConflict!(found);
-      await until(() => root.querySelector(".toast")?.textContent?.includes('"One" has a conflict to resolve') === true);
+      client.eventHandlers!.onConflict!(found, "# Written offline\n");
+      await until(() => root.querySelector(".toast")?.textContent?.includes('"One" has two versions') === true);
       await openSearch(root);
       const input = root.querySelector<HTMLInputElement>(".command-input")!;
       input.value = "one";
@@ -558,8 +604,8 @@ describe("v2 desktop shell", () => {
       await vi.advanceTimersByTimeAsync(60);
       await until(() => root.querySelector(".palette-note-row") !== null);
       root.querySelector<HTMLButtonElement>(".palette-note-row")!.click();
-      await until(() => root.querySelector(".conflict-banner") !== null);
-      expect(root.querySelector(".tab-conflict")).not.toBeNull();
+      await until(() => root.querySelector(".tab-conflict") !== null);
+      expect(editorMock.instances[0]!.versions.at(-1)).toMatchObject({ inNote: "# From the server\n" });
     });
 
     it("saves unsaved text before it closes the tab of a deleted note", async () => {
@@ -2034,10 +2080,10 @@ describe("v2 desktop shell", () => {
     const restoredTab = root.querySelector(".tab.active");
     expect(restoredTab).not.toBeNull();
     expect(restoredTab!.classList.contains("tab-dirty")).toBeFalsy();
-    expect(root.textContent).not.toContain("Save conflict");
+    expect(root.querySelector(".tab-conflict")).toBeNull();
   });
 
-  it("previews and merges a revision-restore conflict from a clean note", async () => {
+  it("offers both versions when restoring a revision conflicts", async () => {
     const note = noteMeta("note-1", "one.md", "One");
     const canonical = noteMeta(note.noteId, note.path, note.title, [], 2, HASH_B);
     const revision = { noteId: note.noteId, revision: 4, kind: "save" as const, source: "user" as const, sourceHash: HASH_B, createdAtMs: 5 };
@@ -2066,16 +2112,11 @@ describe("v2 desktop shell", () => {
     await flushAsync();
 
     expect(root.querySelector(".tab.active .tab-conflict")).not.toBeNull();
-    expect(editor.getSnapshot()?.source).toBe("# One\n");
-    root.querySelector<HTMLButtonElement>('[title="View conflict draft"]')!.click();
-    await flushAsync();
     expect(client.openConflictDraft).toHaveBeenCalledWith(note.noteId, serverDraft.draftId);
-    expect(root.querySelector(".conflict-draft-recovery pre")?.textContent).toBe("# Server stored restore\n");
-    expect(editor.getSnapshot()?.source).toBe("# One\n");
+    expect(editor.getSnapshot()?.source).toBe("# Server stored restore\n");
+    expect(editor.versions.at(-1)).toMatchObject({ inNote: "# Canonical\n" });
 
-    editor.simulateEdit("# Merged from clean source\n", { anchor: 3, head: 8 });
-    await flushEditorCapture();
-    root.querySelector<HTMLButtonElement>('[title="Save merge against the latest canonical revision"]')!.click();
+    editor.settleVersions("# Merged from clean source\n");
     await until(() => client.saveNote.mock.calls.length === 1);
 
     expect(client.saveNote.mock.calls[0]?.[1]).toMatchObject({
@@ -2165,7 +2206,7 @@ describe("v2 desktop shell", () => {
       editorMock.instances.at(-1)?.getSnapshot()?.source === "# Restored\n");
 
     expect(client.saveNote).not.toHaveBeenCalled();
-    expect(root.textContent).not.toContain("Save conflict");
+    expect(root.querySelector(".tab-conflict")).toBeNull();
     await expect(savedCheckpoint(note.noteId)).resolves.toBeNull();
     await app.dispose();
   });
@@ -2458,20 +2499,14 @@ describe("v2 desktop shell", () => {
       mutationId: request.mutationId,
       outcome: { state: "conflict", current: documentFor(conflicted, "# Canonical two\n"), draft: firstDraft },
     }));
-    client.openConflictDraft.mockResolvedValueOnce({ draft: firstDraft, content: "# Original rejected draft\n" });
     const { app, root } = mountApp();
     await app.boot();
     const editor = editorMock.instances[0]!;
     editor.simulateEdit("# Local draft\n", { anchor: 3, head: 8 });
     await flushEditorCapture();
     await runCommand(root, "save");
-    await until(() => root.textContent?.includes("Save conflict") === true);
-    root.querySelector<HTMLButtonElement>('[title="View conflict draft"]')!.click();
-    await flushAsync();
-    expect(root.querySelector(".conflict-draft-recovery pre")?.textContent).toBe("# Original rejected draft\n");
+    await until(() => root.querySelector(".tab-conflict") !== null);
 
-    editor.simulateEdit("# Merge draft\n", { anchor: 3, head: 8 });
-    await flushEditorCapture();
     client.openNote.mockResolvedValue(documentFor(newest, "# New canonical\n"));
     client.eventHandlers?.onEvent({
       eventVersion: 2,
@@ -2479,11 +2514,11 @@ describe("v2 desktop shell", () => {
       update: { kind: "noteChanged", note: newest },
     });
     await until(() => client.openNote.mock.calls.length === 2 &&
-      root.querySelector(".merge-canonical-pane")?.textContent?.includes("New canonical") === true);
+      editor.versions.at(-1)?.inNote === "# New canonical\n");
 
     const mergeResponse = deferred<V2MutationResponse>();
     client.saveNote.mockReturnValueOnce(mergeResponse.promise);
-    root.querySelector<HTMLButtonElement>('[title="Save merge against the latest canonical revision"]')!.click();
+    editorMock.instances[0]!.settleVersions("# Merge draft\n", { anchor: 3, head: 8 });
     await until(() => client.saveNote.mock.calls.length === 2);
     const mergeRequest = client.saveNote.mock.calls[1]![1];
     expect(mergeRequest).toMatchObject({
@@ -2504,15 +2539,7 @@ describe("v2 desktop shell", () => {
     expect(editor.getSnapshot()).toMatchObject({ source: "# Newer local edit\n", selection: { anchor: 4, head: 9 } });
     expect(client.saveNote).toHaveBeenCalledTimes(2);
     expect(root.querySelector(".tab-conflict")).not.toBeNull();
-    expect(root.querySelector(".history-edge-panel")).toBeNull();
-
-    client.openConflictDraft.mockResolvedValueOnce({ draft: nextDraft, content: "# Rejected merge\n" });
-    root.querySelector<HTMLButtonElement>('[title="View conflict draft"]')!.click();
-    await flushAsync();
-    expect(client.openConflictDraft).toHaveBeenLastCalledWith(note.noteId, nextDraft.draftId);
-    expect(root.querySelector(".merge-canonical-pane")?.textContent).toContain("Latest canonical");
-    expect(root.querySelector(".merge-canonical-pane .diff-added")?.textContent).toContain("Newer local edit");
-    expect(editor.getSnapshot()?.source).toBe("# Newer local edit\n");
+    expect(editor.versions.at(-1)).toMatchObject({ inNote: "# Latest canonical\n" });
   });
 
   it("saves edits made during an accepted merge against the newly accepted canonical", async () => {
@@ -2527,24 +2554,19 @@ describe("v2 desktop shell", () => {
       mutationId: request.mutationId,
       outcome: { state: "conflict", current: documentFor(remote, "# Canonical\n"), draft: conflict },
     }));
-    client.openConflictDraft.mockResolvedValue({ draft: conflict, content: "# Original rejected draft\n" });
     const { app, root } = mountApp();
     await app.boot();
     const editor = editorMock.instances[0]!;
     editor.simulateEdit("# Local draft\n", { anchor: 3, head: 8 });
     await flushEditorCapture();
     await runCommand(root, "save");
-    await until(() => root.textContent?.includes("Save conflict") === true);
-    root.querySelector<HTMLButtonElement>('[title="View conflict draft"]')!.click();
-    await flushAsync();
-    editor.simulateEdit("# Merge draft\n", { anchor: 3, head: 8 });
-    await flushEditorCapture();
+    await until(() => root.querySelector(".tab-conflict") !== null);
 
     const mergeResponse = deferred<V2MutationResponse>();
     const followupResponse = deferred<V2MutationResponse>();
     client.saveNote.mockReturnValueOnce(mergeResponse.promise);
     client.saveNote.mockReturnValueOnce(followupResponse.promise);
-    root.querySelector<HTMLButtonElement>('[title="Save merge against the latest canonical revision"]')!.click();
+    editorMock.instances[0]!.settleVersions("# Merge draft\n", { anchor: 3, head: 8 });
     await until(() => client.saveNote.mock.calls.length === 2);
     const request = client.saveNote.mock.calls[1]![1];
     const acceptedMeta = noteMeta(note.noteId, note.path, note.title, [], 3, request.sourceHash);
@@ -2560,8 +2582,6 @@ describe("v2 desktop shell", () => {
     });
 
     expect(editor.getSnapshot()).toMatchObject({ source: "# Newer local edit\n", selection: { anchor: 4, head: 9 } });
-    expect(root.querySelector(".history-edge-panel")).not.toBeNull();
-    expect(root.querySelector(".merge-editor-hint")?.textContent).toContain("Saving the merge");
     followupResponse.resolve(accepted(followup.mutationId, noteMeta(note.noteId, note.path, note.title, [], 4, followup.sourceHash)));
     await flushAsync();
 
@@ -2572,7 +2592,7 @@ describe("v2 desktop shell", () => {
     expect(client.saveNote).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps a merge visible and checkpointed while accepted materialization is pending", async () => {
+  it("keeps a merge checkpointed while accepted materialization is pending", async () => {
     useFakeTimers();
     const note = noteMeta("note-1", "one.md", "One");
     const remote = noteMeta(note.noteId, note.path, note.title, [], 2, HASH_B);
@@ -2584,23 +2604,17 @@ describe("v2 desktop shell", () => {
       mutationId: request.mutationId,
       outcome: { state: "conflict", current: documentFor(remote, "# Canonical\n"), draft: conflict },
     }));
-    client.openConflictDraft.mockResolvedValue({ draft: conflict, content: "# Rejected draft\n" });
     const { app, root } = mountApp();
     await app.boot();
     const editor = editorMock.instances[0]!;
     editor.simulateEdit("# Local draft\n", { anchor: 3, head: 8 });
     await flushEditorCapture();
     await runCommand(root, "save");
-    await until(() => root.textContent?.includes("Save conflict") === true);
-    root.querySelector<HTMLButtonElement>('[title="View conflict draft"]')!.click();
-    await flushAsync();
-    expect(root.querySelector(".conflict-draft-recovery pre")?.textContent).toBe("# Rejected draft\n");
+    await until(() => root.querySelector(".tab-conflict") !== null);
 
-    editor.simulateEdit("# Merge draft\n", { anchor: 3, head: 8 });
-    await flushEditorCapture();
     const pending = deferred<V2MutationResponse>();
     client.saveNote.mockReturnValueOnce(pending.promise);
-    root.querySelector<HTMLButtonElement>('[title="Save merge against the latest canonical revision"]')!.click();
+    editorMock.instances[0]!.settleVersions("# Merge draft\n", { anchor: 3, head: 8 });
     await until(() => client.saveNote.mock.calls.length === 2);
     const request = client.saveNote.mock.calls[1]![1];
     pending.resolve({
@@ -2609,18 +2623,12 @@ describe("v2 desktop shell", () => {
     });
     await flushAsync();
 
-    expect(root.querySelector('[data-key="history-edge:conflict"]')).not.toBeNull();
-    expect(root.querySelector(".merge-editor-hint")?.textContent)
-      .toBe("The merge is accepted and is waiting for the note to be materialized.");
-    expect(root.querySelector<HTMLButtonElement>('[title="Save merge against the latest canonical revision"]')?.disabled).toBeTruthy();
     expect(editor.getSnapshot()).toMatchObject({ source: "# Merge draft\n", selection: { anchor: 3, head: 8 } });
     await expect(savedCheckpoint(note.noteId)).resolves.toMatchObject({ source: "# Merge draft\n", baseRevision: 2 });
 
     await vi.advanceTimersByTimeAsync(900);
     await flushAsync();
     expect(client.saveNote).toHaveBeenCalledTimes(2);
-    expect(root.querySelector(".merge-editor-hint")?.textContent)
-      .toBe("The merge is accepted and is waiting for the note to be materialized.");
     await app.dispose();
   });
 
@@ -2636,21 +2644,16 @@ describe("v2 desktop shell", () => {
       mutationId: request.mutationId,
       outcome: { state: "conflict", current: documentFor(remote, "# Canonical\n"), draft: conflict },
     }));
-    client.openConflictDraft.mockResolvedValue({ draft: conflict, content: "# Original rejected draft\n" });
     const { app, root } = mountApp();
     await app.boot();
     editorMock.instances[0]!.simulateEdit("# Local draft\n");
     await flushEditorCapture();
     await runCommand(root, "save");
-    await until(() => root.textContent?.includes("Save conflict") === true);
-    root.querySelector<HTMLButtonElement>('[title="View conflict draft"]')!.click();
-    await flushAsync();
-    editorMock.instances[0]!.simulateEdit("# Merge draft\n");
-    await flushEditorCapture();
+    await until(() => root.querySelector(".tab-conflict") !== null);
 
     const mergeResponse = deferred<V2MutationResponse>();
     client.saveNote.mockReturnValueOnce(mergeResponse.promise);
-    root.querySelector<HTMLButtonElement>('[title="Save merge against the latest canonical revision"]')!.click();
+    editorMock.instances[0]!.settleVersions("# Merge draft\n", { anchor: 3, head: 8 });
     await until(() => client.saveNote.mock.calls.length === 2);
     const request = client.saveNote.mock.calls[1]![1];
     const acceptedMeta = noteMeta(note.noteId, note.path, note.title, [], 3, request.sourceHash);
@@ -2665,83 +2668,6 @@ describe("v2 desktop shell", () => {
     expect(client.openNote).toHaveBeenCalledTimes(openNoteCallsBeforeClose);
     expect(client.saveNote).toHaveBeenCalledTimes(2);
     await expect(savedCheckpoint(note.noteId)).resolves.toBeNull();
-  });
-
-  it("clears the exact checkpoint and replaces the editor after restoring a conflict draft", async () => {
-    const note = noteMeta("note-1", "one.md", "One");
-    const remote = noteMeta(note.noteId, note.path, note.title, [], 2, HASH_B);
-    const restored = noteMeta(note.noteId, note.path, note.title, [], 3, HASH_B);
-    const client = configureVault([note], workspaceSeed([
-      { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: null, sourceMode: false },
-    ], note.noteId));
-    client.openNote.mockResolvedValueOnce(documentFor(note, "# One\n")).mockResolvedValueOnce(documentFor(restored, "# Draft\n"));
-    client.saveNote.mockImplementation(async (_id, request) => ({
-      mutationId: request.mutationId,
-      outcome: { state: "conflict", current: documentFor(remote, "# Remote\n"), draft: conflictDraft(note.noteId) },
-    }));
-    client.openConflictDraft.mockResolvedValue({ draft: conflictDraft(note.noteId), content: "# Draft\n" });
-    client.restoreConflictDraft.mockImplementation(async (_id, _draft, request) => accepted(request.mutationId, restored));
-    const { app, root } = mountApp();
-    await app.boot();
-    editorMock.instances[0]!.simulateEdit("# Draft\n");
-    await runCommand(root, "save");
-    await until(() => root.textContent?.includes("Save conflict") === true);
-    root.querySelector<HTMLButtonElement>('[title="View conflict draft"]')?.click();
-    await flushAsync();
-    expect(client.openConflictDraft).toHaveBeenCalledWith(note.noteId, 9);
-    root.querySelector<HTMLButtonElement>('[title="Restore conflict draft"]')?.click();
-    await flushAsync();
-    expect(client.restoreConflictDraft).toHaveBeenCalledWith(note.noteId, 9, expect.objectContaining({
-      precondition: { baseRevision: 2, baseSourceHash: HASH_B, baseDiskHash: DISK_HASH },
-    }));
-    expect(editorMock.instances[0]?.getSnapshot()?.source).toBe("# Draft\n");
-    expect(root.textContent).not.toContain("Save conflict");
-    await expect(savedCheckpoint(note.noteId)).resolves.toBeNull();
-  });
-
-  it("clears a restored conflict checkpoint after its tab closes", async () => {
-    useFakeTimers();
-    const note = noteMeta("note-1", "one.md", "One");
-    const remote = noteMeta(note.noteId, note.path, note.title, [], 2, await canonicalSourceHash("# Remote\n"));
-    const restored = noteMeta(note.noteId, note.path, note.title, [], 3, await canonicalSourceHash("# Draft\n"));
-    const draft = { ...conflictDraft(note.noteId), sourceHash: restored.sourceHash };
-    const client = configureVault([note], workspaceSeed([
-      { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: null, sourceMode: false },
-    ], note.noteId));
-    client.openNote.mockResolvedValue(documentFor(note, "# One\n"));
-    client.saveNote.mockImplementation(async (_id, request) => ({
-      mutationId: request.mutationId,
-      outcome: { state: "conflict", current: documentFor(remote, "# Remote\n"), draft },
-    }));
-    client.openConflictDraft.mockResolvedValue({ draft, content: "# Draft\n" });
-    const restore = deferred<V2MutationResponse>();
-    client.restoreConflictDraft.mockReturnValue(restore.promise);
-    const { app, root } = mountApp();
-    await app.boot();
-    editorMock.instances[0]!.simulateEdit("# Draft\n");
-    await vi.advanceTimersByTimeAsync(150);
-    await flushAsync();
-    await vi.advanceTimersByTimeAsync(200);
-    await flushAsync();
-    await runCommand(root, "save");
-    await until(() => root.textContent?.includes("Save conflict") === true);
-    await until(async () => (await savedCheckpoint(note.noteId))?.source === "# Draft\n");
-    root.querySelector<HTMLButtonElement>('[title="View conflict draft"]')?.click();
-    await flushAsync();
-    root.querySelector<HTMLButtonElement>('[title="Restore conflict draft"]')?.click();
-    await until(() => client.restoreConflictDraft.mock.calls.length === 1);
-    root.querySelector<HTMLElement>(".overlay-backdrop")?.click();
-    await flushAsync();
-    root.querySelector<HTMLButtonElement>(".tab.active .tab-close")?.click();
-    await until(() => root.querySelector(".tab") === null);
-
-    expect((await savedCheckpoint(note.noteId))?.source).toBe("# Draft\n");
-    restore.resolve(accepted(client.restoreConflictDraft.mock.calls[0]![2].mutationId, restored));
-    await until(async () => await savedCheckpoint(note.noteId) === null);
-
-    expect(client.saveNote).toHaveBeenCalledTimes(1);
-    await expect(savedCheckpoint(note.noteId)).resolves.toBeNull();
-    await app.dispose();
   });
 
   it("clamps settings and retains non-finite values", async () => {
@@ -2909,37 +2835,6 @@ describe("v2 desktop shell", () => {
 
     expect(root.querySelector(".tab.active")?.getAttribute("title")).toBe("One");
     expect(root.querySelector('.tab[title="One branch"]')).toBeNull();
-  });
-
-  it("drops a conflict draft preview that resolves after switching notes", async () => {
-    const first = noteMeta("first", "first.md", "First");
-    const second = noteMeta("second", "second.md", "Second");
-    const remote = noteMeta(first.noteId, first.path, first.title, [], 2, HASH_B);
-    const client = configureVault([first, second], workspaceSeed([
-      { noteId: first.noteId, title: first.title, path: first.path, cursorOffset: null, sourceMode: false },
-      { noteId: second.noteId, title: second.title, path: second.path, cursorOffset: null, sourceMode: false },
-    ], first.noteId));
-    client.saveNote.mockImplementation(async (_id, request) => ({
-      mutationId: request.mutationId,
-      outcome: { state: "conflict", current: documentFor(remote, "# Remote\n"), draft: conflictDraft(first.noteId) },
-    }));
-    const preview = deferred<V2ConflictDraftDocument>();
-    client.openConflictDraft.mockReturnValue(preview.promise);
-    const { app, root } = mountApp();
-    await app.boot();
-    editorMock.instances[0]!.simulateEdit("# Draft\n");
-    await runCommand(root, "save");
-    await until(() => root.textContent?.includes("Save conflict") === true);
-    root.querySelector<HTMLButtonElement>('[title="View conflict draft"]')?.click();
-    await until(() => client.openConflictDraft.mock.calls.length === 1);
-    root.querySelector<HTMLButtonElement>('.tab[title="Second"]')?.click();
-    await flushAsync();
-
-    preview.resolve({ draft: conflictDraft(first.noteId), content: "# Draft\n" });
-    await flushAsync();
-
-    expect(root.querySelector(".tab.active")?.getAttribute("title")).toBe("Second");
-    expect(root.querySelector('[data-key="history-edge:conflict"]')).toBeNull();
   });
 
   it("routes note image loads through the active vault and revokes object URLs on dispose", async () => {
@@ -3684,7 +3579,6 @@ function createTestClient() {
     openRevision: vi.fn(async (note: string, revision: number): Promise<V2RevisionDocument> => ({ revision: { noteId: note, revision, kind: "save", source: "user", sourceHash: HASH_A, createdAtMs: 1 }, content: "# Old\n" })),
     openConflictDraft: vi.fn(async (note: string): Promise<V2ConflictDraftDocument> => ({ draft: conflictDraft(note), content: "# Draft\n" })),
     restoreRevision: vi.fn(async (_note: string, _revision: number, request: Parameters<V2VaultClient["restoreRevision"]>[2]) => accepted(request.mutationId, null)),
-    restoreConflictDraft: vi.fn(async (_note: string, _draft: number, request: Parameters<V2VaultClient["restoreConflictDraft"]>[2]) => accepted(request.mutationId, null)),
     saveSettings: vi.fn(async (request: V2SettingsRequest) => ({ mutationId: request.mutationId, settings: request.settings })),
     search: vi.fn(async (_request: V2SearchRequest, _signal?: AbortSignal) => searchResponse([])),
     findClues: vi.fn(async (_request: ClueRequest, _signal?: AbortSignal): Promise<FoundClues> => ({ candidates: [], words: [], probablyAbsent: false, offline: false })),
@@ -3802,6 +3696,7 @@ function createFakeEditor(initialConfig?: EditorConfig): FakeEditor {
   const snapshots = new Map<EditorSession, EditorSnapshot>();
   let active: EditorSession | null = null;
   let config: Record<string, unknown> = { ...initialConfig };
+  const versions: FakeEditor["versions"] = [];
   const editor: FakeEditor = {
     snapshots,
     get config() { return config; },
@@ -3857,6 +3752,15 @@ function createFakeEditor(initialConfig?: EditorConfig): FakeEditor {
     addTag: vi.fn(async () => ({ kind: "unavailable" as const, message: "Use the production editor for tag edits" })),
     undo: vi.fn(() => true),
     redo: vi.fn(() => true),
+    versions,
+    showVersions: vi.fn((shown: { inNote: string; asideLabel: string }) => {
+      versions.push(shown);
+      return active !== null && snapshots.get(active)!.source === shown.inNote ? 0 : 1;
+    }),
+    settleVersions(source: string, selection?: EditorSnapshot["selection"]) {
+      editor.simulateEdit(source, selection);
+      (config["onVersionsSettled"] as () => void)();
+    },
     simulateInactiveEdit(noteKey: string, source: string) {
       const entry = [...snapshots.entries()].find(([session, snapshot]) => snapshot.noteId === noteKey && session !== active);
       if (entry === undefined) throw new Error(`No inactive editor session for ${noteKey}`);
@@ -3884,7 +3788,7 @@ function createFakeEditor(initialConfig?: EditorConfig): FakeEditor {
   return editor;
 }
 
-type FakeEditor = EditorHandle & { readonly config: Record<string, unknown>; readonly snapshots: Map<EditorSession, EditorSnapshot>; readonly attachedSession: EditorSession | null; simulateEdit: (source: string, selection?: EditorSnapshot["selection"]) => void; simulateInactiveEdit: (noteKey: string, source: string) => void; simulateEditIn: (noteId: string, source: string) => void };
+type FakeEditor = EditorHandle & { readonly versions: { inNote: string; asideLabel: string }[]; settleVersions: (source: string, selection?: EditorSnapshot["selection"]) => void; readonly config: Record<string, unknown>; readonly snapshots: Map<EditorSession, EditorSnapshot>; readonly attachedSession: EditorSession | null; simulateEdit: (source: string, selection?: EditorSnapshot["selection"]) => void; simulateInactiveEdit: (noteKey: string, source: string) => void; simulateEditIn: (noteId: string, source: string) => void };
 
 function mountApp(services: AppServices = createServices()): { app: TansuApp; root: HTMLElement } {
   const root = document.createElement("div");
