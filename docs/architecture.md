@@ -227,6 +227,21 @@ read-only until that holder flushes its recovery records and releases the lock.
 A failed flush keeps the lock. A window that no longer holds it does not write
 or clear recovery records.
 
+At phone width (up to 539 CSS pixels), search is the recall screen: `web/ts/app/recall.ts`
+over the clue API. It opens by itself when no note is open. It owns its elements and sits
+behind the main view, outside the renderer that rebuilds the rest, so a render cannot
+disturb a swipe. `state.recall` says which of three steps it is in:
+
+- **Choosing** shows the wall of scraps and hides the main view.
+- **Looking** shows a note in the ordinary editor without focus. The note has a tab, but
+  going back removes it again. A look adds nothing to recent notes, closed tabs, or the
+  search journal's opened note.
+- **Opened** starts when the note is touched. The tab stays, and the wall stays behind it
+  until another tab is shown.
+
+`back-levels.ts` gives each step a browser history entry, so the back button and gesture
+close one at a time. The first step has none when the screen opened by itself.
+
 `web/ts/editor/` owns Markdown editing behavior. The app owns tabs, each tab's
 editor session and view, settings, and the shared asset URL cache. A per-note
 `DocumentController` accepts saved-note load, retry, reconciliation, rename, and

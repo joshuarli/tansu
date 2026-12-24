@@ -25,6 +25,9 @@ import { SharedLockManager } from "./app/workspace-ownership.ts";
 import type { EditorConfig } from "./editor/tansu-extensions.ts";
 import { createCodeMirrorEditor, type EditorHandle, type EditorSession, type EditorSnapshot } from "./editor/codemirror-adapter.ts";
 import type {
+  ClueCandidate,
+  ClueRequest,
+  ClueResponse,
   SearchHunt,
   Settings,
   V2BootstrapResponse,
@@ -173,6 +176,156 @@ describe("v2 desktop shell", () => {
       root.querySelector<HTMLButtonElement>(".palette-note-row")!.click();
       await until(() => root.querySelector(".command-panel") === null);
       expect(client.recordHunt).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("the phone's search screen", () => {
+    const lamp = noteMeta("lamp", "lamp.md", "Oil Lamp");
+    const bread = noteMeta("bread", "bread.md", "Country Bread");
+    const passage = { text: "The wick sticks out that spout.", sourceRange: { startUtf16: 2, endUtf16: 8 } };
+    const candidate = (meta: V2NoteMeta): ClueCandidate => ({
+      noteId: meta.noteId, title: meta.title, path: meta.path, updatedAtMs: 1, revision: meta.revision,
+      image: null, phrase: passage, source: null, missing: [],
+    });
+
+    async function openPhone(seed: WorkspaceSeed | null = null) {
+      vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width") || query.includes("reduced-motion") }));
+      vi.stubGlobal("history", { state: null, pushState: vi.fn(), go: vi.fn() });
+      const client = configureVault([lamp, bread], seed);
+      client.bootstrap.mockImplementation(async () => {
+        await workspaceSeeds;
+        return { ...vaultBootstrap([lamp, bread]), settings: { ...settings(), searchJournal: true } };
+      });
+      client.findClues.mockResolvedValue({ candidates: [candidate(lamp), candidate(bread)], words: ["wick"], probablyAbsent: false });
+      useFakeTimers();
+      const { app, root } = mountApp();
+      await app.boot();
+      const type = async (words: string) => {
+        const input = root.querySelector<HTMLInputElement>(".recall input")!;
+        input.value = words;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(100);
+        await until(() => root.querySelector(".recall-wall") !== null);
+      };
+      const step = (name: string) => until(() => root.querySelector(`.main.recall-${name}`) !== null);
+      const look = async (title: string) => {
+        root.querySelector<HTMLElement>(`.recall-piece[title="${title}"]`)!.click();
+        await vi.advanceTimersByTimeAsync(300);
+        await step("looking");
+      };
+      const goBack = () => window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+      return { client, root, type, step, look, goBack };
+    }
+
+    it("opens by itself when no note is open and leaves nothing behind after a look", async () => {
+      const { client, root, type, step, look } = await openPhone();
+      expect(root.querySelector(".recall-question")?.textContent).toBe("What do you remember?");
+      await type("spout");
+      expect(client.findClues.mock.calls[0]![0]).toStrictEqual({ fragments: ["spout"], close: [], dropped: [], limit: 10 });
+      await look("Oil Lamp");
+      await until(() => editorMock.instances.length > 0);
+      const editor = editorMock.instances[0]!;
+      await until(() => vi.mocked(editor.revealFindMatch).mock.calls.length > 0);
+      expect(editor.revealFindMatch).toHaveBeenLastCalledWith({ from: 2, to: 8 }, "center");
+      expect(editor.focus).not.toHaveBeenCalled();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      await step("choosing");
+      await until(() => root.querySelector(".tab") === null);
+      expect(client.recordHunt).not.toHaveBeenCalled();
+      expect(root.querySelector(".recall-wall")).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await until(async () => (await storedWorkspace())?.tabs.length === 0);
+      await expect(storedWorkspace()).resolves.toMatchObject({ closedTabs: [], recentNoteIds: [] });
+    });
+
+    it("opens a note once it is touched and keeps the way back to the wall", async () => {
+      const { client, root, type, step, look, goBack } = await openPhone();
+      await type("spout");
+      await look("Oil Lamp");
+      root.querySelector<HTMLElement>(".workspace")!.click();
+      await vi.advanceTimersByTimeAsync(300);
+      await step("opened");
+      expect(client.recordHunt.mock.calls.map(([hunt]) => hunt)).toMatchObject([
+        { queries: [{ query: "spout", shown: ["lamp", "bread"] }], opened: { noteId: "lamp" } },
+      ]);
+      goBack();
+      await step("choosing");
+      expect(root.querySelector('.tab[title="Oil Lamp"]')).not.toBeNull();
+
+      await look("Country Bread");
+      root.querySelector<HTMLElement>(".workspace")!.click();
+      await vi.advanceTimersByTimeAsync(300);
+      await step("opened");
+      expect(client.recordHunt.mock.calls[1]![0]).toMatchObject({ queries: [{ query: "spout" }], opened: { noteId: "bread" } });
+    });
+
+    it("does not open a note that was left right after a touch", async () => {
+      const { client, root, type, step, look } = await openPhone();
+      await type("spout");
+      await look("Oil Lamp");
+      root.querySelector<HTMLElement>(".workspace")!.click();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      await vi.advanceTimersByTimeAsync(400);
+      await step("choosing");
+      await until(() => root.querySelector(".tab") === null);
+      expect(client.recordHunt).not.toHaveBeenCalled();
+    });
+
+    it("keeps a note that is looked at again while the last look is put away", async () => {
+      const { root, type, step, look } = await openPhone();
+      await type("spout");
+      await look("Oil Lamp");
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      await step("choosing");
+      await look("Oil Lamp");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(root.querySelector(".tab.active")?.getAttribute("title")).toBe("Oil Lamp");
+      expect(root.querySelector(".main.recall-looking")).not.toBeNull();
+    });
+
+    it("returns to the note it was opened over", async () => {
+      const { root, type, step, look, goBack } = await openPhone(workspaceSeed([
+        { noteId: bread.noteId, title: bread.title, path: bread.path, cursorOffset: null, sourceMode: false },
+      ], bread.noteId));
+      expect(root.querySelector(".recall")).toBeNull();
+      root.querySelector<HTMLElement>(".phone-search")!.click();
+      await step("choosing");
+      await type("spout");
+      await look("Oil Lamp");
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      await step("choosing");
+      await until(() => root.querySelectorAll(".tab").length === 1);
+      goBack();
+      await until(() => root.querySelector(".recall") === null);
+      expect(root.querySelector(".tab.active")?.getAttribute("title")).toBe("Country Bread");
+    });
+
+    it("sends kept and dropped notes with the next request and lets them be taken back", async () => {
+      const { client, root, type } = await openPhone();
+      await type("spout");
+      const press = async (title: string, key: string) => {
+        const calls = client.findClues.mock.calls.length;
+        root.querySelector(`.recall-piece[title="${title}"]`)!.dispatchEvent(new KeyboardEvent("keydown", { key }));
+        await until(() => client.findClues.mock.calls.length > calls);
+        await flushAsync();
+      };
+      await press("Oil Lamp", "ArrowRight");
+      await press("Country Bread", "ArrowLeft");
+      expect(client.findClues.mock.lastCall![0]).toMatchObject({ close: ["lamp"], dropped: ["bread"] });
+      root.querySelector<HTMLElement>(".recall-chip-close")!.click();
+      await until(() => root.querySelectorAll(".recall-chip").length === 1);
+      expect(client.findClues.mock.lastCall![0]).toMatchObject({ close: [], dropped: ["bread"] });
+    });
+
+    it("says so when the server does not answer", async () => {
+      const { client, root } = await openPhone();
+      client.findClues.mockRejectedValue(new TypeError("Failed to fetch"));
+      const input = root.querySelector<HTMLInputElement>(".recall input")!;
+      input.value = "spout";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(100);
+      await until(() => root.querySelector(".recall-message") !== null);
+      expect(root.querySelector(".recall-message")?.textContent).toContain("Search needs the server");
     });
   });
 
@@ -3339,6 +3492,7 @@ function createTestClient() {
     restoreConflictDraft: vi.fn(async (_note: string, _draft: number, request: Parameters<V2VaultClient["restoreConflictDraft"]>[2]) => accepted(request.mutationId, null)),
     saveSettings: vi.fn(async (request: V2SettingsRequest) => ({ mutationId: request.mutationId, settings: request.settings })),
     search: vi.fn(async (_request: V2SearchRequest, _signal?: AbortSignal) => searchResponse([])),
+    findClues: vi.fn(async (_request: ClueRequest, _signal?: AbortSignal): Promise<ClueResponse> => ({ candidates: [], words: [], probablyAbsent: false })),
     recordHunt: vi.fn(async (_hunt: SearchHunt) => ({ recorded: true })),
     uploadImage: vi.fn(async (mutationId: string) => ({ mutationId, name: "z-images/a.webp", markdown: "![[a.webp]]" })),
     loadAsset: vi.fn(async () => new Blob(["image"], { type: "image/webp" })),

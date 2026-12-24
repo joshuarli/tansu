@@ -1,4 +1,5 @@
 @import "../ts/editor/editor.css";
+@import "./recall.css";
 
 :root {
   color-scheme: light;
@@ -20,7 +21,11 @@
   --color-warning: #8a5d13;
   --color-warning-bg: #fff7e7;
   --color-backdrop: rgb(0 0 0 / 15%);
+  --color-marker: #ffe9a3;
+  --color-scrap: #fff;
   --shadow-floating: 0 6px 18px rgb(0 0 0 / 18%);
+  --layer-behind: -1;
+  --font-voice: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
   --font-body: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif;
   --font-body-size: 17px;
   --font-body-leading: 1.62;
@@ -33,6 +38,8 @@
   --radius-panel: 12px;
   --radius-pill: 999px;
   --floating-inset: 20px;
+  --touch-target: 44px;
+  --touch-field: 52px;
   --chrome-control-height: 22px;
   --chrome-text-size: 15px;
   --chrome-line-height: 18px;
@@ -64,6 +71,8 @@
   --color-warning: #e9bf75;
   --color-warning-bg: #332e22;
   --color-backdrop: rgb(0 0 0 / 48%);
+  --color-marker: #63531b;
+  --color-scrap: #2a2a2a;
   --shadow-floating: 0 8px 24px rgb(0 0 0 / 42%);
 }
 
@@ -87,6 +96,8 @@
   --color-warning: #7d5410;
   --color-warning-bg: #f4e5c0;
   --color-backdrop: rgb(48 32 8 / 22%);
+  --color-marker: #f5dc8f;
+  --color-scrap: #fbf7ee;
   --shadow-floating: 0 6px 18px rgb(48 32 8 / 20%);
 }
 
@@ -117,6 +128,7 @@ button {
   height: 100dvh;
   min-height: 100vh;
   min-height: 100dvh;
+  isolation: isolate;
   background: var(--color-bg);
 }
 
@@ -2355,7 +2367,7 @@ button {
 @media (max-width: 539px) {
   .new-note { margin-left: 3px; }
   .document-title { width: calc(100% - 40px); font-size: 23px; }
-  .editor-mount .cm-content { width: calc(100% - 40px); padding-top: 28px; }
+  .editor-mount .cm-content { padding: 28px 20px 80px; }
   .floating-controls { bottom: 12px; left: 12px; }
   .selection-toolbar-button { width: 34px; height: 34px; }
   .find-bar { right: 12px; width: min(348px, calc(100vw - 24px)); }

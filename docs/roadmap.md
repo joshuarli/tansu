@@ -193,7 +193,7 @@ must match.
   frequency only if the journal shows it helps.
 - Build the clue engine as an API. It takes fragments, returns candidate faces,
   accepts "close, but not this", and returns better candidates. Feedback lasts
-  for one hunt. Phase 8 describes the faces.
+  for one hunt. Phase 8 describes the screen.
 
 Status: the search journal and evaluation harness are built. The journal is off
 until the owner runs `tansu search-journal on`. A query no longer needs every
@@ -436,22 +436,28 @@ look. It also designs the states that the app does not show yet:
 - Tolerate wrong details. "coffee brazil" still surfaces a strong match about
   Colombia, with the difference marked.
 
-### Candidate faces
+### Status
 
-Each item has precomputed faces: an image, a distinctive phrase from text you
-wrote, a person or source with a date, and the title. A candidate appears as the
-face that best separates it from the other candidates on screen.
+The search screen for phones is built. The owner chose its design from walkable
+prototypes over a copy of their notes. Desktop search is unchanged.
 
-- The query field sits within thumb reach, with voice input.
-- Three to five large candidate faces fill the screen, chosen to differ from
-  each other rather than as the top results alone.
-- **Tap** opens the item in place, read-only by default.
-- **Close** keeps that face's feature as a filter and brings new candidates that
-  share it.
-- **Swipe away** drops the candidate for this hunt.
-- A trail of chips at the top records each choice. Remove a chip to back out.
-- When the collection probably lacks the item, say so instead of offering more
-  candidates.
+- It opens with one question and a field within thumb reach, and shows no notes until
+  two characters are typed.
+- Then it shows a wall of scraps, each a picture or a sentence from a note, mixed with
+  words that would narrow the hunt. Up to three of the likeliest notes grow larger as
+  words and reactions add up.
+- Swiping a scrap right asks for more like it. Swiping left drops it for this hunt. Chips
+  undo either one.
+- Tapping a scrap expands it into the whole note at that sentence or picture. Swiping
+  either way returns to the wall and judges nothing. Touching the text accepts the note
+  and starts editing.
+- When the collection probably lacks the item, it says so.
+
+Known limits: the screen needs the server, it does not search unsaved drafts, and "more
+like this" compares only words and links.
+
+Not built: voice input, the Sources screen, the states listed above, and faces for people
+and dates.
 
 ### What the owner's vault implies
 
@@ -468,16 +474,10 @@ handwritten notes.
 
 ### Validation
 
-Prototype two variants over a copy of the owner's data: candidate faces, and
-pure clue screens that show phrases, names, and images before any item. Run real
-hunts through both, compare success rate, taps, and time to recognition, and
-choose on that evidence.
+The search journal records each hunt on this screen, as it does for desktop search.
 
-Open questions:
-
-- Which clue types matter most: people, images, time, or source. Real hunt
-  examples settle it.
-- Whether opening Tansu shows candidates before you type anything.
+Open question: which clue types matter most, out of people, images, time, and source.
+Real hunts settle it.
 
 Exit: the chosen design beats current search on the search journal's success
 rate and time to recognition.

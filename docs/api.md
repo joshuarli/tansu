@@ -241,13 +241,23 @@ notes already refused. Neither list's notes are offered again. The server keeps 
 state between requests, so the client sends the whole hunt each time. `limit` is 1
 to 10.
 
-The response is `{ candidates, probablyAbsent }`. Candidates are chosen to differ
-from each other. Each has its title, path, update time, and what makes it
-recognizable, or null: `image` (the first image the note embeds, as the note names
-it), `phrase` (the note's most distinctive sentence as plain text, with markup
-removed and long sentences cut with an ellipsis), and `source` (where it was
-imported from). Images and phrases come from the note's first 64 KiB. `missing` lists distinctive query words the note does
-not contain. `probablyAbsent` is true when `close` is empty and no
+The response is `{ candidates, words, probablyAbsent }`. Candidates are chosen to
+differ from each other. Each has its title, path, update time, revision, and what
+makes it recognizable, or null:
+
+- `image` is the first image the note embeds, as the note names it.
+- `phrase` is the note's most distinctive sentence. A sentence with words of the
+  fragments comes before one without. It is plain text, with markup removed and long
+  sentences cut with an ellipsis.
+- `source` is where the note was imported from.
+
+`image` and `phrase` are `{ text, sourceRange }`. The range is where the content of
+that `revision` has them, in UTF-16 units. Both come from the note's first 64 KiB.
+
+`missing` lists distinctive query words the note does not contain. The last word counts
+as still being typed, so the start of a longer word matches it. `words` has up to 6
+words that some of the matching notes contain and others do not. Adding one to the
+fragments narrows the hunt. `probablyAbsent` is true when `close` is empty and no
 candidate holds most of what the fragments describe.
 
 Search is `POST` so dirty source stays out of URLs. A request has a query, mode

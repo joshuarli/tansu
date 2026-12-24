@@ -191,9 +191,11 @@ export type ClueRequest = { fragments: Array<string>, close: Array<string>, drop
 
 export type ClueSource = { name: string, url: string | null, capturedAtMs: number | null, };
 
-export type ClueCandidate = { noteId: string, title: string, path: string, updatedAtMs: number, image: string | null, phrase: string | null, source: ClueSource | null, missing: Array<string>, };
+export type CluePassage = { text: string, sourceRange: V2SourceRange, };
 
-export type ClueResponse = { candidates: Array<ClueCandidate>, probablyAbsent: boolean, };
+export type ClueCandidate = { noteId: string, title: string, path: string, updatedAtMs: number, revision: number, image: CluePassage | null, phrase: CluePassage | null, source: ClueSource | null, missing: Array<string>, };
+
+export type ClueResponse = { candidates: Array<ClueCandidate>, words: Array<string>, probablyAbsent: boolean, };
 
 export type HuntQuery = { query: string, atMs: number, shown: Array<string>, };
 

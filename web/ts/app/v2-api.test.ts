@@ -385,6 +385,25 @@ describe("v2 API client", () => {
     })).rejects.toBeInstanceOf(V2ProtocolError);
   });
 
+  it("decodes clues and refuses a passage with a backwards range", async () => {
+    const sourceRange = { startUtf16: 4, endUtf16: 20 };
+    const clues = {
+      candidates: [{
+        noteId: "note-1", title: "One", path: "one.md", updatedAtMs: 5, revision: 3,
+        image: null, phrase: { text: "A sentence", sourceRange },
+        source: { name: "youtube", url: null, capturedAtMs: 7 }, missing: ["two"],
+      }],
+      words: ["three"],
+      probablyAbsent: false,
+    };
+    const ask = (body: unknown) => createV2ApiClient({ fetch: (async () => jsonResponse(body)) as typeof fetch })
+      .forVault("server-1", "vault-1").findClues({ fragments: ["one"], close: [], dropped: [], limit: 10 });
+    await expect(ask(clues)).resolves.toMatchObject(clues);
+    const backwards = { text: "A sentence", sourceRange: { startUtf16: 20, endUtf16: 4 } };
+    await expect(ask({ ...clues, candidates: [{ ...at(clues.candidates, 0), phrase: backwards }] }))
+      .rejects.toBeInstanceOf(V2ProtocolError);
+  });
+
   it("decodes vault, note, deletion, and search server events", () => {
     const events: V2ServerEvent[] = [
       { eventVersion: 1, resyncRequired: false, update: { kind: "vaultChanged", notes: [noteMeta("note-1")] } },

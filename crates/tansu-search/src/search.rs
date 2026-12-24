@@ -766,7 +766,7 @@ fn utf16_offset(content: &str, byte_offset: usize) -> Result<u32, SearchError> {
         .ok_or(SearchError::CorruptIndex)
 }
 
-fn utf16_range(content: &str, byte_range: Range<usize>) -> Result<NoteRange, SearchError> {
+pub(crate) fn utf16_range(content: &str, byte_range: Range<usize>) -> Result<NoteRange, SearchError> {
     let matched = content
         .get(byte_range.clone())
         .ok_or(SearchError::CorruptIndex)?;

@@ -1,4 +1,9 @@
 import type {
+  ClueCandidate,
+  CluePassage,
+  ClueRequest,
+  ClueResponse,
+  ClueSource,
   NoteEventKind,
   NoteEventSource,
   PathValidationReason,
@@ -132,6 +137,7 @@ export type V2VaultClient = {
   ) => Promise<V2MutationResponse>;
   saveSettings: (request: V2SettingsRequest, signal?: AbortSignal) => Promise<V2SettingsResponse>;
   search: (request: V2SearchRequest, signal?: AbortSignal) => Promise<V2SearchResponse>;
+  findClues: (request: ClueRequest, signal?: AbortSignal) => Promise<ClueResponse>;
   recordHunt: (hunt: SearchHunt, signal?: AbortSignal) => Promise<SearchHuntResponse>;
   uploadImage: (mutationId: string, image: Blob, signal?: AbortSignal) => Promise<V2ImageUploadResponse>;
   loadAsset: (name: string, signal?: AbortSignal) => Promise<Blob>;
@@ -387,6 +393,7 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
           return result;
         },
         search: (body, signal) => send("/search", "POST", body, decodeV2SearchResponse, signal, undefined, false),
+        findClues: (body, signal) => send("/search/clues", "POST", body, decodeClueResponse, signal, undefined, false),
         recordHunt: (hunt, signal) => send("/search/hunts", "POST", hunt, decodeSearchHuntResponse, signal),
         uploadImage: async (mutationId, image, signal) => {
           assertMutationIdValue(mutationId);
@@ -927,6 +934,55 @@ function decodeV2SettingsResponse(value: unknown): V2SettingsResponse {
 function decodeSearchHuntResponse(value: unknown): SearchHuntResponse {
   const body = record(value, "search hunt response");
   return { recorded: boolean(field(body, "recorded"), "recorded") };
+}
+
+function decodeClueResponse(value: unknown): ClueResponse {
+  const body = record(value, "clue response");
+  return {
+    candidates: array(field(body, "candidates"), "candidates").map(decodeClueCandidate),
+    words: strings(field(body, "words"), "words"),
+    probablyAbsent: boolean(field(body, "probablyAbsent"), "probablyAbsent"),
+  };
+}
+
+function decodeClueCandidate(value: unknown): ClueCandidate {
+  const body = record(value, "clue candidate");
+  const source = field(body, "source");
+  return {
+    noteId: nonEmptyString(field(body, "noteId"), "noteId"),
+    title: string(field(body, "title"), "title"),
+    path: string(field(body, "path"), "path"),
+    updatedAtMs: integer(field(body, "updatedAtMs"), "updatedAtMs"),
+    revision: integer(field(body, "revision"), "revision"),
+    image: decodeCluePassage(field(body, "image")),
+    phrase: decodeCluePassage(field(body, "phrase")),
+    source: source === null ? null : decodeClueSource(source),
+    missing: strings(field(body, "missing"), "missing"),
+  };
+}
+
+function decodeCluePassage(value: unknown): CluePassage | null {
+  if (value === null) return null;
+  const body = record(value, "clue passage");
+  return {
+    text: string(field(body, "text"), "text"),
+    sourceRange: decodeRange(field(body, "sourceRange"), "source"),
+  };
+}
+
+function decodeClueSource(value: unknown): ClueSource {
+  const body = record(value, "clue source");
+  const url = field(body, "url");
+  const capturedAtMs = field(body, "capturedAtMs");
+  return {
+    name: string(field(body, "name"), "name"),
+    url: url === null ? null : string(url, "url"),
+    capturedAtMs: capturedAtMs === null ? null : integer(capturedAtMs, "capturedAtMs"),
+  };
+}
+
+function strings(value: unknown, name: string): string[] {
+  return array(value, name).map((item) => string(item, name));
 }
 
 function decodeV2SearchResponse(value: unknown): V2SearchResponse {
