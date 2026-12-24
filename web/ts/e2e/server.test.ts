@@ -94,7 +94,8 @@ describe("real server harness", () => {
     vaultTwoId = bootstrap.vaults.find((vault) => vault.name === "Two")?.vaultId ?? "";
     if (vaultOneId === "") throw new Error("missing seeded vault One");
     if (vaultTwoId === "") throw new Error("missing seeded vault Two");
-    browser = await e2eBrowser.launch();
+    // Lossy WebP baselines cannot hold the coloured fringes of subpixel text.
+    browser = await e2eBrowser.launch(e2eBrowser === chromium ? { args: ["--disable-lcd-text"] } : {});
   });
 
   beforeEach((context) => {
