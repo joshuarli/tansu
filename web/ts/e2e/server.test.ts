@@ -1143,6 +1143,7 @@ describe("real server harness", () => {
     const offline = "# Acceptance Offline\n\nwritten while the server was down\n";
     await replaceEditorContent(page, online);
     await expect.poll(() => readVaultFile("acceptance-offline.md"), { timeout: 20_000 }).toBe(online);
+    await expect.poll(() => page.locator(".sync-status").textContent()).toBe("");
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
 
     await stopFixtureServer();
