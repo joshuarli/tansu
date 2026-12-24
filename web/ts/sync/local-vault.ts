@@ -1,6 +1,8 @@
 import { ClientStorageFailureError } from "../app/browser-storage.ts";
 import type { ServerIdentity } from "../app/identity.ts";
 import {
+  type FoundClues,
+  isUnreachable,
   type SyncStatus,
   type V2ApiClient,
   V2ApiError,
@@ -10,11 +12,12 @@ import {
   type V2VaultClient,
 } from "../app/v2-api.ts";
 import { readNoteTags } from "../editor/tags.ts";
-import type { V2MutationResponse, V2NoteDocument, V2NoteMeta, V2NotePrecondition } from "../types.generated.ts";
+import type { ClueRequest, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2NotePrecondition } from "../types.generated.ts";
 import { SyncEngine } from "./engine.ts";
 import type { VaultDetails } from "./indexeddb-store.ts";
 import { isVisible, nextStep, type Note, visiblePath, visibleText } from "./note.ts";
-import type { SyncStore } from "./store.ts";
+import { type CopiedNote, copiedNote, findInCopy } from "./offline-search.ts";
+import type { StoredText, SyncStore } from "./store.ts";
 
 const MANY_CHANGES = 50;
 const SETTLE_TIMEOUT_MS = 10_000;
@@ -29,6 +32,8 @@ export type TabChannel = {
 export type VaultStore = SyncStore & {
   details: () => Promise<VaultDetails | null>;
   saveDetails: (details: VaultDetails) => Promise<void>;
+  /** Every stored text, versions that no note shows included. */
+  texts: () => Promise<StoredText[]>;
 };
 
 export type LocalVaultOptions = {
@@ -76,6 +81,8 @@ export class LocalVault {
   private readonly reportedDrafts = new Map<string, number>();
   private readonly reportedProblems = new Map<string, string>();
   private readonly settling = new Set<() => void>();
+  /** What offline search reads, by note. Dropped once the server answers a search again. */
+  private searchable: Map<string, CopiedNote> | null = null;
 
   constructor(private readonly options: LocalVaultOptions) {
     const { network, vault, tabs, now } = options;
@@ -137,6 +144,7 @@ export class LocalVault {
         }
         return response;
       },
+      findClues: (request, signal) => this.findClues(request, signal),
       connectEvents: (after, handlers) => this.connectEvents(after, handlers),
     };
     tabs.listen((noteIds) => {
@@ -264,6 +272,49 @@ export class LocalVault {
       if (this.connected) this.importFileChanges(id);
       return document;
     }, () => this.network.openNote(id, signal));
+  }
+
+  private async findClues(request: ClueRequest, signal?: AbortSignal): Promise<FoundClues> {
+    const { engine } = this;
+    if (engine === null) return this.network.findClues(request, signal);
+    if (!this.syncStatus.offline) {
+      try {
+        const found = await this.network.findClues(request, signal);
+        this.searchable = null;
+        return found;
+      } catch (error) {
+        if (signal?.aborted === true || !isUnreachable(error)) throw error;
+      }
+    }
+    return this.locally(
+      async (copy) => ({ ...findInCopy(await this.copiedNotes(copy), request), offline: true }),
+      () => this.network.findClues(request, signal),
+    );
+  }
+
+  private async copiedNotes(engine: SyncEngine): Promise<CopiedNote[]> {
+    let known = this.searchable;
+    if (known === null) {
+      const texts = await this.options.store.texts();
+      known = new Map(texts.flatMap(({ noteId, sourceHash, text }) => {
+        const note = engine.note(noteId);
+        return note !== undefined && visibleText(note) === sourceHash ? [[noteId, copiedNote(this.describe(note, text), text)]] : [];
+      }));
+      this.searchable = known;
+    }
+    const notes: CopiedNote[] = [];
+    for (const note of engine.visibleNotes()) {
+      const { noteId } = note;
+      const hash = visibleText(note);
+      let copied = known.get(noteId);
+      if (hash !== null && copied?.meta.sourceHash !== hash) {
+        const text = await this.options.store.text(noteId, hash);
+        copied = text === null ? undefined : copiedNote(this.describe(note, text), text);
+        if (copied !== undefined) known.set(noteId, copied);
+      }
+      if (hash !== null && copied !== undefined) notes.push(copied);
+    }
+    return notes;
   }
 
   /**
@@ -436,8 +487,7 @@ export class LocalVault {
   private reportSync(offline: boolean) {
     const unsentNotes = this.engine?.unsentNotes() ?? this.syncStatus.unsentNotes;
     if (offline === this.syncStatus.offline && unsentNotes === this.syncStatus.unsentNotes) return;
-    this.syncStatus = { offline, unsentNotes };
-    this.subscriber?.handlers.onSyncStatus?.(this.syncStatus);
+    this.syncStatus = { offline, unsentNotes };    this.subscriber?.handlers.onSyncStatus?.(this.syncStatus);
   }
 
   private receive(noteIds: string[]) {

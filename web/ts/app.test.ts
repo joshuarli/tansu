@@ -19,7 +19,7 @@ import {
   type WorkspaceTab,
 } from "./app/workspace-store.ts";
 import { canonicalSourceHash } from "./source-hash.ts";
-import { V2ApiError, type V2VaultBootstrap, type V2VaultClient, type V2VaultSnapshot } from "./app/v2-api.ts";
+import { type FoundClues, V2ApiError, type V2VaultBootstrap, type V2VaultClient, type V2VaultSnapshot } from "./app/v2-api.ts";
 import { localDraftId, serverInstanceId, vaultId, workspaceId } from "./app/identity.ts";
 import { SharedLockManager } from "./app/workspace-ownership.ts";
 import type { EditorConfig } from "./editor/tansu-extensions.ts";
@@ -27,7 +27,6 @@ import { createCodeMirrorEditor, type EditorHandle, type EditorSession, type Edi
 import type {
   ClueCandidate,
   ClueRequest,
-  ClueResponse,
   SearchHunt,
   Settings,
   SourceList,
@@ -199,7 +198,7 @@ describe("v2 desktop shell", () => {
         await workspaceSeeds;
         return { ...vaultBootstrap([lamp, bread]), settings: { ...settings(), searchJournal: true } };
       });
-      client.findClues.mockResolvedValue({ candidates: [candidate(lamp), candidate(bread)], words: ["wick"], probablyAbsent: false });
+      client.findClues.mockResolvedValue({ candidates: [candidate(lamp), candidate(bread)], words: ["wick"], probablyAbsent: false, offline: false });
       useFakeTimers();
       const { app, root } = mountApp();
       await app.boot();
@@ -336,8 +335,8 @@ describe("v2 desktop shell", () => {
     it("does not open a note of the previous search when typing overtakes Enter", async () => {
       const { client, root, type } = await openScreen(null, "desktop");
       await type("spout");
-      const overtaken = deferred<ClueResponse>();
-      const latest = deferred<ClueResponse>();
+      const overtaken = deferred<FoundClues>();
+      const latest = deferred<FoundClues>();
       client.findClues.mockReturnValueOnce(overtaken.promise).mockReturnValueOnce(latest.promise);
       const input = root.querySelector<HTMLInputElement>(".recall input")!;
       input.value = "bread";
@@ -346,7 +345,7 @@ describe("v2 desktop shell", () => {
       input.value = "bread oven";
       input.dispatchEvent(new Event("input", { bubbles: true }));
       await vi.advanceTimersByTimeAsync(100);
-      const found = { candidates: [candidate(bread)], words: [], probablyAbsent: false };
+      const found = { candidates: [candidate(bread)], words: [], probablyAbsent: false, offline: false };
       overtaken.resolve(found);
       latest.resolve(found);
       await vi.advanceTimersByTimeAsync(400);
@@ -482,6 +481,18 @@ describe("v2 desktop shell", () => {
         expect(page(root)).toBeNull();
         expect(root.querySelector(".recall")).toBeNull();
       });
+    });
+
+    it("says while offline that it only matches exact words", async () => {
+      const { client, root, type } = await openScreen();
+      const hint = root.querySelector(".recall-hint")!;
+      client.eventHandlers!.onSyncStatus!({ offline: true, unsentNotes: 0 });
+      expect(hint.textContent).toBe("You’re offline. Search matches exact words for now.");
+      client.findClues.mockResolvedValue({ candidates: [candidate(lamp)], words: [], probablyAbsent: false, offline: true });
+      await type("spout");
+      expect(hint.textContent).toBe("Offline, so this only matches exact words.");
+      client.eventHandlers!.onSyncStatus!({ offline: false, unsentNotes: 0 });
+      expect(hint.textContent).toBe("Offline, so this only matches exact words.");
     });
 
     it("says that search is behind, but only next to what it found", async () => {
@@ -3676,7 +3687,7 @@ function createTestClient() {
     restoreConflictDraft: vi.fn(async (_note: string, _draft: number, request: Parameters<V2VaultClient["restoreConflictDraft"]>[2]) => accepted(request.mutationId, null)),
     saveSettings: vi.fn(async (request: V2SettingsRequest) => ({ mutationId: request.mutationId, settings: request.settings })),
     search: vi.fn(async (_request: V2SearchRequest, _signal?: AbortSignal) => searchResponse([])),
-    findClues: vi.fn(async (_request: ClueRequest, _signal?: AbortSignal): Promise<ClueResponse> => ({ candidates: [], words: [], probablyAbsent: false })),
+    findClues: vi.fn(async (_request: ClueRequest, _signal?: AbortSignal): Promise<FoundClues> => ({ candidates: [], words: [], probablyAbsent: false, offline: false })),
     recordHunt: vi.fn(async (_hunt: SearchHunt) => ({ recorded: true })),
     uploadImage: vi.fn(async (mutationId: string) => ({ mutationId, name: "z-images/a.webp", markdown: "![[a.webp]]" })),
     loadAsset: vi.fn(async () => new Blob(["image"], { type: "image/webp" })),

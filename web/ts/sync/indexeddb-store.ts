@@ -35,6 +35,17 @@ export class IndexedDbSyncStore implements SyncStore {
     });
   }
 
+  async texts(): Promise<StoredText[]> {
+    return this.within("readonly", async (transaction) => {
+      const store = transaction.objectStore(TEXTS);
+      const [keys, texts] = await Promise.all([
+        requestResult<IDBValidKey[]>(store.getAllKeys()),
+        requestResult<string[]>(store.getAll()),
+      ]);
+      return (keys as [string, string][]).map(([noteId, sourceHash], index) => ({ noteId, sourceHash, text: texts[index]! }));
+    });
+  }
+
   async transact(noteIds: readonly string[] | "all", decide: (state: SyncState) => Commit | null): Promise<void> {
     await this.within("readwrite", async (transaction) => {
       const commit = decide(await readState(transaction, noteIds));

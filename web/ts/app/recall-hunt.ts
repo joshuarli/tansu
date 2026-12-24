@@ -75,6 +75,6 @@ function isTyped(word: string, want: string): boolean {
   return want.length > 2 && word.startsWith(want) || word.length > 3 && want.startsWith(word);
 }
 
-function fold(text: string): string {
+export function fold(text: string): string {
   return text.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "");
 }

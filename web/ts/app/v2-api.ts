@@ -102,6 +102,9 @@ export type V2EventHandlers = {
   onContinued?: (deletedNoteId: string, successor: V2NoteMeta) => void;
 };
 
+/** Offline, the clues come from this browser's copy, which knows only exact words. */
+export type FoundClues = ClueResponse & { offline: boolean };
+
 export type V2EventSubscription = {
   close: () => void;
 };
@@ -142,7 +145,7 @@ export type V2VaultClient = {
   ) => Promise<V2MutationResponse>;
   saveSettings: (request: V2SettingsRequest, signal?: AbortSignal) => Promise<V2SettingsResponse>;
   search: (request: V2SearchRequest, signal?: AbortSignal) => Promise<V2SearchResponse>;
-  findClues: (request: ClueRequest, signal?: AbortSignal) => Promise<ClueResponse>;
+  findClues: (request: ClueRequest, signal?: AbortSignal) => Promise<FoundClues>;
   recordHunt: (hunt: SearchHunt, signal?: AbortSignal) => Promise<SearchHuntResponse>;
   uploadImage: (mutationId: string, image: Blob, signal?: AbortSignal) => Promise<V2ImageUploadResponse>;
   loadAsset: (name: string, signal?: AbortSignal) => Promise<Blob>;
@@ -395,7 +398,10 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
           return result;
         },
         search: (body, signal) => send("/search", "POST", body, decodeV2SearchResponse, signal),
-        findClues: (body, signal) => send("/search/clues", "POST", body, decodeClueResponse, signal),
+        findClues: async (body, signal) => ({
+          ...await send("/search/clues", "POST", body, decodeClueResponse, signal),
+          offline: false,
+        }),
         recordHunt: (hunt, signal) => send("/search/hunts", "POST", hunt, decodeSearchHuntResponse, signal),
         uploadImage: async (mutationId, image, signal) => {
           assertMutationIdValue(mutationId);
@@ -1265,6 +1271,11 @@ export function isRetryableV2Error(error: unknown): boolean {
     return error.status === 408 || error.status === 429 || error.status >= 500;
   }
   return error instanceof TypeError || (error instanceof DOMException && error.name === "AbortError");
+}
+
+/** No answer came, or a proxy answered for a server that is down. */
+export function isUnreachable(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof V2ApiError && (error.status === 502 || error.status === 504));
 }
 
 function reconnectDelay(attempt: number): number {
