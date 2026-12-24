@@ -38,6 +38,8 @@
   --radius-panel: 12px;
   --radius-pill: 999px;
   --floating-inset: 20px;
+  --touch-target: 44px;
+  --touch-field: 52px;
   --chrome-control-height: 22px;
   --chrome-text-size: 15px;
   --chrome-line-height: 18px;

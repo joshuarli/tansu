@@ -177,6 +177,7 @@ export class TansuApp {
   private keepsPassageInView = false;
   private isOpeningLook = false;
   private recallSteps: Promise<void> = Promise.resolve();
+  private openingTouch: number | undefined;
   private touchedMain: HTMLElement | null = null;
   private searchOverlayRequestSeq = 0;
   private searchOverlayTimer: number | undefined;
@@ -1743,6 +1744,7 @@ export class TansuApp {
 
   private endRecall(): void {
     if (this.state.recall === null) return;
+    window.clearTimeout(this.openingTouch);
     this.state.recall = null;
     this.look = null;
     this.keepsPassageInView = false;
@@ -1752,7 +1754,18 @@ export class TansuApp {
 
   /** Shows a note without opening it: nothing remembers a look that is swiped away. */
   private async lookAt(look: Look): Promise<void> {
-    if (this.state.recall?.step !== "choosing" || this.isOpeningLook) return;
+    const recall = this.state.recall;
+    if (recall?.step !== "choosing" || this.isOpeningLook) return;
+    this.isOpeningLook = true;
+    try {
+      await this.recallSteps;
+      if (this.state.recall === recall) await this.growLook(look, recall);
+    } finally {
+      this.isOpeningLook = false;
+    }
+  }
+
+  private async growLook(look: Look, recall: RecallState): Promise<void> {
     const meta = this.state.notes.get(look.noteId);
     if (meta === undefined) {
       this.notify("This note has not reached this device yet. Try again in a moment.");
@@ -1767,14 +1780,13 @@ export class TansuApp {
       returnTo: this.state.activeTab,
     };
     if (opened === undefined) this.state.tabs.push(tab);
-    this.isOpeningLook = true;
-    const loaded = this.activateTab(looking.tab);
-    try {
-      await Promise.race([loaded, new Promise((resolve) => window.setTimeout(resolve, LOOK_LOAD_WAIT_MS))]);
-    } finally {
-      this.isOpeningLook = false;
-    }
-    if (this.state.recall?.step !== "choosing") {
+    const loaded = this.activateTab(looking.tab).then(() => this.showPassage());
+    this.runAsync(loaded, "Open failed");
+    await Promise.race([
+      loaded.catch(() => undefined),
+      new Promise((resolve) => window.setTimeout(resolve, LOOK_LOAD_WAIT_MS)),
+    ]);
+    if (this.state.recall !== recall) {
       await this.putTabsBack(looking);
       return;
     }
@@ -1787,8 +1799,6 @@ export class TansuApp {
     this.showPassage();
     const main = this.root.querySelector<HTMLElement>(".main");
     if (main !== null) this.runAsync(growFrom(main, look.origin), "Open failed");
-    await loaded;
-    this.showPassage();
   }
 
   private showPassage(): void {
@@ -1818,20 +1828,22 @@ export class TansuApp {
   }
 
   private stepBackInRecall(): void {
-    this.recallSteps = this.recallSteps.then(async () => {
+    const step = this.recallSteps.then(async () => {
       const recall = this.state.recall;
       if (recall?.step === "choosing") {
         this.endRecall();
         this.render();
       } else if (recall !== null) await this.returnToWall(recall);
     });
-    this.runAsync(this.recallSteps, "Could not go back");
+    this.recallSteps = step.catch(() => undefined);
+    this.runAsync(step, "Could not go back");
   }
 
   private async returnToWall(recall: Exclude<RecallState, { step: "choosing" }>): Promise<void> {
     const main = this.root.querySelector<HTMLElement>(".main");
     const look = this.look;
     if (main === null || look === null) return;
+    window.clearTimeout(this.openingTouch);
     if (document.activeElement instanceof HTMLElement && main.contains(document.activeElement)) document.activeElement.blur();
     this.keepsPassageInView = false;
     await shrinkInto(main, look.origin);
@@ -1874,11 +1886,9 @@ export class TansuApp {
     main.addEventListener("pointerdown", onMoved);
     main.addEventListener("wheel", onMoved, { passive: true });
     const onTouched = () => {
-      const look = this.look;
       if (this.state.recall?.step !== "looking") return;
-      window.setTimeout(() => {
-        if (this.look === look) this.openLookedNote();
-      }, TAP_SETTLE_MS);
+      window.clearTimeout(this.openingTouch);
+      this.openingTouch = window.setTimeout(() => this.openLookedNote(), TAP_SETTLE_MS);
     };
     main.addEventListener("click", onTouched, true);
     main.addEventListener("focusin", onTouched);

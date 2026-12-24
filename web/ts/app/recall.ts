@@ -88,6 +88,7 @@ export class RecallScreen {
     window.visualViewport?.removeEventListener("scroll", this.fitKeyboard);
     window.clearTimeout(this.pause);
     this.request?.abort();
+    this.hunt = newHunt();
     this.pictures.abort();
     this.pictures = new AbortController();
     for (const url of this.pictureUrls.values()) void url.then(URL.revokeObjectURL).catch(() => undefined);
@@ -212,7 +213,7 @@ export class RecallScreen {
   private face(note: ClueCandidate): HTMLElement {
     const body = el("div", "recall-face-body", ...note.phrase === null ? [] : [this.quote(note.phrase.text)],
       el("div", note.phrase === null ? "recall-quote" : "recall-name", ...this.marked(note.title)));
-    if (note.missing.length > 0) body.append(el("div", "recall-missing", `Doesn’t mention ${note.missing.join(", ")}`));
+    if (note.missing.length > 0) body.append(el("div", "", `Doesn’t mention ${note.missing.join(", ")}`));
     const face = this.piece(note, "recall-face", note.phrase, false);
     if (note.image !== null) face.append(this.picture(note.image.text, () => null));
     face.append(body);
@@ -241,9 +242,10 @@ export class RecallScreen {
       this.host.look({ noteId, title, origin: piece, revision, passage, isPicture });
     }, `recall-piece ${kind}`);
     piece.style.setProperty("view-transition-name", `recall-${noteId}`);
+    const hunt = this.hunt;
     let judged = false;
     const judge = (direction: -1 | 1) => {
-      if (judged) return;
+      if (judged || this.hunt !== hunt) return;
       judged = true;
       window.localStorage.setItem(SWIPED_KEY, "1");
       if (direction === 1) this.change({ close: [...this.hunt.close, { noteId, title }] });

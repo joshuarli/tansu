@@ -223,7 +223,9 @@ describe("v2 desktop shell", () => {
       await type("spout");
       expect(client.findClues.mock.calls[0]![0]).toStrictEqual({ fragments: ["spout"], close: [], dropped: [], limit: 10 });
       await look("Oil Lamp");
+      await until(() => editorMock.instances.length > 0);
       const editor = editorMock.instances[0]!;
+      await until(() => vi.mocked(editor.revealFindMatch).mock.calls.length > 0);
       expect(editor.revealFindMatch).toHaveBeenLastCalledWith({ from: 2, to: 8 }, "center");
       expect(editor.focus).not.toHaveBeenCalled();
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
@@ -255,6 +257,30 @@ describe("v2 desktop shell", () => {
       await vi.advanceTimersByTimeAsync(300);
       await step("opened");
       expect(client.recordHunt.mock.calls[1]![0]).toMatchObject({ queries: [{ query: "spout" }], opened: { noteId: "bread" } });
+    });
+
+    it("does not open a note that was left right after a touch", async () => {
+      const { client, root, type, step, look } = await openPhone();
+      await type("spout");
+      await look("Oil Lamp");
+      root.querySelector<HTMLElement>(".workspace")!.click();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      await vi.advanceTimersByTimeAsync(400);
+      await step("choosing");
+      await until(() => root.querySelector(".tab") === null);
+      expect(client.recordHunt).not.toHaveBeenCalled();
+    });
+
+    it("keeps a note that is looked at again while the last look is put away", async () => {
+      const { root, type, step, look } = await openPhone();
+      await type("spout");
+      await look("Oil Lamp");
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      await step("choosing");
+      await look("Oil Lamp");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(root.querySelector(".tab.active")?.getAttribute("title")).toBe("Oil Lamp");
+      expect(root.querySelector(".main.recall-looking")).not.toBeNull();
     });
 
     it("returns to the note it was opened over", async () => {
