@@ -134,14 +134,31 @@ server. An edit of a note that was deleted elsewhere continues as a new note. A 
 applies only to the text that was shown when it was made. When another tab, device, or
 program has changed that text, the note stays.
 
-Notes can be opened and edited while the server is unreachable. Loading the page still
-needs the server. When two tabs edit one note offline, the first keeps saving and the
+Notes can be opened and edited while the server is unreachable, and the page can be
+loaded, as [Loading the page offline](#loading-the-page-offline) describes. When two tabs edit one note offline, the first keeps saving and the
 second keeps its text as an unsaved draft until the server has answered the first.
 
 Every session starts from a complete note list, because startup reconciliation can
 change notes without a retained event. When the vault's epoch has changed, the engine
 sends the versions it holds to the [recovery route](api.md#recovery-after-a-restore)
 before anything else.
+
+## Loading the page offline
+
+The service worker in `web/ts/shell/` keeps the page and its scripts, styles, and fonts,
+so the app opens when the server does not answer. The build writes the worker and the
+list of files it keeps to `web/dist/shell-worker.js`. A build is kept whole or not at
+all, and activating a new one deletes the others.
+
+A request for the page goes to the server first. The kept page is used when the server
+fails, returns a `5xx` status, or takes longer than three seconds. A new release
+therefore appears on the next load. The worker never stores an API response. Live
+development builds do not register it.
+
+`known-vaults.ts` remembers the server's vault list in `localStorage`, so the page knows
+which local copy to open. It forgets the list when the server refuses the session and at
+sign-out. A browser with no remembered list needs the server to open notes. Image files
+and search always need it.
 
 ## Imports from clients
 

@@ -1134,6 +1134,39 @@ describe("real server harness", () => {
     await page.close();
   }, 120_000);
 
+  it("acceptance: the app reloads while the server is down and sends offline edits when it returns", async () => {
+    const page = await newLoggedPage("allow");
+    await page.goto(baseUrl);
+    await page.waitForSelector(".main");
+    await createCodeMirrorNote(page, "Acceptance Offline");
+    const online = "# Acceptance Offline\n\nwritten online\n";
+    const offline = "# Acceptance Offline\n\nwritten while the server was down\n";
+    await replaceEditorContent(page, online);
+    await expect.poll(() => readVaultFile("acceptance-offline.md"), { timeout: 20_000 }).toBe(online);
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+
+    await stopFixtureServer();
+    try {
+      await page.reload();
+      await page.waitForSelector(".main");
+      await expect.poll(() => page.locator("#editor-mount .cm-content").textContent()).toContain("written online");
+      await replaceEditorContent(page, offline);
+      await createCodeMirrorNote(page, "Acceptance Created Offline");
+      await page.reload();
+      await page.waitForSelector(".main");
+      await expect.poll(() => page.locator("#editor-mount .cm-content").textContent())
+        .toContain("Acceptance Created Offline");
+      await expect(readVaultFile("acceptance-offline.md")).resolves.toBe(online);
+    } finally {
+      await startFixtureServer();
+    }
+
+    await expect.poll(() => readVaultFile("acceptance-offline.md"), { timeout: 40_000 }).toBe(offline);
+    await expect.poll(() => readVaultFile("acceptance-created-offline.md"), { timeout: 40_000 })
+      .toContain("# Acceptance Created Offline");
+    await page.close();
+  }, 120_000);
+
   it("acceptance: a stale save creates a conflict draft that restores against the canonical revision", async () => {
     const page = await newLoggedPage();
     await page.route((url) => url.pathname.endsWith("/events"), (route) => route.abort());
@@ -1613,8 +1646,9 @@ async function dumpUnifiedLogs(testName: string): Promise<void> {
   console.error(lines.join("\n"));
 }
 
-async function newLoggedPage(): Promise<Page> {
-  const page = await browser!.newPage();
+/** Service workers stay off unless a test is about them, because a worker's requests bypass `page.route`. */
+async function newLoggedPage(serviceWorkers: "allow" | "block" = "block"): Promise<Page> {
+  const page = await browser!.newPage({ serviceWorkers });
   page.on("pageerror", (error) => {
     void postHarnessLog("error", "client.error", {
       page: { url: page.url() },

@@ -10,6 +10,7 @@ export default defineConfig({
     sequence: { shuffle: true },
     fileParallelism: false,
     maxWorkers: 1,
+    expect: { poll: { timeout: 10_000 } },
     testTimeout: 30_000,
     hookTimeout: 120_000,
   },

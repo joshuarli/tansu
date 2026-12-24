@@ -1,6 +1,7 @@
 import { serverInstanceId, vaultId } from "../app/identity.ts";
 import type { V2ApiClient } from "../app/v2-api.ts";
 import { deleteSentCopies, IndexedDbSyncStore } from "./indexeddb-store.ts";
+import { forgetVaults, listVaults } from "./known-vaults.ts";
 import { LocalVault, type TabChannel } from "./local-vault.ts";
 
 /**
@@ -11,10 +12,12 @@ export function createLocalApi(network: V2ApiClient): V2ApiClient {
   const vaults = new Map<string, LocalVault>();
   return {
     ...network,
+    bootstrap: (signal) => listVaults(network.bootstrap, signal),
     auth: {
       ...network.auth,
       logout: async (signal) => {
         await network.auth.logout(signal);
+        forgetVaults();
         await Promise.all([...vaults.values()].map((vault) => vault.close()));
         vaults.clear();
         await deleteSentCopies();

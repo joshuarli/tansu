@@ -8,7 +8,10 @@ export type ModelServer = {
   epoch: number;
   revision: number;
   notes: Record<string, { revision: number; text: string; path: string; deleted: boolean }>;
+  /** Every text kept for a note, also one whose save never finished. */
   snapshots: string[];
+  /** The texts that were once a note's current version. */
+  accepted: string[];
   drafts: string[];
   outcomes: Record<string, NoteEvent>;
   epochBases: Record<string, Record<string, EpochBase>>;
@@ -27,6 +30,7 @@ export function newServer(): ModelServer {
     revision: 0,
     notes: {},
     snapshots: [],
+    accepted: [],
     drafts: [],
     outcomes: {},
     epochBases: {},
@@ -142,8 +146,7 @@ function save(
 function recover(server: ModelServer, noteId: string, request: Extract<Sending, { kind: "recover" }>) {
   const bases = server.epochBases[request.epoch];
   if (bases === undefined && request.live !== null) {
-    const known = [...server.snapshots, ...server.drafts.map((text) => snapshot(noteId, text))];
-    if (known.includes(snapshot(noteId, request.live.sourceHash))) return;
+    if (server.accepted.includes(snapshot(noteId, request.live.sourceHash))) return;
   }
   const base = bases?.[noteId];
   const row = server.notes[noteId];
@@ -187,6 +190,8 @@ function put(server: ModelServer, noteId: string, path: string, text: string): S
   server.revision += 1;
   server.notes[noteId] = { revision: server.revision, text, path, deleted: false };
   keep(server, noteId, text);
+  const entry = snapshot(noteId, text);
+  if (!server.accepted.includes(entry)) server.accepted.push(entry);
   const version = versionOf(server, noteId) as ServerVersion;
   server.events.push({ kind: "changed", noteId, version });
   return version;

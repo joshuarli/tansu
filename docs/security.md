@@ -75,6 +75,13 @@ does not delete a copy. Clear the site's data to remove copies from a browser yo
 longer use, which also discards unsent changes. Unsaved drafts are stored separately and
 stay after signing out.
 
+The browser also keeps the page itself and the names of your vaults, so the app opens
+while the server is unreachable. It cannot check your session then. Anyone using that
+browser profile can read the notes offline, even after the session expired or was
+revoked, until the browser reaches the server and is refused. After a refusal or a
+sign-out, the app opens notes only after you sign in. The refusal hides the copy; it does
+not delete it.
+
 ## Search journal
 
 When you turn on `searchJournal`, the vault catalog stores what you searched for, the

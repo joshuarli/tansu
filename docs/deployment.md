@@ -329,6 +329,27 @@ If you lose a search index, restart Tansu so startup can rebuild it. Do not
 delete the catalog or revision data to rebuild search. Those files hold durable
 identity and recovery state.
 
+### Back up with iac
+
+`iac backup tansu` stops the services, copies the state, and starts them again. Before it
+accepts the copy, it restores the copy to a scratch directory, opens it with the running
+release, and compares its canonical export with one from the live state. A copy that
+differs is refused. The newest 14 backups are kept.
+
+```sh
+../iac/bin/iac backup tansu --yes
+../iac/bin/iac status tansu
+```
+
+The operator's crontab on the controller runs this every night at 11:00 UTC, which stops
+Tansu for a few seconds. A failed run sends no alert. It shows in
+`~/.local/state/iac/scheduled/tansu-backup.log` and as an old backup time in
+`iac status tansu`.
+
+The comparison covers notes, history, conflict drafts, assets, and settings. The backup
+also holds passkeys, client tokens, and import records, which are not compared. Backups
+are stored on the same disk as the live state, so they do not survive losing that disk.
+
 ## Roll back
 
 ### Roll back a release
@@ -384,8 +405,7 @@ tansu vault new-epoch
 With several vaults, add `--in-vault NAME` and run it for each restored vault.
 
 The server cannot recover edits made after the backup unless another copy or
-browser-local draft still contains them. A client that kept those notes can send
-them back through the
-[recover route](api.md#recovery-after-a-restore). The web app does not do that yet.
+browser-local draft still contains them. The web app sends back the versions it kept
+through the [recover route](api.md#recovery-after-a-restore) when it next connects.
 A recovered note has its text, path, and ID, but not its import source or any image
 uploaded after the backup.
