@@ -16,8 +16,8 @@ the work runs in this order, which differs from the phase numbers:
 Only phase 8 needs visual review. Bounded follow-ups are in [TODO.md](../TODO.md).
 Add a **Status** section here when a phase starts.
 
-Native mobile clients and packaged desktop apps are out of scope. Tansu is a
-web app.
+Native mobile clients, packaged desktop apps, and voice input are out of scope.
+Tansu is a web app.
 
 ## Decisions
 
@@ -411,10 +411,8 @@ You open Tansu on a phone, remember fragments, and recognize the item within a
 few taps. Tansu helps you remember instead of asking you to recall.
 
 The clue engine from phase 3 supplies the candidates. This phase needs the owner
-at a screen to review it. It also covers the Sources screen, animation and visual
-design, and voice input through a transcription service.
-Hex is a candidate, but its SDK needs a native helper, so it cannot run in
-Safari directly.
+at a screen to review it. It also covers the Sources screen, animation, and visual
+design.
 
 The status bar has been hidden since the redesign of October 2026. This phase decides where
 "Search degraded" and the count of unreadable files appear, and how the offline notice should
@@ -456,8 +454,7 @@ prototypes over a copy of their notes. Desktop search is unchanged.
 Known limits: the screen needs the server, it does not search unsaved drafts, and "more
 like this" compares only words and links.
 
-Not built: voice input, the Sources screen, the states listed above, and faces for people
-and dates.
+Not built: the Sources screen, the states listed above, and faces for people and dates.
 
 ### What the owner's vault implies
 
