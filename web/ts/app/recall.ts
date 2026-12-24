@@ -5,7 +5,7 @@ import { arrangeWall, clueRequest, markTyped, newHunt, type Hunt, type Wall } fr
 import { glide, prefersStillness } from "./recall-motion.ts";
 import { followSidewaysDrags } from "./sideways-drag.ts";
 
-const TYPING_PAUSE_MS = 90;
+const TYPING_PAUSE_MS = 60;
 const SWIPE_PX = 80;
 const SWIPE_HINT_PX = 40;
 const MAX_WORDS_LENGTH = 300;
