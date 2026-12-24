@@ -58,7 +58,7 @@ export class LocalVault {
   private readonly network: V2VaultClient;
   private readonly openedAt: number;
   private engine: SyncEngine | null = null;
-  private opening: Promise<SyncEngine> | null = null;
+  private opening: Promise<SyncEngine | null> | null = null;
   private running: Promise<void> = Promise.resolve();
   private subscriber: Subscriber | null = null;
   private connected = false;
@@ -148,32 +148,37 @@ export class LocalVault {
     this.subscriber?.network?.close();
     this.subscriber = null;
     this.options.tabs.close();
+    await Promise.allSettled([this.opening]);
     await this.running;
     this.engine = null;
   }
 
   private async open(): Promise<SyncEngine | null> {
     if (this.engine !== null) return this.engine;
-    const { store, tabs, vault, wait, newId } = this.options;
-    this.opening ??= SyncEngine.open({
-      store,
-      api: this.observedApi(),
-      vault,
-      wait,
-      newId,
-      onChange: (noteIds) => this.receive(noteIds),
-      onWrite: (noteIds) => tabs.send(noteIds),
-    });
-    try {
-      this.engine = await this.opening;
-      this.latestDetails ??= await store.details();
-      return this.engine;
-    } catch (error) {
-      if (!(error instanceof ClientStorageFailureError)) throw error;
-      this.engine = null;
-      return null;
-    } finally {
+    this.opening ??= this.load().finally(() => {
       this.opening = null;
+    });
+    return this.opening;
+  }
+
+  private async load(): Promise<SyncEngine | null> {
+    const { store, tabs, vault, wait, newId } = this.options;
+    try {
+      const engine = await SyncEngine.open({
+        store,
+        api: this.observedApi(),
+        vault,
+        wait,
+        newId,
+        onChange: (noteIds) => this.receive(noteIds),
+        onWrite: (noteIds) => tabs.send(noteIds),
+      });
+      this.latestDetails ??= await store.details();
+      this.engine = engine;
+      return engine;
+    } catch (error) {
+      if (error instanceof ClientStorageFailureError) return null;
+      throw error;
     }
   }
 
@@ -257,7 +262,10 @@ export class LocalVault {
     }, () => this.network.openNote(id, signal));
   }
 
-  /** The server reads the note's file when a client opens it, and reports a change as an event. */
+  /**
+   * The server reads the note's file when a client opens it, and reports a change as an event.
+   * After a failure, the next opening of the note tries again.
+   */
   private importFileChanges(id: string) {
     this.network.openNote(id).catch(() => undefined);
   }
