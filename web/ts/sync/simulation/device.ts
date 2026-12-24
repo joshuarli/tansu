@@ -14,6 +14,7 @@ export class Device {
   private store = new MemorySyncStore();
   private stopping = new AbortController();
   private running: Promise<SyncEnd> = Promise.resolve({ reason: "stopped", error: null });
+  private end: SyncEnd | null = null;
   private line = new AbortController();
   private loss = 0;
 
@@ -41,13 +42,23 @@ export class Device {
       wait: (milliseconds, signal) => delay(milliseconds * DELAY_SCALE, signal),
     });
     if (this.otherTab !== null) this.otherTab.otherTab = this;
-    this.running = this.engine.run(this.stopping.signal);
+    this.end = null;
+    this.running = this.engine.run(this.stopping.signal).then((end) => {
+      this.end = end;
+      return end;
+    });
+  }
+
+  /** Throws when the engine has given up. */
+  check() {
+    if (this.end === null || this.end.reason === "stopped") return;
+    throw new Error(`${this.name} ended as ${this.end.reason}: ${String(this.end.error)}`, { cause: this.end.error });
   }
 
   /** Ends the engine. Its store stays. */
-  async stop(): Promise<SyncEnd> {
+  async stop(): Promise<void> {
     this.stopping.abort();
-    return this.running;
+    await this.running;
   }
 
   get isOnline(): boolean {

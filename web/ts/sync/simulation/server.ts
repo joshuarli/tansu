@@ -138,9 +138,14 @@ export class SimulatedServer {
   client(): V2ApiClient {
     return createV2ApiClient({
       fetch: async (input, init) => {
+        const deadline = Date.now() + 60_000;
         for (;;) {
-          const response = await this.fetch(input, init).catch(() => null);
-          if (response !== null && response.status !== 429 && response.status !== 503) return response;
+          const response = await this.fetch(input, init).catch((error: unknown) => new Error(String(error), { cause: error }));
+          if (response instanceof Response && response.status !== 429 && response.status !== 503) return response;
+          if (Date.now() > deadline) {
+            const refusal = response instanceof Response ? `${response.status} ${await response.text()}` : String(response);
+            throw new Error(`the server kept refusing ${input}: ${refusal}`);
+          }
           await this.start();
           await new Promise((resolve) => {
             setTimeout(resolve, 50);

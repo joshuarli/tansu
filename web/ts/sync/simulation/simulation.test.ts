@@ -113,7 +113,7 @@ class Simulation {
     const note = this.pickNote(device);
     if (note === null) return;
     const path = this.path();
-    await device.engine.rename(note.noteId, path);
+    if (!await this.change(device, note.noteId, () => device.engine.rename(note.noteId, path))) return;
     this.log(`${device.name} renames ${note.noteId} to ${path}`);
   }
 
@@ -121,10 +121,23 @@ class Simulation {
     const note = this.pickNote(device);
     const text = note === null ? null : await device.text(note);
     if (note === null || text === null || device.engine.note(note.noteId) !== note) return;
+    if (!await this.change(device, note.noteId, () => device.engine.remove(note.noteId))) return;
     const removed = markersIn([text]);
     this.required = this.required.difference(removed);
     this.log(`${device.name} deletes ${note.noteId} with ${[...removed].join(" ")}`);
-    await device.engine.remove(note.noteId);
+  }
+
+  /** Returns false when the other tab has just taken away the note or its text. */
+  private async change(device: Device, noteId: string, change: () => Promise<void>): Promise<boolean> {
+    try {
+      await change();
+      return true;
+    } catch (error) {
+      await device.engine.refresh([noteId]);
+      const note = device.engine.note(noteId);
+      if (note !== undefined && visibleText(note) !== null) throw error;
+      return false;
+    }
   }
 
   private toggleConnection(device: Device) {
@@ -135,8 +148,8 @@ class Simulation {
 
   private async restart(device: Device) {
     this.log(`${device.name} restarts`);
-    const end = await device.stop();
-    if (end.reason !== "stopped") throw new Error(`${device.name} ended as ${end.reason}`, { cause: end.error });
+    await device.stop();
+    device.check();
     await device.start();
   }
 
@@ -169,6 +182,7 @@ class Simulation {
 
   private async markersOnServer(): Promise<Set<string>> {
     await this.server.failAt(null);
+    await this.server.kill();
     await this.server.start();
     const drafts = await this.server.drafts(this.vault);
     await this.server.kill();
@@ -190,11 +204,13 @@ class Simulation {
     const client = this.server.client().forVault(this.vault.serverInstanceId, this.vault.vaultId);
     const listed = await client.bootstrap().catch((error: unknown) => {
       if (failureOf(error) === "incompatible") throw error;
-      return null;
+      return String(error);
     });
-    if (listed === null) return "the server is busy";
+    if (typeof listed === "string") return listed;
     const { notes } = listed;
-    for (const { engine, name } of this.devices) {
+    for (const device of this.devices) {
+      const { engine, name } = device;
+      device.check();
       const visible = engine.visibleNotes();
       const blocked = visible.find((note) => note.problem !== null);
       if (blocked !== undefined) {
