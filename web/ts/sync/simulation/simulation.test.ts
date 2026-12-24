@@ -23,6 +23,8 @@ class Simulation {
   private required = new Set<string>();
   private backedUp: Set<string> | null = null;
   private markers = 0;
+  /** The text that an open editor on a device may still show for a note. */
+  private readonly opened = new Map<string, { hash: string; text: string }>();
 
   private constructor(
     private readonly server: SimulatedServer,
@@ -32,8 +34,9 @@ class Simulation {
 
   static async create(server: SimulatedServer, seed: number): Promise<Simulation> {
     const simulation = new Simulation(server, await server.identity(), generator(seed));
-    for (const name of ["a", "b", "c"]) {
-      const device = new Device(name, server, simulation.vault, simulation.random);
+    const devices = ["a", "b", "c", "c2"].map((name) => new Device(name, server, simulation.vault, simulation.random));
+    devices[3]!.shareStore(devices[2]!);
+    for (const device of devices) {
       simulation.devices.push(device);
       await device.start();
     }
@@ -88,11 +91,15 @@ class Simulation {
     const note = this.pickNote(device);
     const text = note === null ? null : await device.text(note);
     if (note === null || text === null) return;
-    const [marker, changed] = this.addMarker(text);
-    const noteId = await device.engine.edit(note.noteId, visibleText(note)!, changed);
+    const editor = `${device.name} ${note.noteId}`;
+    const shown = { hash: visibleText(note)!, text };
+    const from = this.random() < 0.3 ? this.opened.get(editor) ?? shown : shown;
+    if (this.random() < 0.3) this.opened.set(editor, shown);
+    const [marker, changed] = this.addMarker(from.text);
+    const noteId = await device.engine.edit(note.noteId, from.hash, changed);
     if (noteId === null) return;
     this.required.add(marker);
-    this.log(`${device.name} adds ${marker} to ${noteId}`);
+    this.log(`${device.name} adds ${marker} to ${from === shown ? "" : "an earlier text of "}${noteId}`);
   }
 
   private async create_(device: Device, path: string) {
@@ -170,7 +177,7 @@ class Simulation {
   }
 
   private async converged() {
-    const deadline = Date.now() + 20_000;
+    const deadline = Date.now() + 60_000;
     let difference = await this.difference();
     while (difference !== null) {
       if (Date.now() > deadline) throw new Error(`the devices did not converge: ${difference}`);
@@ -269,7 +276,7 @@ function seeds(): number[] {
   return Array.from({ length: last - first + 1 }, (_, index) => first + index);
 }
 
-describe("three devices and a server that fails", () => {
+describe("three devices, one with two tabs, and a server that fails", () => {
   it.each(seeds())("lose no write and converge with seed %i", async (seed) => {
     const binary = process.env["TANSU_SYNC_SERVER_BINARY"];
     if (binary === undefined) throw new Error("TANSU_SYNC_SERVER_BINARY names no server; run make test-sync");

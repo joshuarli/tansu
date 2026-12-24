@@ -1,13 +1,10 @@
 import { createCodeMirrorEditor, type EditorHandle } from "../editor/codemirror-adapter.ts";
 import type { EditorConfig } from "../editor/tansu-extensions.ts";
 import {
-  cacheNoteBody,
   clearDraftCheckpoint,
   clearTitleDraftCheckpoint,
   createWorkspaceId,
-  deleteCachedNoteBodies,
   DraftJournal,
-  getCachedNoteBody,
   getDraftCheckpoint,
   getLocalDraftCheckpoint,
   getWorkspaceState,
@@ -20,6 +17,7 @@ import {
 import type { WorkspaceWriteGate } from "./workspace-ownership.ts";
 import type { WorkspaceId } from "./identity.ts";
 import { enrollPasskey, loginWithPasskey } from "./passkeys.ts";
+import { createLocalApi } from "../sync/local-api.ts";
 import { createV2ApiClient, type V2ApiClient } from "./v2-api.ts";
 
 export type AppServices = {
@@ -42,9 +40,6 @@ export type AppServices = {
     getDraftCheckpoint: typeof getDraftCheckpoint;
     getLocalDraftCheckpoint: typeof getLocalDraftCheckpoint;
     promoteLocalDraftCheckpoint: typeof promoteLocalDraftCheckpoint;
-    cacheNoteBody: typeof cacheNoteBody;
-    deleteCachedNoteBodies: typeof deleteCachedNoteBodies;
-    getCachedNoteBody: typeof getCachedNoteBody;
   };
   storage: {
     requestPersistent: () => Promise<boolean>;
@@ -59,7 +54,7 @@ function gateWrite<Args extends unknown[]>(
   return (...args) => gate.run(() => write(...args), false);
 }
 
-const api = createV2ApiClient();
+const api = createLocalApi(createV2ApiClient());
 
 export const defaultServices: AppServices = {
   api,
@@ -86,9 +81,6 @@ export const defaultServices: AppServices = {
     getDraftCheckpoint,
     getLocalDraftCheckpoint,
     promoteLocalDraftCheckpoint,
-    cacheNoteBody,
-    deleteCachedNoteBodies,
-    getCachedNoteBody,
   },
   storage: {
     requestPersistent: async () => navigator.storage?.persist() ?? false,

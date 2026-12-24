@@ -312,7 +312,8 @@ together from one quiescent point:
   `$HOME/.config/tansu/settings.sqlite3` when `XDG_CONFIG_HOME` is unset.
 - The full `tansu/` directory in `XDG_DATA_HOME`, or
   `$HOME/.local/share/tansu/` when `XDG_DATA_HOME` is unset.
-- The browser profile if you need its IndexedDB workspace and draft records.
+- The browser profile if you need its IndexedDB workspace, draft records, and edits that
+  have not reached the server.
 
 The tenant directory is canonical: it holds catalogs, revision snapshots,
 conflict drafts, content-addressed blobs, auth state, and search indexes.
@@ -354,6 +355,14 @@ refuses a catalog whose schema is newer than it supports. The files in
 that does, back up the data. To roll back past it, restore that backup too.
 Releases before migrations existed do not check the schema and can open a newer
 catalog.
+
+To be able to roll back a web app change without a backup, deploy a release that has the
+new schema but not the web app change first. It becomes the release to roll back to.
+
+Do not clear the site's data in the browser when you roll back. Workspaces and drafts
+work in both releases. Releases from before the offline copy ignore it, so changes that
+have not reached the server stay in the browser and are not shown. They are sent when a
+release with the offline copy runs again.
 
 ### Restore from a backup
 

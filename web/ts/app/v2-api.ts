@@ -76,6 +76,12 @@ export type V2EventHandlers = {
   onEvent: (event: V2ServerEvent) => void;
   onResync: (snapshot: V2VaultSnapshot) => void | Promise<void>;
   onError?: (error: unknown) => void;
+  /** The server kept an edit as a conflict draft instead of merging it. */
+  onConflict?: (outcome: Extract<V2MutationOutcome, { state: "conflict" }>) => void;
+  /** The server refuses the note's change until the person changes it again. */
+  onProblem?: (note: V2NoteMeta, problem: string) => void;
+  /** The vault was restored from a backup, so revisions the app knows no longer count. */
+  onRestart?: () => void;
 };
 
 export type V2EventSubscription = {

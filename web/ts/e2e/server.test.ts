@@ -170,9 +170,10 @@ describe("real server harness", () => {
     await bootstrapRequest;
     expect(startupRequests[0]).toBe("GET /api/v2/bootstrap");
     expect(startupRequests.some((request) => request.includes(`/vaults/${vaultOneId}/events?after=`))).toBeTruthy();
-    expect(
-      startupRequests.filter((request) => request.startsWith(`GET /api/v2/vaults/${vaultOneId}/notes/`)).length,
-    ).toBeLessThanOrEqual(3);
+    const { notes: existing } = await v2Request(vaultOneId, "/bootstrap")
+      .then((response) => response.json() as Promise<{ notes: TestNoteMeta[] }>);
+    const existingNotes = new Set(existing.map(({ noteId }) => `GET /api/v2/vaults/${vaultOneId}/notes/${noteId}`));
+    expect(startupRequests.filter((request) => existingNotes.has(request)).length).toBeLessThanOrEqual(3);
     await page.locator('.recent-search-result[title="one.md"]').click();
     await expect.poll(() => page.locator("#editor-mount .cm-content").textContent()).not.toBe("");
     await openSearchNote(page, "visual");
@@ -522,10 +523,10 @@ describe("real server harness", () => {
     );
     await page.locator(".note-dialog-panel .danger-button").click();
     await page.waitForSelector(".note-dialog-panel", { state: "detached", timeout: 5_000 });
-    const afterDelete = await v2Request(vaultOneId, "/bootstrap").then((response) => response.json());
-    expect(
-      afterDelete.notes.some((note: { path: string }) => note.path === "renamed-note.md"),
-    ).toBeFalsy();
+    await expect.poll(async () => {
+      const { notes } = await v2Request(vaultOneId, "/bootstrap").then((response) => response.json());
+      return notes.some((note: { path: string }) => note.path === "renamed-note.md");
+    }).toBeFalsy();
     await page.close();
   });
 

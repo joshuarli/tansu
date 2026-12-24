@@ -1,24 +1,12 @@
 import type { V2NoteDocument, V2NoteMeta } from "../types.generated.ts";
+import { ClientStorageFailureError, requestResult, storageFailure, transactionDone } from "./browser-storage.ts";
 import { localDraftId, type DocumentIdentity, type LocalDraftId, type ServerIdentity, type WorkspaceId } from "./identity.ts";
 
 const DATABASE_NAME = "tansu-client-state-v2";
 const DATABASE_VERSION = 1;
-const CLEAN_NOTES = "cleanNotes";
+const OLD_NOTE_BODIES = "cleanNotes";
 const WORKSPACES = "workspaces";
 const DRAFTS = "draftJournal";
-const BY_NOTE_IDENTITY = "by-note-identity";
-const BY_CACHE_TIME = "by-cache-time";
-const MAX_CLEAN_NOTES = 300;
-
-export type CachedNoteBody = {
-  formatVersion: 2;
-  serverInstanceId: string;
-  vaultId: string;
-  noteId: string;
-  sourceHash: string;
-  content: string;
-  cachedAtMs: number;
-};
 
 type WorkspaceTabFields = {
   title: string;
@@ -94,18 +82,6 @@ export type LocalDraftJournalRecord = {
   selection: { anchor: number; head: number } | null;
   checkpointedAtMs: number;
 };
-
-export type ClientStorageFailureKind = "unavailable" | "quota" | "transaction" | "corrupt";
-
-export class ClientStorageFailureError extends Error {
-  readonly kind: ClientStorageFailureKind;
-
-  constructor(kind: ClientStorageFailureKind, message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "ClientStorageFailureError";
-    this.kind = kind;
-  }
-}
 
 class StoredCheckpointRejectedError extends ClientStorageFailureError {
   constructor() {
@@ -366,83 +342,6 @@ export class DraftJournal {
   }
 }
 
-export async function getCachedNoteBody(
-  identity: DocumentIdentity,
-  meta: Pick<V2NoteMeta, "noteId" | "sourceHash">,
-): Promise<CachedNoteBody | null> {
-  if (meta.noteId !== identity.noteId) {
-    throw new ClientStorageFailureError("corrupt", "Cache lookup note identity does not match its key");
-  }
-  const db = await openDatabase();
-  try {
-    const transaction = db.transaction(CLEAN_NOTES, "readonly");
-    const done = transactionDone(transaction);
-    const request = transaction.objectStore(CLEAN_NOTES).get([
-      2,
-      identity.serverInstanceId,
-      identity.vaultId,
-      identity.noteId,
-      meta.sourceHash,
-    ]) as IDBRequest<unknown>;
-    const [value] = await Promise.all([requestResult(request), done]);
-    if (value === undefined) {
-      return null;
-    }
-    const cached = decodeCachedNoteBody(value);
-    if (cached.serverInstanceId !== identity.serverInstanceId || cached.vaultId !== identity.vaultId ||
-      cached.noteId !== identity.noteId || cached.sourceHash !== meta.sourceHash) {
-      throw corrupt("Cached note identity does not match its storage key");
-    }
-    return cached;
-  } catch (error) {
-    throw storageFailure(error);
-  } finally {
-    db.close();
-  }
-}
-
-export async function cacheNoteBody(identity: DocumentIdentity, document: V2NoteDocument): Promise<void> {
-  const note = decodeV2NoteDocument(document);
-  if (note.meta.noteId !== identity.noteId) {
-    throw new ClientStorageFailureError("corrupt", "Cache write note identity does not match its key");
-  }
-  const entry: CachedNoteBody = {
-    formatVersion: 2,
-    serverInstanceId: identity.serverInstanceId,
-    vaultId: identity.vaultId,
-    noteId: identity.noteId,
-    sourceHash: note.meta.sourceHash,
-    content: note.content,
-    cachedAtMs: Date.now(),
-  };
-  const db = await openDatabase();
-  try {
-    const transaction = db.transaction(CLEAN_NOTES, "readwrite");
-    const store = transaction.objectStore(CLEAN_NOTES);
-    store.put(entry);
-    deleteOtherHashes(store, identity, entry.sourceHash);
-    pruneCleanCache(store);
-    await transactionDone(transaction);
-  } catch (error) {
-    throw storageFailure(error);
-  } finally {
-    db.close();
-  }
-}
-
-export async function deleteCachedNoteBodies(identity: DocumentIdentity): Promise<void> {
-  const db = await openDatabase();
-  try {
-    const transaction = db.transaction(CLEAN_NOTES, "readwrite");
-    deleteOtherHashes(transaction.objectStore(CLEAN_NOTES), identity);
-    await transactionDone(transaction);
-  } catch (error) {
-    throw storageFailure(error);
-  } finally {
-    db.close();
-  }
-}
-
 export async function getWorkspaceState(
   identity: ServerIdentity,
   workspace: WorkspaceId,
@@ -480,14 +379,16 @@ export async function saveWorkspaceState(state: WorkspaceState): Promise<void> {
   }
 }
 
+/** Also clears the note bodies that an earlier release cached. The offline copy of the vault replaces them. */
 export async function getOrCreateWorkspace(
   identity: ServerIdentity,
   workspace: WorkspaceId,
 ): Promise<WorkspaceState> {
   const db = await openDatabase();
   try {
-    const transaction = db.transaction(WORKSPACES, "readwrite");
+    const transaction = db.transaction([WORKSPACES, OLD_NOTE_BODIES], "readwrite");
     const done = transactionDone(transaction);
+    transaction.objectStore(OLD_NOTE_BODIES).clear();
     const store = transaction.objectStore(WORKSPACES);
     const key = workspaceKey(identity, workspace);
     const raw = await requestResult(store.get(key) as IDBRequest<unknown>);
@@ -1041,20 +942,6 @@ function sameCreateRequest(left: LocalCreateRequest | null, right: LocalCreateRe
     left?.content === right?.content && left?.sourceHash === right?.sourceHash;
 }
 
-export function decodeCachedNoteBody(value: unknown): CachedNoteBody {
-  const body = object(value, "cached note");
-  version(body["formatVersion"], 2, "cached note");
-  return {
-    formatVersion: 2,
-    serverInstanceId: identityString(body["serverInstanceId"], "serverInstanceId"),
-    vaultId: identityString(body["vaultId"], "vaultId"),
-    noteId: identityString(body["noteId"], "noteId"),
-    sourceHash: sourceHash(body["sourceHash"], "sourceHash", "source"),
-    content: text(body["content"], "content"),
-    cachedAtMs: safeInteger(body["cachedAtMs"], "cachedAtMs"),
-  };
-}
-
 function decodeV2NoteDocument(value: V2NoteDocument): V2NoteDocument {
   const body = object(value, "note document");
   const meta = object(body["meta"], "note metadata");
@@ -1132,6 +1019,10 @@ function assertWorkspaceKey(state: WorkspaceState, identity: ServerIdentity, wor
   }
 }
 
+/**
+ * Opens the database in the layout of every earlier release, so that rolling back a release keeps
+ * workspaces and drafts. Only earlier releases use `OLD_NOTE_BODIES`.
+ */
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const factory = globalThis.indexedDB;
@@ -1142,11 +1033,11 @@ function openDatabase(): Promise<IDBDatabase> {
     const request = factory.open(DATABASE_NAME, DATABASE_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
-      const clean = db.createObjectStore(CLEAN_NOTES, {
+      const bodies = db.createObjectStore(OLD_NOTE_BODIES, {
         keyPath: ["formatVersion", "serverInstanceId", "vaultId", "noteId", "sourceHash"],
       });
-      clean.createIndex(BY_NOTE_IDENTITY, ["serverInstanceId", "vaultId", "noteId"]);
-      clean.createIndex(BY_CACHE_TIME, "cachedAtMs");
+      bodies.createIndex("by-note-identity", ["serverInstanceId", "vaultId", "noteId"]);
+      bodies.createIndex("by-cache-time", "cachedAtMs");
       db.createObjectStore(WORKSPACES, {
         keyPath: ["formatVersion", "serverInstanceId", "vaultId", "workspaceId"],
       });
@@ -1162,45 +1053,6 @@ function openDatabase(): Promise<IDBDatabase> {
       resolve(db);
     };
   });
-}
-
-function deleteOtherHashes(store: IDBObjectStore, identity: DocumentIdentity, keep?: string): void {
-  const cursor = store.index(BY_NOTE_IDENTITY).openCursor(IDBKeyRange.only([
-    identity.serverInstanceId,
-    identity.vaultId,
-    identity.noteId,
-  ]));
-  cursor.onsuccess = () => {
-    const current = cursor.result;
-    if (current === null) {
-      return;
-    }
-    const entry = current.value as CachedNoteBody;
-    if (entry.sourceHash !== keep) {
-      current.delete();
-    }
-    current.continue();
-  };
-}
-
-function pruneCleanCache(store: IDBObjectStore): void {
-  const count = store.count();
-  count.onsuccess = () => {
-    let remaining = count.result - MAX_CLEAN_NOTES;
-    if (remaining <= 0) {
-      return;
-    }
-    const cursor = store.index(BY_CACHE_TIME).openCursor();
-    cursor.onsuccess = () => {
-      const current = cursor.result;
-      if (current === null || remaining <= 0) {
-        return;
-      }
-      current.delete();
-      remaining -= 1;
-      current.continue();
-    };
-  };
 }
 
 function workspaceKey(identity: ServerIdentity, workspace: WorkspaceId): IDBValidKey {
@@ -1228,29 +1080,6 @@ function draftIdentityKey(
   id: string,
 ): string {
   return JSON.stringify([kind, identity.serverInstanceId, identity.vaultId, workspace, id]);
-}
-
-function requestResult<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("IndexedDB request failed"));
-  });
-}
-
-function transactionDone(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error ?? new Error("IndexedDB transaction aborted"));
-    transaction.onerror = () => reject(transaction.error ?? new Error("IndexedDB transaction failed"));
-  });
-}
-
-function storageFailure(error: unknown): ClientStorageFailureError {
-  if (error instanceof ClientStorageFailureError) {
-    return error;
-  }
-  const name = error instanceof DOMException ? error.name : "";
-  return new ClientStorageFailureError(name === "QuotaExceededError" ? "quota" : "transaction", "Browser storage operation failed", { cause: error });
 }
 
 function object(value: unknown, name: string): Record<string, unknown> {

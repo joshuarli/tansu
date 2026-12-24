@@ -1,6 +1,7 @@
 import {
   applyNoteEvent,
   beginSending,
+  canEdit,
   isVisible,
   newNote,
   nextStep,
@@ -11,7 +12,16 @@ import {
   visiblePath,
   visibleText,
 } from "./note.js";
-import { handle, interruptedCreate, type ModelServer, newServer, read, restored, versionOf } from "./model-server.js";
+import {
+  handle,
+  interruptedCreate,
+  interruptedSave,
+  type ModelServer,
+  newServer,
+  read,
+  restored,
+  versionOf,
+} from "./model-server.js";
 
 type Client = {
   name: string;
@@ -24,12 +34,15 @@ type Client = {
 
 type Budget = {
   edits: number;
+  /** Edits of the first text, made after the note shows another one. */
+  lateEdits: number;
   creates: number;
   renames: number;
   deletes: number;
   losses: number;
   restores: number;
   outsideEdits: number;
+  crashes: number;
 };
 
 type World = {
@@ -38,7 +51,10 @@ type World = {
   clients: Client[];
   /** Each edit writes a new token in one region; its parent is the token it replaced. */
   parents: Record<string, string | null>;
-  /** Tokens that a person deleted, or that no surviving device or server held after a restore. */
+  /**
+   * Tokens that need not survive. A person deleted a note while the device showed them in it, or
+   * no surviving device or server held them after a restore.
+   */
   released: string[];
   budget: Budget;
 };
@@ -46,11 +62,12 @@ type World = {
 type Step = { name: string; world: World };
 
 const FIRST_NOTE = "shared";
+const FIRST_TEXT = "x0|y0";
 const PATH = "a.md";
 
 function start(budget: Partial<Budget>): World {
   const server = newServer();
-  handle(server, FIRST_NOTE, { kind: "create", mutationId: "first", path: PATH, sourceHash: "x0|y0" });
+  handle(server, FIRST_NOTE, { kind: "create", mutationId: "first", path: PATH, sourceHash: FIRST_TEXT });
   const version = versionOf(server, FIRST_NOTE);
   if (version === null) throw new Error("the first note exists");
   const note = settled(applyNoteEvent(serverNote(FIRST_NOTE, version), { kind: "read", version }, "unused"));
@@ -68,7 +85,18 @@ function start(budget: Partial<Budget>): World {
     clients: [client("A"), client("B")],
     parents: { x0: null, y0: null },
     released: [],
-    budget: { edits: 0, creates: 0, renames: 0, deletes: 0, losses: 0, restores: 0, outsideEdits: 0, ...budget },
+    budget: {
+      edits: 0,
+      lateEdits: 0,
+      creates: 0,
+      renames: 0,
+      deletes: 0,
+      losses: 0,
+      restores: 0,
+      outsideEdits: 0,
+      crashes: 0,
+      ...budget,
+    },
   };
 }
 
@@ -171,6 +199,12 @@ function request(world: World, client: Client, noteId: string, arrives: boolean)
   client.response = { noteId, event };
 }
 
+function requestInterruptedSave(world: World, client: Client, noteId: string) {
+  request(world, client, noteId, false);
+  const sending = client.notes[noteId]?.sending;
+  if (sending?.kind === "save" && client.epoch === world.server.epoch) interruptedSave(world.server, noteId, sending);
+}
+
 function requestInterruptedCreate(world: World, client: Client, noteId: string) {
   const note = client.notes[noteId];
   if (note === undefined) throw new Error("the note exists");
@@ -205,7 +239,7 @@ function steps(world: World): Step[] {
   const { budget } = world;
   const unedited = Object.values(world.parents).every((parent) => parent === null);
   const regions = unedited ? [0] : [0, 1];
-  if (budget.restores > 0 && world.backup === null) {
+  if (budget.restores > 0 && world.backup?.epoch !== world.server.epoch) {
     step("back up", (next) => {
       next.backup = copy(next.server);
     });
@@ -235,6 +269,11 @@ function steps(world: World): Step[] {
             requestInterruptedCreate(next, at(next), noteId),
           );
         }
+        if (nextStep(note) === "send" && (note.sending ?? beginSending(note, "next").sending).kind === "save") {
+          spend("crashes", `${client.name} requests ${noteId} and the server crashes`, (next) =>
+            requestInterruptedSave(next, at(next), noteId),
+          );
+        }
         if (note.sending === null && nextStep(note) === "send") {
           spend("losses", `${client.name} loses a request for ${noteId}`, (next) =>
             request(next, at(next), noteId, false),
@@ -246,6 +285,13 @@ function steps(world: World): Step[] {
       if (text !== null) {
         for (const region of regions) {
           spend("edits", `${client.name} edits region ${region} of ${noteId}`, (next) => edit(next, at(next), noteId, text, region));
+        }
+        if (noteId === FIRST_NOTE && text !== FIRST_TEXT && canEdit(note, FIRST_TEXT)) {
+          for (const region of regions) {
+            spend("lateEdits", `${client.name} edits region ${region} of the first text`, (next) =>
+              edit(next, at(next), noteId, FIRST_TEXT, region),
+            );
+          }
         }
         spend("deletes", `${client.name} deletes ${noteId}`, (next) => {
           next.released.push(...text.split("|"));
@@ -267,7 +313,7 @@ function edit(world: World, client: Client, noteId: string, text: string, region
   const token = `${replaced.slice(0, 1)}${nextId(client)}`;
   world.parents[token] = replaced;
   regions[region] = token;
-  apply(client, noteId, { kind: "edited", sourceHash: regions.join("|") });
+  apply(client, noteId, { kind: "edited", from: text, sourceHash: regions.join("|") });
 }
 
 function restore(world: World) {
@@ -396,8 +442,18 @@ function convergenceProblem(world: World): string | null {
 
 type Visit = { from: string | null; step: string };
 
-function explore(budget: Partial<Budget>): number {
-  const firstKey = keyOf(start(budget));
+function after(world: World, names: string[]): World {
+  let at = world;
+  for (const name of names) {
+    const next = steps(at).find((step) => step.name === name);
+    if (next === undefined) throw new Error(`the step "${name}" is possible`);
+    at = next.world;
+  }
+  return at;
+}
+
+function explore(first: World): number {
+  const firstKey = keyOf(first);
   const visits = new Map<string, Visit>([[digest(firstKey), { from: null, step: "start" }]]);
   const converging = new Set<string>();
   let frontier = [firstKey];
@@ -453,28 +509,51 @@ describe("two devices and a server", () => {
   const scenarios: [string, Partial<Budget>][] = [
     ["edits with lost messages", { edits: 2, losses: 1 }],
     ["an edit, a delete and a lost message", { edits: 1, deletes: 1, losses: 1 }],
+    ["an edit of an earlier text", { edits: 1, lateEdits: 1, losses: 1 }],
+    ["an edit of an earlier text and a delete", { edits: 1, lateEdits: 1, deletes: 1 }],
+    ["an edit of an earlier text and a restore", { edits: 1, lateEdits: 1, restores: 1 }],
     ["an edit and a rename", { edits: 1, renames: 1, losses: 1 }],
     ["two renames", { renames: 2 }],
     ["new notes at one path", { creates: 2 }],
     ["a new note with an edit", { creates: 1, edits: 1 }],
     ["an edit, a lost message and a restore", { edits: 1, losses: 1, restores: 1 }],
-    ["a new note and a restore", { creates: 1, restores: 1 }],
-    ["an interrupted create and a lost message", { creates: 1, losses: 1, outsideEdits: 1 }],
+    ["a new note and a restore", { creates: 1, restores: 1 }],    ["an interrupted create and a lost message", { creates: 1, losses: 1, outsideEdits: 1 }],
     ["an interrupted create and an edit", { creates: 1, edits: 1, outsideEdits: 1 }],
   ];
   const large: [string, Partial<Budget>][] = [
     ["a new note with an edit and a lost message", { creates: 1, edits: 1, losses: 1 }],
     ["edits and a restore", { edits: 2, restores: 1 }],
+    ["an edit and two restores", { edits: 1, restores: 2 }],
+    ["edits of an earlier text and a delete", { edits: 1, lateEdits: 2, deletes: 1 }],
+    ["a rename, an edit of an earlier text and a lost message", { edits: 1, lateEdits: 1, renames: 1, losses: 1 }],
     ["a rename, an edit and a restore", { edits: 1, renames: 1, restores: 1 }],
     ["a delete, an edit and a restore", { edits: 1, deletes: 1, restores: 1 }],
+    ["an edit of an earlier text, a delete and a restore", { edits: 1, lateEdits: 1, deletes: 1, restores: 1 }],
     ["an interrupted create, an edit and a lost message", { creates: 1, edits: 1, losses: 1, outsideEdits: 1 }],
     ["an interrupted create and a delete", { creates: 1, deletes: 1, losses: 1, outsideEdits: 1 }],
   ];
   it.each(process.env["TANSU_SYNC_MODEL"] === "full" ? [...scenarios, ...large] : scenarios)(
     "lose nothing and converge after %s",
     (_name, budget) => {
-      expect(explore(budget)).toBeGreaterThan(20);
+      expect(explore(start(budget))).toBeGreaterThan(20);
     },
     900_000,
   );
+
+  it("lose nothing when a save crashes after two restores took its base away", () => {
+    const world = after(start({ edits: 2, restores: 2, crashes: 1, losses: 1 }), [
+      "A edits region 0 of shared",
+      "A requests shared",
+      "back up",
+      "B edits region 0 of shared",
+      "restore",
+      "B receives an event",
+      "B requests shared",
+      "B receives a response",
+      "restore",
+      "B receives an event",
+    ]);
+    expect(world.clients[1]?.notes[FIRST_NOTE]).toMatchObject({ base: null, local: { sourceHash: "xB1|y0" } });
+    expect(explore(world)).toBeGreaterThan(20);
+  });
 });

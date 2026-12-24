@@ -65,6 +65,16 @@ hostile page you saved. Give an agent only the scopes it needs. Tokens do not
 expire. Anyone who holds one can use it from any device that reaches the server
 until you revoke it.
 
+## Notes in the browser
+
+The browser keeps the text of every note in the open vault in IndexedDB, which Tansu
+does not encrypt. Anyone who can read the browser profile can read the notes. Signing
+out deletes the copy of each vault, except one with a change the server does not have:
+it stays until that change is sent and you sign out again. An expired or revoked session
+does not delete a copy. Clear the site's data to remove copies from a browser you no
+longer use, which also discards unsent changes. Unsaved drafts are stored separately and
+stay after signing out.
+
 ## Search journal
 
 When you turn on `searchJournal`, the vault catalog stores what you searched for, the

@@ -70,7 +70,8 @@ The repair resolves each kind against the visible bytes:
 | create | invalid UTF-8 | note unresolved |
 | rename | destination free or candidate | move finished; an externally edited source file stays; `accepted` |
 | rename | destination occupied and source intact, or source edited and destination free | catalog path reverted to the source |
-| rename | destination occupied and source not intact | note unresolved |
+| rename | destination occupied and source missing | move finished; reconciliation records the destination's bytes as an external edit; `accepted` |
+| rename | destination occupied and source edited | note unresolved |
 | delete | expected bytes or missing | file removed; `accepted` |
 | delete | other bytes | file kept; `accepted`; reconciliation imports it as a new note |
 
@@ -107,22 +108,35 @@ copy from another client is superseded. See
 
 ## Sync engine
 
-`web/ts/sync/` keeps a local copy of a vault in the browser. The web app does not use
-it yet. An edit is stored locally first, and the engine sends it when it can reach the
-server.
+`web/ts/sync/` keeps a local copy of a vault in the browser, and the web app reads and
+writes notes through it. An edit is stored locally first, and the engine sends it when
+it can reach the server.
 
 - `note.ts` holds the rules as a pure function from a note and an event to its next
   state. It does no I/O, so the model check runs the same code as the browser.
 - `store.ts` names the durable state. Notes and the texts they refer to change in one
   transaction.
 - `engine.ts` runs a session: it reads the vault's note list, applies events after it,
-  sends waiting changes, and reads missing texts.
+  sends waiting changes, and reads missing texts. When the event stream breaks, requests
+  in flight get ten seconds to finish before the next session starts.
+- `indexeddb-store.ts` keeps the state in one IndexedDB database per server and vault.
+  The tabs of a browser share it. Stored records are not validated when read, so a change
+  to their shape needs a new database version.
+- `local-vault.ts` answers the app's note requests from the copy and reports what sync
+  finds as events. Search, revisions, assets, and settings still go to the server. When
+  the browser's storage fails, notes do too, until the vault is opened again.
 
 A request is stored with its mutation ID before it is sent, and repeated unchanged
 until the server answers it. The server keeps mutation outcomes, so a repeated request
 cannot apply twice. A save asks the server to merge. When the server refuses, the
 engine shows the server's text, and the submitted text stays in a conflict draft on the
-server. An edit of a note that was deleted elsewhere continues as a new note.
+server. An edit of a note that was deleted elsewhere continues as a new note. A delete
+applies only to the text that was shown when it was made. When another tab, device, or
+program has changed that text, the note stays.
+
+Notes can be opened and edited while the server is unreachable. Loading the page still
+needs the server. When two tabs edit one note offline, the first keeps saving and the
+second keeps its text as an unsaved draft until the server has answered the first.
 
 Every session starts from a complete note list, because startup reconciliation can
 change notes without a retained event. When the vault's epoch has changed, the engine
@@ -188,7 +202,7 @@ workspace has one writable window, the holder of an exclusive Web Lock named
 for that server, vault, and workspace. Other windows of the same workspace stay
 read-only until that holder flushes its recovery records and releases the lock.
 A failed flush keeps the lock. A window that no longer holds it does not write
-or clear recovery records. The server protocol is unchanged.
+or clear recovery records.
 
 `web/ts/editor/` owns Markdown editing behavior. The app owns tabs, each tab's
 editor session and view, settings, and the shared asset URL cache. A per-note

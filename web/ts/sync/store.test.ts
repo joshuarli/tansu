@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { serverInstanceId, vaultId } from "../app/identity.ts";
+import { IndexedDbSyncStore } from "./indexeddb-store.ts";
 import { applyNoteEvent, newNote, type Note, serverNote, type ServerVersion } from "./note.ts";
 import { Draft, MemorySyncStore, type SyncStore } from "./store.ts";
 
 function version(revision: number, sourceHash: string): ServerVersion {
-  return { revision, sourceHash, diskHash: `disk-${sourceHash}`, path: "a.md" };
+  return { revision, sourceHash, diskHash: `disk-${sourceHash}`, path: "a.md", title: "a", tags: [], updatedAtMs: 1 };
 }
 
 function readNote(noteId: string, at: ServerVersion): Note {
@@ -21,9 +24,27 @@ async function change(store: SyncStore, noteIds: string[] | "all", edit: (draft:
   });
 }
 
-describe("the sync store", () => {
+const VAULT = { serverInstanceId: serverInstanceId("server-1"), vaultId: vaultId("vault-1") };
+
+function useFakeIndexedDb() {
+  beforeEach(() => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+}
+
+describe.each<[string, () => SyncStore]>([
+  ["in memory", () => new MemorySyncStore()],
+  ["in IndexedDB", () => IndexedDbSyncStore.of(VAULT)],
+])("the sync store %s", (_, open) => {
+  useFakeIndexedDb();
+
   it("keeps notes, their texts and the epoch", async () => {
-    const store = new MemorySyncStore();
+    const store = open();
     await change(store, ["n1"], (draft) => {
       draft.epoch = "e1";
       draft.put(newNote("n1", "a.md", "h1"), { sourceHash: "h1", text: "one" });
@@ -36,49 +57,49 @@ describe("the sync store", () => {
   });
 
   it("drops a text once its note no longer refers to it", async () => {
-    const store = new MemorySyncStore();
+    const store = open();
     await change(store, ["n1"], (draft) => draft.put(newNote("n1", "a.md", "h1"), { sourceHash: "h1", text: "one" }));
     await change(store, ["n1"], (draft) => {
-      draft.apply(draft.get("n1")!, { kind: "edited", sourceHash: "h2" }, { sourceHash: "h2", text: "two" });
+      draft.apply(draft.get("n1")!, { kind: "edited", from: "h1", sourceHash: "h2" }, { sourceHash: "h2", text: "two" });
     });
     await expect(store.text("n1", "h1")).resolves.toBeNull();
     await expect(store.text("n1", "h2")).resolves.toBe("two");
   });
 
   it("moves an edit of a deleted note to a new note with its text", async () => {
-    const store = new MemorySyncStore();
+    const store = open();
     await change(store, ["n1"], (draft) => {
       draft.put(readNote("n1", version(1, "h1")), { sourceHash: "h1", text: "one" });
-      draft.apply(draft.get("n1")!, { kind: "edited", sourceHash: "h2" }, { sourceHash: "h2", text: "two" });
+      draft.apply(draft.get("n1")!, { kind: "edited", from: "h1", sourceHash: "h2" }, { sourceHash: "h2", text: "two" });
     });
     await change(store, ["n1"], (draft) => {
       draft.apply(draft.get("n1")!, { kind: "serverDeleted" });
     });
     const { notes } = await store.load();
     expect(notes.get("n1")?.server.state).toBe("deleted");
-    expect(notes.get("new-id")?.local).toStrictEqual({ kind: "edit", sourceHash: "h2", path: "a.md" });
+    expect(notes.get("new-id")?.local).toMatchObject({ kind: "edit", sourceHash: "h2", from: null, path: "a.md" });
     await expect(store.text("new-id", "h2")).resolves.toBe("two");
     await expect(store.text("n1", "h2")).resolves.toBeNull();
   });
 
   it("writes nothing when a commit copies a missing text", async () => {
-    const store = new MemorySyncStore();
+    const store = open();
     await change(store, ["n1"], (draft) => {
       draft.epoch = "e1";
       draft.put(readNote("n1", version(1, "h1")));
     });
     await expect(change(store, ["n1"], (draft) => {
       draft.epoch = "e2";
-      draft.apply(draft.get("n1")!, { kind: "edited", sourceHash: "h2" });
+      draft.apply(draft.get("n1")!, { kind: "edited", from: "h1", sourceHash: "h2" });
       draft.apply(draft.get("n1")!, { kind: "serverDeleted" });
     })).rejects.toThrow("the text of n1 is missing");
     const { epoch, notes } = await store.load();
     expect(epoch).toBe("e1");
-    expect([...notes.values()]).toStrictEqual([readNote("n1", version(1, "h1"))]);
+    expect([...notes.values()]).toMatchObject([readNote("n1", version(1, "h1"))]);
   });
 
   it("shows a transaction only the notes it names, and writes nothing without a commit", async () => {
-    const store = new MemorySyncStore();
+    const store = open();
     await change(store, "all", (draft) => {
       for (const noteId of ["n1", "n2"]) draft.put(newNote(noteId, `${noteId}.md`, "h"), { sourceHash: "h", text: "t" });
     });
@@ -91,5 +112,44 @@ describe("the sync store", () => {
     }
     expect(seen).toStrictEqual([["n2"], ["n1", "n2"]]);
     expect((await store.load()).notes.size).toBe(2);
+  });
+});
+
+describe("the offline copy in IndexedDB", () => {
+  useFakeIndexedDb();
+
+  async function fill(store: IndexedDbSyncStore) {
+    await change(store, ["n1"], (draft) => {
+      draft.epoch = "e1";
+      draft.put(newNote("n1", "a.md", "h1"), { sourceHash: "h1", text: "one" });
+    });
+  }
+
+  it("is shared by the tabs of one vault and by no other vault", async () => {
+    await fill(IndexedDbSyncStore.of(VAULT));
+    const sameVault = IndexedDbSyncStore.of(VAULT);
+    await expect(sameVault.text("n1", "h1")).resolves.toBe("one");
+    const other = IndexedDbSyncStore.of({ ...VAULT, vaultId: vaultId("vault-2") });
+    await expect(other.load()).resolves.toStrictEqual({ epoch: null, notes: new Map() });
+  });
+
+  it("writes nothing when the decision throws", async () => {
+    const store = IndexedDbSyncStore.of(VAULT);
+    await fill(store);
+    await expect(store.transact(["n1"], () => {
+      throw new Error("no decision");
+    })).rejects.toThrow("no decision");
+    expect((await store.load()).epoch).toBe("e1");
+  });
+
+  it("is deleted while another tab holds it open, and can be used again", async () => {
+    const store = IndexedDbSyncStore.of(VAULT);
+    const otherTab = IndexedDbSyncStore.of(VAULT);
+    await fill(store);
+    await otherTab.load();
+    await store.delete();
+    expect((await otherTab.load()).notes.size).toBe(0);
+    await fill(store);
+    await expect(otherTab.text("n1", "h1")).resolves.toBe("one");
   });
 });

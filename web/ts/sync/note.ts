@@ -3,6 +3,9 @@ export type ServerVersion = {
   sourceHash: string;
   diskHash: string;
   path: string;
+  title: string;
+  tags: string[];
+  updatedAtMs: number;
 };
 
 export type Precondition = {
@@ -12,13 +15,14 @@ export type Precondition = {
 };
 
 /**
- * The cached server text that local edits start from. `revision` is null after the server
- * merged this text into a newer version that the client has not read yet.
+ * The cached server text that local edits start from. `revision` is null after the server merged
+ * or recovered this text into a version that the client has not read yet.
  */
 export type Base = { sourceHash: string; diskHash: string; revision: number | null };
 
+/** `from` is the server text that an edit was made over when that is not the base. */
 export type LocalChange =
-  | { kind: "edit"; sourceHash: string | null; path: string | null }
+  | { kind: "edit"; sourceHash: string | null; from: string | null; path: string | null }
   | { kind: "delete"; sourceHash: string | null };
 
 /** A request that may have reached the server. It is repeated exactly until it has an outcome. */
@@ -58,7 +62,7 @@ export type Note = {
 };
 
 export type NoteEvent =
-  | { kind: "edited"; sourceHash: string }
+  | { kind: "edited"; from: string; sourceHash: string }
   | { kind: "renamed"; path: string }
   | { kind: "removed" }
   | { kind: "serverChanged"; version: ServerVersion }
@@ -72,7 +76,7 @@ export type NoteEvent =
   | { kind: "epochChanged"; from: string; listed: ServerVersion | null };
 
 export function newNote(noteId: string, path: string, sourceHash: string): Note {
-  return { ...emptyNote(noteId), local: { kind: "edit", sourceHash, path } };
+  return { ...emptyNote(noteId), local: { kind: "edit", sourceHash, from: null, path } };
 }
 
 export function serverNote(noteId: string, version: ServerVersion): Note {
@@ -103,6 +107,16 @@ export function visiblePath(note: Note): string {
   return note.server.state === "live" ? note.server.version.path : note.server.path;
 }
 
+/**
+ * Whether an edit of `from` can be kept. The note shows `from`, or a newer server text that the
+ * server can merge the edit with.
+ */
+export function canEdit(note: Note, from: string): boolean {
+  if (visibleText(note) === from) return true;
+  return note.server.state === "live" && note.local?.kind !== "delete" && localText(note) === null &&
+    (note.sending === null || note.sending.kind === "rename");
+}
+
 export function visibleText(note: Note): string | null {
   return localText(note) ?? note.base?.sourceHash ?? null;
 }
@@ -113,9 +127,26 @@ export function referencedTexts(note: Note): Set<string> {
   if (base !== null) texts.add(base.sourceHash);
   const edited = localText(note);
   if (edited !== null) texts.add(edited);
-  if (sending?.kind === "create" || sending?.kind === "save") texts.add(sending.sourceHash);
-  if (sending?.kind === "recover" && sending.live !== null) texts.add(sending.live.sourceHash);
+  const sent = sending === null ? null : sentHash(sending);
+  if (sent !== null) texts.add(sent);
   return texts;
+}
+
+/** The hash of the text that a request carries. */
+export function sentHash(request: Sending): string | null {
+  if (request.kind === "create" || request.kind === "save") return request.sourceHash;
+  return request.kind === "recover" ? request.live?.sourceHash ?? null : null;
+}
+
+/** Whether `request` is what the note still waits for. Another tab can have its answer first. */
+export function isSending(note: Note, request: Sending): boolean {
+  const { sending } = note;
+  if (sending === null) return false;
+  if (sending.kind === "recover" || request.kind === "recover") {
+    return sending.kind === "recover" && request.kind === "recover" &&
+      sending.epoch === request.epoch && sending.revision === request.revision;
+  }
+  return sending.mutationId === request.mutationId;
 }
 
 export type NextStep = "send" | "read" | "idle";
@@ -154,8 +185,8 @@ export function beginSending(note: Note, mutationId: string): Note & { sending: 
         mutationId,
         sourceHash: local.sourceHash,
         precondition: {
-          baseRevision: base?.revision ?? 0,
-          baseSourceHash: base?.sourceHash ?? local.sourceHash,
+          baseRevision: local.from === null ? (base?.revision ?? 0) : 0,
+          baseSourceHash: local.from ?? base?.sourceHash ?? local.sourceHash,
           baseDiskHash: base?.diskHash ?? server.version.diskHash,
         },
       },
@@ -166,17 +197,35 @@ export function beginSending(note: Note, mutationId: string): Note & { sending: 
 }
 
 /**
- * Applies one event. The result has no note when nothing is left to keep, and two when a local
- * edit outlives the note it was made in and continues as a new note.
+ * Applies one event. The result has no note when nothing is left to keep, and two when a text
+ * can no longer reach the server in the note it belongs to and continues as a new note.
  */
 export function applyNoteEvent(note: Note, event: NoteEvent, newNoteId: string): Note[] {
-  return settle(transition(note, event), newNoteId);
+  const notes = settle(transition(note, event), newNoteId);
+  if (event.kind !== "epochChanged") return notes;
+  const hidden = hiddenText(note);
+  if (hidden === null || event.listed?.sourceHash === hidden) return notes;
+  return [...notes, newNote(newNoteId, visiblePath(note), hidden)];
+}
+
+/**
+ * A text that no revision identifies and that an edit of an earlier text hides. The edit does not
+ * contain it, so a new epoch would lose it.
+ */
+function hiddenText({ base, local, server }: Note): string | null {
+  return server.state === "live" && base?.revision === null && local?.kind === "edit" && local.from !== null
+    ? base.sourceHash
+    : null;
 }
 
 function transition(note: Note, event: NoteEvent): Note | null {
   switch (event.kind) {
     case "edited": {
-      return withLocalEdit(note, { sourceHash: event.sourceHash });
+      if (!canEdit(note, event.from)) throw new Error("the note has another edit");
+      return withLocalEdit(note, {
+        sourceHash: event.sourceHash,
+        ...(visibleText(note) === event.from ? {} : { from: event.from }),
+      });
     }
     case "renamed": {
       return withLocalEdit(note, { path: event.path });
@@ -214,7 +263,8 @@ function transition(note: Note, event: NoteEvent): Note | null {
         : next;
     }
     case "recovered": {
-      return { ...note, sending: null, stale: true };
+      const base = note.base === null ? null : { ...note.base, revision: null };
+      return { ...note, base, sending: null, stale: true };
     }
     case "rejected": {
       return rejected(note, event.reason);
@@ -231,8 +281,10 @@ function transition(note: Note, event: NoteEvent): Note | null {
   }
 }
 
-function withLocalEdit(note: Note, change: { sourceHash: string } | { path: string }): Note {
-  const edit = note.local?.kind === "edit" ? note.local : { kind: "edit" as const, sourceHash: null, path: null };
+function withLocalEdit(note: Note, change: { sourceHash: string; from?: string } | { path: string }): Note {
+  const edit = note.local?.kind === "edit"
+    ? note.local
+    : { kind: "edit" as const, sourceHash: null, from: null, path: null };
   return { ...note, local: { ...edit, ...change }, problem: null };
 }
 
@@ -251,6 +303,7 @@ function accepted(note: Note, version: ServerVersion | null): Note {
   const merged = version.sourceHash !== sent.sourceHash;
   return {
     ...next,
+    local: note.local?.kind === "edit" ? { ...note.local, from: null } : note.local,
     base: merged
       ? { sourceHash: sent.sourceHash, diskHash: version.diskHash, revision: null }
       : exactBase(version),
@@ -309,7 +362,7 @@ function epochChanged(note: Note, from: string, listed: ServerVersion | null): N
 
 function provisional(server: ServerState, path: string): ServerState {
   return server.state === "absent"
-    ? { state: "live", version: { revision: 0, sourceHash: "", diskHash: "", path } }
+    ? { state: "live", version: { revision: 0, sourceHash: "", diskHash: "", path, title: "", tags: [], updatedAtMs: 0 } }
     : server;
 }
 
@@ -337,7 +390,7 @@ function settle(note: Note | null, newNoteId: string): Note[] {
   return [{
     ...note,
     base: matchesServer ? exactBase(version) : base,
-    local: sourceHash === null && path === null ? null : { kind: "edit", sourceHash, path },
+    local: sourceHash === null && path === null ? null : { kind: "edit", sourceHash, from: sourceHash === null ? null : local.from, path },
   }];
 }
 
@@ -360,10 +413,14 @@ function exactBase(version: ServerVersion): Base {
   return { sourceHash: version.sourceHash, diskHash: version.diskHash, revision: version.revision };
 }
 
-/** The server text that a delete made now applies to. */
+/**
+ * The server text that a delete made now applies to. An edit of an earlier text hides the base, so
+ * the delete does not apply to the base.
+ */
 function seenText(note: Note): string | null {
-  const { base, sending, server } = note;
+  const { base, local, sending, server } = note;
   if (sending?.kind === "create" || sending?.kind === "save") return sending.sourceHash;
+  if (local?.kind === "edit" && local.sourceHash !== null) return local.from ?? base?.sourceHash ?? local.sourceHash;
   return base?.sourceHash ?? (server.state === "live" ? server.version.sourceHash : null);
 }
 
@@ -372,7 +429,7 @@ function localText(note: Note): string | null {
 }
 
 function withoutText(local: LocalChange | null): LocalChange | null {
-  return local?.kind === "edit" && local.path !== null ? { ...local, sourceHash: null } : null;
+  return local?.kind === "edit" && local.path !== null ? { ...local, sourceHash: null, from: null } : null;
 }
 
 export function nextPath(path: string): string {
