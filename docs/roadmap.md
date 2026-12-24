@@ -422,6 +422,8 @@ needs you.
 - The Sources screen says when each source was last read, what stopped, and what to do.
 - Search that is behind says so next to its results. An unreadable file is named with its
   error.
+- When two edits of a note disagree, the note shows both versions of just those lines, in
+  place. One tap keeps either or both, and the server keeps the other.
 - Text typed while another device deleted the note goes on in a new note, which says so once.
 - When the server is unreachable and this browser has no copy, the app says so and keeps trying.
 
@@ -464,8 +466,6 @@ links.
 
 Not built:
 
-- Choosing line by line between two versions of a note, in the note itself. The conflict banner
-  still offers whole versions.
 - Adding many photos at once, each as its own note.
 - Faces for people and dates.
 

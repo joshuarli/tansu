@@ -193,7 +193,7 @@ describe("document sessions", () => {
     }
   });
 
-  it("retains a mutation conflict draft from a clean session without replacing its source", () => {
+  it("takes the text that was set aside into a clean session", () => {
     const canonical = document(2, "# Canonical\n", 2);
     const conflictDraft = {
       draftId: 9,
@@ -207,7 +207,7 @@ describe("document sessions", () => {
     const session = new DocumentSession(identity, 1, workspace, services);
     session.loaded(document(1, "# One\n", 1), { anchor: 2, head: 5 });
 
-    expect(session.reconcileMutationConflict({ state: "conflict", current: canonical, draft: conflictDraft }))
+    expect(session.reconcileMutationConflict({ state: "conflict", current: canonical, draft: conflictDraft }, "# Aside\n"))
       .toBe("conflict");
 
     expect(session.state).toMatchObject({
@@ -217,7 +217,7 @@ describe("document sessions", () => {
       conflictDraft,
       draft: {
         localRevision: 1,
-        source: "# One\n",
+        source: "# Aside\n",
         selection: { anchor: 2, head: 5 },
         mutationId: expect.any(String),
       },
@@ -226,7 +226,7 @@ describe("document sessions", () => {
       expect.objectContaining({
         baseRevision: 1,
         localRevision: 1,
-        source: "# One\n",
+        source: "# Aside\n",
         selection: { anchor: 2, head: 5 },
       }),
       "structural",
@@ -266,7 +266,7 @@ describe("document sessions", () => {
       sourceHash: hash(9),
       createdAtMs: 11,
     };
-    expect(session.reconcileMutationConflict({ state: "conflict", current: newerCanonical, draft: newerConflictDraft }))
+    expect(session.reconcileMutationConflict({ state: "conflict", current: newerCanonical, draft: newerConflictDraft }, "# Aside\n"))
       .toBe("conflict");
 
     expect(session.state.status).toBe("conflict");

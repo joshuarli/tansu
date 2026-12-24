@@ -31,7 +31,6 @@ import type {
   V2RevisionMeta,
   V2SaveNoteRequest,
   V2RenameNoteRequest,
-  V2RestoreConflictRequest,
   V2RestoreRevisionRequest,
   V2SearchRequest,
   V2SearchResponse,
@@ -92,7 +91,7 @@ export type V2EventHandlers = {
   onResync: (snapshot: V2VaultSnapshot) => void | Promise<void>;
   onError?: (error: unknown) => void;
   /** The server kept an edit as a conflict draft instead of merging it. */
-  onConflict?: (outcome: Extract<V2MutationOutcome, { state: "conflict" }>) => void;
+  onConflict?: (outcome: Extract<V2MutationOutcome, { state: "conflict" }>, aside: string) => void;
   /** The server refuses the note's change until the person changes it again. */
   onProblem?: (note: V2NoteMeta, problem: string) => void;
   /** The vault was restored from a backup, so revisions the app knows no longer count. */
@@ -135,12 +134,6 @@ export type V2VaultClient = {
     id: string,
     revision: number,
     request: V2RestoreRevisionRequest,
-    signal?: AbortSignal,
-  ) => Promise<V2MutationResponse>;
-  restoreConflictDraft: (
-    id: string,
-    draftId: number,
-    request: V2RestoreConflictRequest,
     signal?: AbortSignal,
   ) => Promise<V2MutationResponse>;
   saveSettings: (request: V2SettingsRequest, signal?: AbortSignal) => Promise<V2SettingsResponse>;
@@ -380,12 +373,6 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
         },
         restoreRevision: async (id, revision, body, signal) => {
           const result = await send(`${notePath(id)}/revisions/${positiveSafeInteger(revision, "revision")}/restore`, "POST", body, decodeV2MutationResponse, signal);
-          assertMutationId(result, body.mutationId);
-          assertMutationIdentity(result, id);
-          return result;
-        },
-        restoreConflictDraft: async (id, draftId, body, signal) => {
-          const result = await send(`${notePath(id)}/conflicts/${positiveSafeInteger(draftId, "draft id")}/restore`, "POST", body, decodeV2MutationResponse, signal);
           assertMutationId(result, body.mutationId);
           assertMutationIdentity(result, id);
           return result;

@@ -130,12 +130,6 @@ export class LocalVault {
           { ...request, precondition: await this.serverPrecondition(id, request.precondition) },
           signal,
         ),
-      restoreConflictDraft: async (id, draftId, request, signal) => {
-        const precondition = await this.serverPrecondition(id, request.precondition);
-        const response = await this.network.restoreConflictDraft(id, draftId, { ...request, precondition }, signal);
-        await this.engine?.dismissDrafts(id, new Set([draftId]));
-        return response;
-      },
       saveSettings: async (request, signal) => {
         const response = await this.network.saveSettings(request, signal);
         if (this.latestDetails !== null) {
@@ -581,8 +575,9 @@ export class LocalVault {
     if (draftId === undefined) this.reportedDrafts.delete(noteId);
     if (draftId === undefined || !this.connected || this.reportedDrafts.get(noteId) === draftId) return;
     let draft;
+    let content;
     try {
-      ({ draft } = await this.network.openConflictDraft(noteId, draftId));
+      ({ draft, content } = await this.network.openConflictDraft(noteId, draftId));
     } catch (error) {
       if (error instanceof V2ApiError && error.kind?.code === "conflict_draft_not_found") {
         await engine.dismissDrafts(noteId, new Set([draftId]));
@@ -592,7 +587,7 @@ export class LocalVault {
     const current = await this.document(engine, noteId);
     if (current === null) return;
     this.reportedDrafts.set(noteId, draftId);
-    handlers.onConflict?.({ state: "conflict", current, draft });
+    handlers.onConflict?.({ state: "conflict", current, draft }, content);
   }
 
   /** The note as the app shows it, or null when it is not there or its text has not been read. */

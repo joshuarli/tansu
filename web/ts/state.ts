@@ -1,5 +1,4 @@
 import type {
-  V2ConflictDraftDocument,
   V2NoteDocument,
   V2NoteMeta,
   V2RevisionDocument,
@@ -133,7 +132,6 @@ export type State = {
   revisionList: V2RevisionMeta[] | null;
   revisionSelectedEventId: RevisionEventId | null;
   revisionDocument: V2RevisionDocument | null;
-  conflictDraft: V2ConflictDraftDocument | null;
   storagePersisted: boolean | null;
   syncStatus: SyncStatus;
   noteDialog: NoteDialog | null;
@@ -178,7 +176,6 @@ export function createState(vault: VaultId): State {
     revisionList: null,
     revisionSelectedEventId: null,
     revisionDocument: null,
-    conflictDraft: null,
     storagePersisted: null,
     syncStatus: { offline: false, unsentNotes: 0 },
     noteDialog: null,

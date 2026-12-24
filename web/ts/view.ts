@@ -1,5 +1,6 @@
 import type { CommandItem, ViewEvent } from "./app/events.ts";
 import { button, el, span } from "./dom.ts";
+import { lineChanges } from "./line-diff.ts";
 import {
   activeTab,
   loadedDraft,
@@ -539,28 +540,6 @@ function renderMain(state: State, actions: ViewActions): HTMLElement {
   } else {
     workspace.append(renderNoteTags(state, actions, active));
     workspace.append(renderEditorMount(false));
-    if (active.conflict) {
-      const banner = el(
-        "div",
-        "conflict-banner",
-        span("Save conflict. Your rejected draft is recoverable on the server."),
-      );
-      banner.append(
-        button(
-          "View draft",
-          "View conflict draft",
-          () => actions.dispatch({ type: "conflict.view" }),
-          "text-button",
-        ),
-        button(
-          "Restore draft",
-          "Restore conflict draft",
-          () => actions.dispatch({ type: "conflict.restore" }),
-          "text-button",
-        ),
-      );
-      workspace.append(banner);
-    }
     if (active.kind === "saved" && state.continuedNotes.has(active.noteId)) {
       const { noteId } = active;
       workspace.append(el(
@@ -864,9 +843,6 @@ function focusOnOpen(input: HTMLInputElement, select = false): void {
 
 function renderHistoryPanel(state: State, actions: ViewActions): HTMLElement | null {
   const active = activeTab(state);
-  if (state.conflictDraft !== null && active?.kind === "saved" && active.noteId === state.conflictDraft.draft.noteId) {
-    return renderConflictPanel(state, actions);
-  }
   if (state.activeOverlay === "revisions" && active?.kind === "saved" && state.revisionNoteId === active.noteId) {
     return renderRevisionsPanel(state, actions);
   }
@@ -947,65 +923,6 @@ function renderRevisionsPanel(state: State, actions: ViewActions): HTMLElement {
   return panel;
 }
 
-function renderConflictPanel(state: State, actions: ViewActions): HTMLElement {
-  const draft = state.conflictDraft;
-  const active = activeTab(state);
-  const conflict = active?.kind === "saved" && active.session?.state.status === "conflict"
-    ? active.session.state
-    : null;
-  const canonical = conflict?.canonical.content ?? (active?.kind === "saved" ? active.doc?.content ?? "" : "");
-  const localDraft = active === undefined ? "" : loadedDraft(active) ?? "";
-  const sessionState = active?.kind === "saved" ? active.session?.state : undefined;
-  const recovery = document.createElement("details");
-  recovery.className = "conflict-draft-recovery";
-  recovery.open = true;
-  recovery.append(el("summary", "", "Stored conflict draft"));
-  recovery.append(el("pre", "diff-preview", draft?.content ?? ""));
-  const saveMerge = button(
-    "Save merge",
-    "Save merge against the latest canonical revision",
-    () => actions.dispatch({ type: "conflict.merge" }),
-    "primary-button",
-  );
-  saveMerge.disabled = active?.kind !== "saved" || !active.conflict;
-  const restore = button(
-    "Restore conflict draft",
-    "Restore conflict draft",
-    () => actions.dispatch({ type: "conflict.restore" }),
-    "text-button",
-  );
-  restore.disabled = active?.kind !== "saved" || !active.conflict;
-  const mergeHint = sessionState?.status === "saving"
-    ? sessionState.phase === "pendingMaterialization"
-      ? "The merge is accepted and is waiting for the note to be materialized."
-      : "Saving the merge against the current canonical note…"
-    : sessionState?.status === "unavailable"
-    ? "The merge could not be saved. Your edited source is still checkpointed."
-    : "Edit the merge in the note pane. The canonical version stays read-only.";
-  const panel = el(
-    "aside",
-    "history-edge-panel revisions-panel conflict-merge-panel",
-    el(
-      "div",
-      "history-edge-header",
-      span("Conflict merge"),
-      button("×", "Close history panel", () => actions.dispatch({ type: "overlay.close" }), "history-edge-close"),
-    ),
-    el("p", "merge-editor-hint", mergeHint),
-    el("div", "merge-canonical-pane", span("Current canonical", "history-preview-heading"), renderDiffPreview(canonical, localDraft)),
-    recovery,
-    el(
-      "div",
-      "modal-actions",
-      restore,
-      saveMerge,
-    ),
-  );
-  panel.setAttribute("aria-label", "Conflict merge");
-  panel.dataset["key"] = "history-edge:conflict";
-  return panel;
-}
-
 function revisionTimeline(
   revisions: V2RevisionMeta[] | null,
   selectedEventId: State["revisionSelectedEventId"],
@@ -1051,75 +968,16 @@ function renderDiffPreview(before: string, after: string): HTMLElement {
   return preview;
 }
 
+const LONGEST_DIFF = 160;
+
 function diffLines(before: string[], after: string[]): DiffLine[] {
-  let prefix = 0;
-  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix += 1;
-  let suffix = 0;
-  while (suffix < before.length - prefix && suffix < after.length - prefix &&
-    before[before.length - suffix - 1] === after[after.length - suffix - 1]) suffix += 1;
-  const removed = before.slice(prefix, before.length - suffix);
-  const added = after.slice(prefix, after.length - suffix);
-  if (removed.length === 0) return boundedDiffLines("added", added);
-  if (added.length === 0) return boundedDiffLines("removed", removed);
-  if (removed.length * added.length > 500_000 || removed.length + added.length > 160) {
-    const lines: DiffLine[] = removed.slice(0, 79).map((content) => ({ kind: "removed", content }));
-    if (removed.length > 79 || added.length > 79) {
-      lines.push({ kind: "omitted", content: "Additional changes omitted" });
-    }
-    lines.push(...added.slice(0, 79).map((content): DiffLine => ({ kind: "added", content })));
-    return lines;
-  }
-  const common = Array.from({ length: removed.length + 1 }, () => new Uint32Array(added.length + 1));
-  for (let left = removed.length - 1; left >= 0; left -= 1) {
-    const row = common[left];
-    const nextRow = common[left + 1];
-    if (row === undefined || nextRow === undefined) continue;
-    for (let right = added.length - 1; right >= 0; right -= 1) {
-      row[right] = removed[left] === added[right]
-        ? (nextRow[right + 1] ?? 0) + 1
-        : Math.max(nextRow[right] ?? 0, row[right + 1] ?? 0);
-    }
-  }
-  const lines: DiffLine[] = [];
-  let left = 0;
-  let right = 0;
-  while (left < removed.length || right < added.length) {
-    const removedLine = left < removed.length ? removed[left] : undefined;
-    const addedLine = right < added.length ? added[right] : undefined;
-    if (removedLine !== undefined && removedLine === addedLine) {
-      left += 1;
-      right += 1;
-    } else if (addedLine === undefined ||
-      (removedLine !== undefined && lcsLength(common, left + 1, right) >= lcsLength(common, left, right + 1))) {
-      if (removedLine === undefined) break;
-      if (!appendDiffLine(lines, { kind: "removed", content: removedLine })) return lines;
-      left += 1;
-    } else {
-      if (addedLine === undefined) break;
-      if (!appendDiffLine(lines, { kind: "added", content: addedLine })) return lines;
-      right += 1;
-    }
-  }
-  return lines;
-}
-
-function lcsLength(common: Uint32Array[], left: number, right: number): number {
-  return common[left]?.[right] ?? 0;
-}
-
-function boundedDiffLines(kind: "added" | "removed", content: string[]): DiffLine[] {
-  const lines: DiffLine[] = content.slice(0, 160).map((line) => ({ kind, content: line }));
-  if (content.length > 160) lines[159] = { kind: "omitted", content: "Additional changes omitted" };
-  return lines;
-}
-
-function appendDiffLine(lines: DiffLine[], line: DiffLine): boolean {
-  if (lines.length < 160) {
-    lines.push(line);
-    return true;
-  }
-  lines[159] = { kind: "omitted", content: "Additional changes omitted" };
-  return false;
+  const lines = lineChanges(before, after).flatMap(({ from, to, otherFrom, otherTo }): DiffLine[] => [
+    ...before.slice(from, to).map((content): DiffLine => ({ kind: "removed", content })),
+    ...after.slice(otherFrom, otherTo).map((content): DiffLine => ({ kind: "added", content })),
+  ]);
+  if (lines.length <= LONGEST_DIFF) return lines;
+  const half = LONGEST_DIFF / 2 - 1;
+  return [...lines.slice(0, half), { kind: "omitted", content: "Additional changes omitted" }, ...lines.slice(-half)];
 }
 
 function renderSettingsPanel(settings: Settings, storagePersisted: State["storagePersisted"], actions: ViewActions): HTMLElement {

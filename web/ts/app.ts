@@ -9,7 +9,7 @@ import { growFrom, shrinkInto } from "./app/recall-motion.ts";
 import { PointerPress } from "./app/pointer-press.ts";
 import { hasTouchKeyboard, RecallScreen, type Look } from "./app/recall.ts";
 import { SourcesScreen } from "./app/sources.ts";
-import { cornerLine, needsOf, type Trouble } from "./app/sources-report.ts";
+import { asideLabel, cornerLine, needsOf, type Trouble } from "./app/sources-report.ts";
 import { followSidewaysDrags } from "./app/sideways-drag.ts";
 import { applySettingsForm } from "./app/settings-policy.ts";
 import { DocumentSession, defaultDocumentSessionServices, type DocumentSessionServices, type DocumentSessionState } from "./app/document-session.ts";
@@ -102,6 +102,8 @@ function savedTheme(): State["theme"] {
 
 type VaultClient = ReturnType<AppServices["api"]["forVault"]>;
 type ConflictOutcome = Extract<V2MutationOutcome, { state: "conflict" }>;
+/** A conflict that sync found. Text typed since then is saved first when it builds on the note's own text. */
+type FoundConflict = { outcome: ConflictOutcome; aside: string; step: "found" | "awaitingSave" | "shown" };
 type MutationTarget = { identity: ServerIdentity; client: VaultClient; tab: SavedTab; session: DocumentSession };
 
 export class TansuApp {
@@ -126,7 +128,7 @@ export class TansuApp {
   private editorCaptureTimer: number | undefined;
   private readonly inFlightActions = new Set<Promise<unknown>>();
   private readonly pendingRenames = new Set<NoteId>();
-  private readonly unresolvedConflicts = new Map<NoteId, ConflictOutcome>();
+  private readonly unresolvedConflicts = new Map<NoteId, FoundConflict>();
   /** Notes that took over the text of a deleted one, by the deleted note. */
   private readonly successors = new Map<string, V2NoteMeta>();
   private sourceList: SourceList | null = null;
@@ -843,12 +845,12 @@ export class TansuApp {
         }
         logClientEvent("warn", "client.events", { error: errorSummary(error) });
       },
-      onConflict: (outcome) => {
+      onConflict: (outcome, aside) => {
         if (generation !== this.bootGeneration || !this.isCurrentVault(identity, client)) return;
         const id = toNoteId(outcome.current.meta.noteId);
-        this.unresolvedConflicts.set(id, outcome);
+        this.unresolvedConflicts.set(id, { outcome, aside, step: "found" });
         const tab = tabById(this.state, id);
-        if (tab === undefined) this.notify(`"${outcome.current.meta.title}" has a conflict to resolve`);
+        if (tab === undefined) this.notify(`"${outcome.current.meta.title}" has two versions`);
         else this.showUnresolvedConflict(tab);
       },
       onProblem: (note, problem) => {
@@ -877,21 +879,41 @@ export class TansuApp {
 
   /** A conflict that sync found has no save waiting for it, so the tab learns of it here. */
   private showUnresolvedConflict(tab: SavedTab): void {
-    const outcome = this.unresolvedConflicts.get(tab.noteId);
+    const found = this.unresolvedConflicts.get(tab.noteId);
     const { session } = tab;
-    if (outcome === undefined || session === null || session.reconcileMutationConflict(outcome) !== "conflict") return;
-    this.adoptConflict(tab, outcome);
+    if (found === undefined || session === null) return;
+    this.captureActiveEditor();
+    const { state } = session;
+    const isUnsaved = state.status === "dirty" || state.status === "saving";
+    if (isUnsaved && state.base.sourceHash === found.outcome.current.meta.sourceHash) {
+      found.step = "awaitingSave";
+      return;
+    }
+    const current = found.step === "awaitingSave" && tab.doc !== null ? tab.doc : found.outcome.current;
+    if (this.adoptConflict(tab, session, { ...found.outcome, current }, found.aside)) found.step = "shown";
     this.render();
   }
 
-  private adoptConflict(tab: SavedTab, outcome: ConflictOutcome): void {
+  private adoptConflict(tab: SavedTab, session: DocumentSession, outcome: ConflictOutcome, aside: string): boolean {
+    if (session.state.status === "clean" && tab.editorSession !== null &&
+      this.editor?.reloadIfClean(tab.editorSession, aside).kind === "dirty") return false;
+    if (session.reconcileMutationConflict(outcome, aside) !== "conflict") return false;
     tab.doc = outcome.current;
     tab.conflict = true;
     this.state.notes.set(tab.noteId, outcome.current.meta);
-    if (this.state.conflictDraft?.draft.noteId === tab.noteId &&
-      this.state.conflictDraft.draft.draftId !== outcome.draft.draftId) {
-      this.state.conflictDraft = null;
-    }
+    return true;
+  }
+
+  /** Puts both versions of the lines that disagree into the open note. */
+  private showVersions(): void {
+    const tab = activeTab(this.state);
+    const state = tab?.kind === "saved" ? tab.session?.state : undefined;
+    if (state?.status !== "conflict" || this.editor === null || this.attachedEditor?.tab !== tab) return;
+    const open = this.editor.showVersions({
+      inNote: normalizeMarkdownNewlines(state.canonical.content),
+      asideLabel: asideLabel(state.conflictDraft.createdAtMs, Date.now()),
+    });
+    if (open === 0 && this.state.workspaceOwned) this.runAsync(this.saveConflictMerge(), "Save failed");
   }
 
   private async applyServerEvent(event: V2ServerEvent): Promise<void> {
@@ -1038,6 +1060,7 @@ export class TansuApp {
         return;
       }
       this.scheduleWorkspaceSave();
+      this.showVersions();
     }
   }
 
@@ -1120,6 +1143,10 @@ export class TansuApp {
         if (generation === this.bootGeneration && !this.transitioningVault && currentVault()) {
           this.runAsync(this.manualSave(), "Save failed");
         }
+      },
+      onVersionsSettled: () => {
+        if (generation !== this.bootGeneration || !currentVault()) return;
+        queueMicrotask(() => this.runAsync(this.saveConflictMerge(), "Save failed"));
       },
       onChange: (change) => {
         if (generation !== this.bootGeneration || this.transitioningVault || !this.state.workspaceOwned || !currentVault()) return;
@@ -1399,13 +1426,11 @@ export class TansuApp {
     tab.dirty = snapshot.dirty;
     tab.saving = snapshot.saving;
     tab.conflict = snapshot.conflict;
-    if (this.state.conflictDraft?.draft.noteId === tab.noteId &&
-      (value.status === "clean" || value.status === "conflict" &&
-        value.conflictDraft.draftId !== this.state.conflictDraft.draft.draftId)) {
-      this.state.conflictDraft = null;
-    }
     if (snapshot.title !== undefined && !this.pendingRenames.has(tab.noteId)) tab.title = snapshot.title;
     if (snapshot.path !== undefined) tab.path = snapshot.path;
+    const found = value.status === "clean" ? this.unresolvedConflicts.get(tab.noteId)?.step : undefined;
+    if (found === "shown") this.unresolvedConflicts.delete(tab.noteId);
+    if (found === "awaitingSave") queueMicrotask(() => this.showUnresolvedConflict(tab));
     if (value.status === "auth-locked") {
       this.runAsync(this.lockForAuthentication(), "Local recovery storage failed", false);
       return;
@@ -1799,7 +1824,7 @@ export class TansuApp {
     return {
       list: this.sourceList,
       unreadable: this.state.boot?.skippedEntries ?? [],
-      doubled: [...this.unresolvedConflicts.values()].map(({ current: { meta } }) => ({ noteId: meta.noteId, title: meta.title })),
+      doubled: [...this.unresolvedConflicts.values()].map(({ outcome: { current: { meta } } }) => ({ noteId: meta.noteId, title: meta.title })),
     };
   }
 
@@ -2425,7 +2450,6 @@ export class TansuApp {
     if (tab?.kind !== "saved" || identity === null || client === null) return;
     const requestToken = ++this.revisionRequestToken;
     this.state.activeOverlay = "revisions";
-    this.state.conflictDraft = null;
     this.state.revisionNoteId = tab.noteId;
     this.state.revisionList = null;
     this.state.revisionSelectedEventId = null;
@@ -2525,29 +2549,6 @@ export class TansuApp {
     }
   }
 
-  private async viewConflictDraft(): Promise<void> {
-    this.captureActiveEditor();
-    const tab = activeTab(this.state);
-    const status = tab?.kind === "saved" ? tab.session?.state : undefined;
-    const identity = this.identity;
-    const client = this.vaultClient;
-    if (tab?.kind !== "saved" || status?.status !== "conflict" ||
-      identity === null || client === null) return;
-    this.revisionRequestToken += 1;
-    if (this.state.activeOverlay === "revisions") this.state.activeOverlay = null;
-    this.state.revisionNoteId = null;
-    this.state.revisionList = null;
-    this.state.revisionSelectedEventId = null;
-    this.state.revisionDocument = null;
-    this.render();
-    const draft = await client.openConflictDraft(tab.noteId, status.conflictDraft.draftId);
-    if (!this.isCurrentTab(tab, identity, client) || activeTab(this.state) !== tab ||
-      tab.session?.state.status !== "conflict" ||
-      tab.session.state.conflictDraft.draftId !== draft.draft.draftId) return;
-    this.state.conflictDraft = draft;
-    this.render();
-  }
-
   private async saveConflictMerge(): Promise<void> {
     this.captureActiveEditor();
     const tab = activeTab(this.state);
@@ -2555,32 +2556,6 @@ export class TansuApp {
     const status = session?.state;
     if (tab?.kind !== "saved" || session === null || status?.status !== "conflict") return;
     await this.documents.for(tab.noteId).track(session.saveConflictMerge());
-    if (session.state.status !== "clean") return;
-    this.unresolvedConflicts.delete(tab.noteId);
-    if (this.state.conflictDraft?.draft.noteId === tab.noteId) {
-      this.state.conflictDraft = null;
-      this.render();
-    }
-  }
-
-  private async restoreConflictDraft(): Promise<void> {
-    this.captureActiveEditor();
-    const tab = activeTab(this.state);
-    const session = tab?.kind === "saved" ? tab.session : null;
-    const status = session?.state;
-    const identity = this.identity;
-    const client = this.vaultClient;
-    if (tab?.kind !== "saved" || session === null || status?.status !== "conflict" || identity === null || client === null) return;
-    const { meta } = status.canonical;
-    const precondition = { baseRevision: meta.revision, baseSourceHash: meta.sourceHash, baseDiskHash: meta.diskHash };
-    const conflictDraft = this.state.conflictDraft;
-    if (conflictDraft === null || conflictDraft.draft.draftId !== status.conflictDraft.draftId ||
-      conflictDraft.draft.noteId !== tab.noteId) return;
-    await this.documents.for(tab.noteId).track((async () => {
-      const response = await client.restoreConflictDraft(tab.noteId, status.conflictDraft.draftId, { mutationId: mutationId(), precondition });
-      await this.handleMutation(response, { identity, client, tab, session }, status.draft.localRevision, conflictDraft.content);
-    })());
-    if (this.isCurrentTab(tab, identity, client)) this.state.conflictDraft = null;
   }
 
   private async handleMutation(
@@ -2610,9 +2585,9 @@ export class TansuApp {
       if (!tabIsCurrent()) return;
       this.state.notes.set(tab.noteId, document.meta);
     } else if (response.outcome.state === "conflict") {
-      session.reconcileMutationConflict(response.outcome);
+      const { content: aside } = await client.openConflictDraft(tab.noteId, response.outcome.draft.draftId);
       if (!this.isCurrentTab(tab, identity, client) || tab.session !== session) return;
-      this.adoptConflict(tab, response.outcome);
+      this.adoptConflict(tab, session, response.outcome, aside);
     }
     this.render();
   }
@@ -2860,18 +2835,6 @@ export class TansuApp {
       }
       case "revisions.branch": {
         this.runAsync(this.branchFromSelectedRevision(), "Branch failed");
-        return;
-      }
-      case "conflict.view": {
-        this.runAsync(this.viewConflictDraft(), "Conflict draft failed");
-        return;
-      }
-      case "conflict.merge": {
-        this.runAsync(this.saveConflictMerge(), "Merge failed");
-        return;
-      }
-      case "conflict.restore": {
-        this.runAsync(this.restoreConflictDraft(), "Restore failed");
         return;
       }
       case "continued.dismiss": {
@@ -3220,7 +3183,6 @@ export class TansuApp {
     this.state.activeOverlay = null;
     this.state.revisionSelectedEventId = null;
     this.state.revisionDocument = null;
-    this.state.conflictDraft = null;
     this.state.noteDialog = null;
     this.state.contextMenu = null;
     if (this.state.activeTab === null && this.state.recall === null) this.showHome();
@@ -3229,7 +3191,7 @@ export class TansuApp {
   }
 
   private hasOverlay(): boolean {
-    return this.state.activeOverlay !== null || this.state.conflictDraft !== null || this.state.noteDialog !== null || this.state.contextMenu !== null;
+    return this.state.activeOverlay !== null || this.state.noteDialog !== null || this.state.contextMenu !== null;
   }
 
   private captureOverlayReturn(): void {
@@ -3329,7 +3291,6 @@ export class TansuApp {
     this.state.authError = null;
     this.state.boot = null;
     this.state.activeOverlay = null;
-    this.state.conflictDraft = null;
     this.state.noteDialog = null;
     this.state.contextMenu = null;
     this.eventSubscription?.close();

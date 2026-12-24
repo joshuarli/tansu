@@ -467,8 +467,10 @@ export class DocumentSession {
     return "unchanged";
   }
 
+  /** A session without unsaved text of its own takes the text that the server set aside. */
   reconcileMutationConflict(
     outcome: Extract<V2MutationOutcome, { state: "conflict" }>,
+    aside: string,
   ): "unchanged" | "reloaded" | "conflict" {
     if (outcome.current.meta.noteId !== this.identity.noteId) {
       throw new SessionProtocolError("Conflict response canonical identity does not match the document session");
@@ -481,8 +483,8 @@ export class DocumentSession {
     const draft: DirtyDraft = state.draft.mutationId === null
       ? {
         localRevision: incrementSafeInteger(state.draft.localRevision, "localRevision"),
-        source: state.draft.source,
-        selection: state.draft.selection,
+        source: aside,
+        selection: clampSelection(state.draft.selection, aside.length),
         mutationId: validMutationId(this.services.createMutationId()),
       }
       : state.draft;

@@ -50,6 +50,7 @@ import type {
 } from "./tansu-extensions.js";
 import { resolveWikiTarget, suggestWikiTargets, type WikiNote } from "./wiki-target.js";
 import { visibleWikiImageNames, wikiImages } from "./wiki-images.js";
+import { noteVersions, settlesVersions, showVersions, versionChoice, type Versions } from "./versions.js";
 import { wikiPreviewCards } from "./wiki-preview.js";
 import {
   toggleBold,
@@ -258,6 +259,8 @@ export type EditorHandle = {
   setFindHighlights(highlights: { matches: readonly FindMatch[]; selected: FindMatch | null }): void;
   revealFindMatch(match: FindMatch, place?: "nearest" | "center"): boolean;
   outline(): Outline;
+  /** Shows where the active document and the note's own text differ. Returns how many choices are open. */
+  showVersions(versions: Versions): number;
   formatSelection(command: FormatCommand): void;
   addTag(tag: string): Promise<AddTagOutcome>;
   undo(): boolean;
@@ -525,6 +528,7 @@ function createState(
       EditorView.atomicRanges.of((view) => foldedRanges(view.state)),
       findHighlightField,
       pendingImagePreviews,
+      noteVersions(),
       markdown({ base: markdownLanguage, codeLanguages: [], extensions: [highlightMarkdown] }),
       atomicEditorTheme,
       atomicMarkdownSyntax,
@@ -539,6 +543,7 @@ function createState(
         }
         if (origin === "load" || origin === "externalReload") return transaction;
         if (transaction.startState.facet(readOnlyFacet)) return [];
+        if (transaction.annotation(versionChoice) === true) return transaction;
         const frontmatter = frontmatterRange(transaction.startState);
         const nextFrontmatter = frontmatterRange(transaction.newDoc);
         if (frontmatter === null) return nextFrontmatter === null ? transaction : [];
@@ -813,17 +818,19 @@ export function createCodeMirrorEditor(container: HTMLElement, initialConfig: Ed
     const userTransactions = update.transactions.filter(
       (transaction) => transaction.docChanged && transaction.annotation(transactionOrigin) === "userEdit",
     );
-    if (userTransactions.length === 0) return;
-    data.revision += userTransactions.length;
-    data.dirty = true;
-    data.sourceCacheRevision = -1;
-    const change: EditorChange = {
-      noteId: activeSession.noteId,
-      revision: data.revision,
-      origin: "userEdit",
-    };
-    abortInvalidImagePastes(activeSession);
-    config.onChange?.(change);
+    if (userTransactions.length > 0) {
+      data.revision += userTransactions.length;
+      data.dirty = true;
+      data.sourceCacheRevision = -1;
+      const change: EditorChange = {
+        noteId: activeSession.noteId,
+        revision: data.revision,
+        origin: "userEdit",
+      };
+      abortInvalidImagePastes(activeSession);
+      config.onChange?.(change);
+    }
+    if (settlesVersions(update)) config.onVersionsSettled?.();
   });
 
   const pasteHandler = EditorView.domEventHandlers({
@@ -1418,6 +1425,10 @@ export function createCodeMirrorEditor(container: HTMLElement, initialConfig: Ed
     outline() {
       const data = ensureActive();
       return data === null ? { headings: [], complete: true } : outlineFromSyntaxTree(data.state);
+    },
+
+    showVersions(versions) {
+      return ensureActive() === null ? 0 : showVersions(view, versions);
     },
 
     formatSelection,

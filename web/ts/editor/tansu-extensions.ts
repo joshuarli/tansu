@@ -21,6 +21,8 @@ export type EditorConfig = {
   onFindRequested?: () => void;
   onActiveHeadingChange?: (heading: OutlineHeading | null) => void;
   onChange?: (change: EditorChange) => void;
+  /** The person chose a version for the last open difference. */
+  onVersionsSettled?: () => void;
   uploadPastedImage?: (request: EditorImageUploadRequest) => Promise<EditorImageUploadResult>;
   onImagePasteStateChange?: (state: EditorImagePasteState) => void;
 };
