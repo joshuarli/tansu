@@ -114,6 +114,21 @@ describe("v2 API client", () => {
     expect(bootstrap.searchStatus.unindexedOversizeNotes).toBe(2);
   });
 
+  it("decodes the health of every source and the notes each one brought", async () => {
+    const status = { name: "x-bookmarks", running: false, lastClient: "Laptop", lastSuccessAtMs: null, dueAtMs: 5 };
+    const list = {
+      sources: [
+        { ...status, health: { kind: "healthy" } },
+        { ...status, health: { kind: "failing", error: "HTTP 401", action: "Sign in", failedAtMs: 4 } },
+        { ...status, health: { kind: "overdue", action: "Open the browser" } },
+      ],
+      collections: [{ source: "x-bookmarks", noteCount: 3, lastArrivedAtMs: 2 }],
+    };
+    await expect(vaultWithResponse(list).sources()).resolves.toMatchObject(list);
+    await expect(vaultWithResponse({ ...list, sources: [{ ...status, health: { kind: "odd" } }] }).sources())
+      .rejects.toBeInstanceOf(V2ProtocolError);
+  });
+
   it("decodes skipped unreadable entries", () => {
     const bootstrap = decodeV2VaultBootstrap({
       vault: { vaultId: "vault-1", name: "Notes", error: null },

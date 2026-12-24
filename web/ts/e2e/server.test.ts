@@ -1223,11 +1223,11 @@ describe("real server harness", () => {
       await page.reload();
       await page.waitForSelector(".main", { state: "attached" });
       await expect.poll(() => page.locator("#editor-mount .cm-content").textContent()).toContain("written online");
-      await expect.poll(() => page.locator(".sync-status").innerText()).toBe("Offline");
+      await expect.poll(() => page.locator(".sync-status").innerText()).toBe("Offline.");
       await replaceEditorContent(page, offline);
       await createCodeMirrorNote(page, "Acceptance Created Offline");
       await expect.poll(() => page.locator(".sync-status").innerText())
-        .toBe("Offline · 2 notes changed only on this device");
+        .toBe("Offline. 2 notes are saved only on this device.");
       await page.reload();
       await page.waitForSelector(".main", { state: "attached" });
       await expect.poll(() => page.locator("#editor-mount .cm-content").textContent())
@@ -1241,6 +1241,25 @@ describe("real server harness", () => {
     await expect.poll(() => readVaultFile("acceptance-created-offline.md"), { timeout: 40_000 })
       .toContain("# Acceptance Created Offline");
     await expect.poll(() => page.locator(".sync-status").isVisible()).toBeFalsy();
+    await page.close();
+  }, 120_000);
+
+  it("acceptance: the search screen leads to the sources and the back button returns", async () => {
+    const page = await newLoggedPage();
+    await page.goto(baseUrl);
+    await page.waitForSelector(".main", { state: "attached" });
+    if (await page.locator(".recall").count() === 0) await page.keyboard.press("ControlOrMeta+k");
+    const corner = page.locator(".recall-corner");
+    await corner.click();
+    await page.getByText("Nothing arrives by itself yet.").waitFor();
+    await page.goBack();
+    await page.locator(".sources").waitFor({ state: "detached" });
+    await corner.click();
+    await page.keyboard.press("Escape");
+    await page.locator(".sources").waitFor({ state: "detached" });
+    await expect.poll(() => corner.isVisible()).toBeTruthy();
+    await page.locator(".recall input").fill("ha");
+    await expect.poll(() => corner.isVisible()).toBeFalsy();
     await page.close();
   }, 120_000);
 

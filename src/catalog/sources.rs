@@ -1,7 +1,7 @@
 use rusqlite::{OptionalExtension, ToSql, TransactionBehavior, params};
 
 use crate::Result;
-use crate::api_types::{SourceClaim, SourceHealth, SourceStatus};
+use crate::api_types::{SourceClaim, SourceCollection, SourceHealth, SourceStatus};
 use crate::catalog::{Catalog, generate_note_id};
 
 const LEASE_MS: i64 = 5 * 60 * 1000;
@@ -32,6 +32,19 @@ impl Catalog {
                 last_success_at_ms: row.get(4)?,
                 due_at_ms,
             })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn source_collections(&self) -> Result<Vec<SourceCollection>> {
+        let mut statement = self.conn.prepare(
+            "SELECT notes.provenance_source, COUNT(*), MAX(note_events.created_at_ms)
+             FROM notes JOIN note_events ON note_events.note_id=notes.note_id AND note_events.seq=1
+             WHERE notes.tombstoned=0 AND notes.provenance_source IS NOT NULL
+             GROUP BY notes.provenance_source ORDER BY notes.provenance_source",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(SourceCollection { source: row.get(0)?, note_count: row.get(1)?, last_arrived_at_ms: row.get(2)? })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

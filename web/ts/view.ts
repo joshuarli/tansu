@@ -43,6 +43,24 @@ export function renderLoading(): HTMLElement {
   return loading;
 }
 
+export function renderCannotStart({ reason, trying }: NonNullable<State["startProblem"]>, actions: ViewActions): HTMLElement {
+  const retry = button(trying ? "Trying…" : "Try now", "Try now", () => actions.dispatch({ type: "start.retry" }), "cannot-start-retry");
+  retry.dataset["key"] = "start-retry";
+  retry.disabled = trying;
+  const screen = el(
+    "main",
+    "cannot-start",
+    el("h1", "", reason === null ? "Tansu can’t reach your notes" : "Tansu can’t open your notes"),
+    el("p", "", reason === null
+      ? "The server isn’t answering, and this browser has no copy of them yet."
+      : `Something went wrong: ${reason}`),
+    el("p", "", "Trying again every few seconds."),
+    retry,
+  );
+  screen.dataset["viewRegion"] = "startup";
+  return screen;
+}
+
 export function renderNoVaultConfigured(): HTMLElement {
   const empty = el("main", "empty-state", el("h1", "empty-title", "No vault is configured"));
   empty.dataset["viewRegion"] = "startup";
@@ -233,14 +251,7 @@ export function renderStatusBar(state: State): HTMLElement {
     : tabIsDirty(active)
     ? "Unsaved"
     : "Saved";
-  const skipped = state.boot?.skippedEntries.length ?? 0;
-  return el(
-    "footer",
-    "statusbar",
-    span(text),
-    span(state.boot?.searchStatus.degraded ? "Search degraded" : ""),
-    span(skipped > 0 ? `${skipped} unreadable file${skipped === 1 ? "" : "s"} skipped` : ""),
-  );
+  return el("footer", "statusbar", span(text));
 }
 
 export function updateStatusBar(status: HTMLElement, state: State): void {
@@ -249,9 +260,9 @@ export function updateStatusBar(status: HTMLElement, state: State): void {
 
 /** Empty while the server has every change. `app.css` hides text that a normal save soon removes. */
 export function renderSyncStatus({ syncStatus: { offline, unsentNotes } }: State): HTMLElement {
-  const unsent = `${unsentNotes} note${unsentNotes === 1 ? "" : "s"} changed only on this device`;
-  const parts = [offline ? "Offline" : "", unsentNotes > 0 ? unsent : ""];
-  return el("div", "sync-status", parts.filter((part) => part !== "").join(" · "));
+  const unsent = unsentNotes === 1 ? "1 note is saved only on this device." : `${unsentNotes} notes are saved only on this device.`;
+  const sentences = [...offline ? ["Offline."] : [], ...unsentNotes > 0 ? [unsent] : []];
+  return el("div", "sync-status", sentences.join(" "));
 }
 
 export function updateSyncStatus(status: HTMLElement, state: State): void {
@@ -549,6 +560,16 @@ function renderMain(state: State, actions: ViewActions): HTMLElement {
         ),
       );
       workspace.append(banner);
+    }
+    if (active.kind === "saved" && state.continuedNotes.has(active.noteId)) {
+      const { noteId } = active;
+      workspace.append(el(
+        "div",
+        "continued-slip",
+        el("p", "", "This note was deleted on another device while you were typing. Your text is safe here, as a new note."),
+        button("Keep it", "Keep it", () => actions.dispatch({ type: "continued.dismiss", noteId }), "text-button"),
+        button("Delete it here too", "Delete it here too", () => actions.dispatch({ type: "note.delete", noteId }), "text-button"),
+      ));
     }
     if (activeDraftStorageFailed(active)) {
       workspace.append(

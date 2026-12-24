@@ -147,7 +147,9 @@ export type SourceHealth = { "kind": "healthy" } | { "kind": "failing", error: s
 
 export type SourceStatus = { name: string, health: SourceHealth, running: boolean, lastClient: string, lastSuccessAtMs: number | null, dueAtMs: number, };
 
-export type SourceList = { sources: Array<SourceStatus>, };
+export type SourceCollection = { source: string, noteCount: number, lastArrivedAtMs: number, };
+
+export type SourceList = { sources: Array<SourceStatus>, collections: Array<SourceCollection>, };
 
 export type ClaimSourceRequest = { sources: Array<string>, };
 

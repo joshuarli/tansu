@@ -33,6 +33,10 @@
   visibility: hidden;
 }
 
+.main.recall-choosing > .note-outline {
+  transition: none;
+}
+
 .main.recall-looking .topbar,
 .main.recall-looking .floating-controls,
 .main.recall-looking .phone-search {
@@ -114,10 +118,43 @@
   text-overflow: ellipsis;
 }
 
-.recall-close {
-  align-self: flex-end;
+.recall-top {
+  display: flex;
   flex: none;
-  margin: 4px 4px 4px 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 4px 4px 20px;
+}
+
+.recall-corner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--touch-target);
+  padding: 0;
+  color: var(--color-text-muted);
+}
+
+.recall-corner-needs {
+  color: var(--color-text);
+}
+
+.recall-corner-needs::before {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--color-warning);
+  content: "";
+}
+
+.recall-corner-away {
+  visibility: hidden;
+}
+
+.recall-close {
+  flex: none;
   width: var(--touch-target);
   height: var(--touch-target);
   padding: 0;
@@ -399,20 +436,36 @@
     padding-top: 62px;
   }
 
-  .recall-close {
+  .recall-top {
     position: absolute;
     top: 9px;
     right: 16px;
-    margin: 0;
+    padding: 0;
   }
 
   .recall:not(.recall-over-note) .recall-close {
     display: none;
   }
 
+  .main.recall-choosing {
+    pointer-events: none;
+  }
+
   .main.recall-choosing .topbar,
   .main.recall-choosing .floating-controls {
     visibility: visible;
+  }
+
+  #app:has(> .sources) .floating-controls {
+    visibility: hidden;
+  }
+
+  .main.recall-choosing .topbar {
+    margin-right: 280px;
+  }
+
+  .main.recall-choosing :is(.tab-strip, .floating-controls) {
+    pointer-events: auto;
   }
 
   .recall-piece {

@@ -145,6 +145,10 @@ export type State = {
   workspaceLockUnavailable: boolean;
   focusMode: boolean;
   tagSuggestions: TagSuggestionsState | null;
+  /** New notes that hold text typed into a note while another device deleted it, until the person has read so. */
+  continuedNotes: Set<string>;
+  /** Why the app has not opened yet. Without a reason the server gave no answer. */
+  startProblem: { reason: string | null; trying: boolean } | null;
 };
 
 export function createState(vault: VaultId): State {
@@ -186,6 +190,8 @@ export function createState(vault: VaultId): State {
     workspaceLockUnavailable: false,
     focusMode: false,
     tagSuggestions: null,
+    continuedNotes: new Set(),
+    startProblem: null,
   };
 }
 

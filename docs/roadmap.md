@@ -272,8 +272,8 @@ repository. `x-archive-cli` and the bctl appliance stay as the owner's backfill 
 
 The API reports each source's last sync, the device that ran it, and its health.
 Every failure names one action you can take, such as "Sign in to X in your
-browser." A source that stops syncing never goes quiet. Phase 8 adds the Sources
-screen.
+browser." A source that stops syncing never goes quiet: the search screen says so in its
+corner, and the Sources screen shows the action.
 
 On iPhone, an iOS Shortcut posts shared links to the ingest API.
 
@@ -414,13 +414,16 @@ The clue engine from phase 3 supplies the candidates. This phase needs the owner
 at a screen to review it. It also covers the Sources screen, animation, and visual
 design.
 
-The status bar has been hidden since the redesign of October 2026. This phase decides where
-"Search degraded" and the count of unreadable files appear, and how the offline notice should
-look. It also designs the states that the app does not show yet:
+The owner chose these states from a walkable prototype. Their rule is one line, only when it
+needs you.
 
-- A note has conflict drafts, shown in the note list.
-- Your text continues as a new note because the note was deleted elsewhere.
-- The app cannot start because the server is unreachable and this browser has no copy.
+- The corner of the search screen says "Sources", or names the one thing that needs the owner,
+  or counts several. A single need leads straight to its fix.
+- The Sources screen says when each source was last read, what stopped, and what to do.
+- Search that is behind says so next to its results. An unreadable file is named with its
+  error.
+- Text typed while another device deleted the note goes on in a new note, which says so once.
+- When the server is unreachable and this browser has no copy, the app says so and keeps trying.
 
 ### Principles
 
@@ -456,7 +459,13 @@ design from walkable prototypes over a copy of their notes.
 Known limits: the screen needs the server, it does not search unsaved drafts, and "more
 like this" compares only words and links.
 
-Not built: the Sources screen, the states listed above, and faces for people and dates.
+Not built:
+
+- Exact-word search over the offline copy while the server is unreachable.
+- Choosing line by line between two versions of a note, in the note itself. The conflict banner
+  still offers whole versions.
+- Adding many photos at once, each as its own note.
+- Faces for people and dates.
 
 ### What the owner's vault implies
 

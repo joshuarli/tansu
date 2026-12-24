@@ -1,0 +1,133 @@
+.sources {
+  position: fixed;
+  inset: 0;
+  overflow: hidden auto;
+  background: var(--color-bg-soft);
+  color: var(--color-text);
+  font-size: 17px;
+  line-height: 1.4;
+  touch-action: pan-y;
+}
+
+:where(.sources) button {
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sources-page {
+  max-width: var(--measure);
+  margin: 0 auto;
+  animation: sources-enter var(--dur-med) var(--ease-out);
+}
+
+@keyframes sources-enter {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+.sources-top {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 4px 0;
+}
+
+.sources-close {
+  width: var(--touch-target);
+  height: var(--touch-target);
+  padding: 0;
+  color: var(--color-text-muted);
+  font-size: 24px;
+}
+
+button.sources-close {
+  text-align: center;
+}
+
+.sources-body {
+  padding: 8px 24px 32px;
+}
+
+.sources-body p {
+  margin: 0 0 12px;
+}
+
+.sources-title {
+  margin: 0 0 20px;
+  outline: 0;
+  font: 400 28px/1.25 var(--font-voice);
+}
+
+.sources-row {
+  display: block;
+  width: 100%;
+  min-height: var(--touch-target);
+  padding: 12px 0;
+}
+
+.sources-row > span,
+.sources-file > span {
+  display: block;
+}
+
+.sources-says,
+.sources-action,
+.sources-fold {
+  font-size: 15px;
+}
+
+.sources-says,
+.sources-fold {
+  color: var(--color-text-muted);
+}
+
+.sources-says.sources-stopped {
+  color: var(--color-warning);
+}
+
+.sources-file {
+  overflow-wrap: anywhere;
+}
+
+.sources-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--dur-med) var(--ease-out);
+}
+
+.sources-fold.open {
+  grid-template-rows: 1fr;
+}
+
+.sources-fold > div {
+  overflow: hidden;
+}
+
+.sources-fold p {
+  margin: 0 0 4px;
+}
+
+.sources-fold p:last-child {
+  margin-bottom: 12px;
+}
+
+@media (min-width: 540px) {
+  .sources-top {
+    padding-top: 9px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sources-page {
+    animation: none;
+  }
+
+  .sources-fold {
+    transition: none;
+  }
+}

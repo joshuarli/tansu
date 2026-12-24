@@ -76,6 +76,7 @@ fn main() {
     push::<TagSuggestions>(&mut output);
     push::<SourceHealth>(&mut output);
     push::<SourceStatus>(&mut output);
+    push::<SourceCollection>(&mut output);
     push::<SourceList>(&mut output);
     push::<ClaimSourceRequest>(&mut output);
     push::<SourceClaim>(&mut output);

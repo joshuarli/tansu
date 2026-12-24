@@ -35,11 +35,7 @@ describe("view rendering", () => {
     tab.doc = { meta: note("n1", "one.md", "One", ["alpha"]), content: "# One\n" };
     tab.draft = "# Changed\n";
     tab.dirty = true;
-    state.boot!.searchStatus.degraded = true;
-    state.boot!.skippedEntries = [{ path: "Bad.md", error: "permission denied" }];
     expect(renderStatusBar(state).textContent).toContain("Unsaved");
-    expect(renderStatusBar(state).textContent).toContain("Search degraded");
-    expect(renderStatusBar(state).textContent).toContain("1 unreadable file skipped");
 
     tab.saving = true;
     expect(renderStatusBar(state).textContent).toContain("Saving");
@@ -47,9 +43,9 @@ describe("view rendering", () => {
 
   it.each([
     [false, 0, ""],
-    [true, 0, "Offline"],
-    [false, 1, "1 note changed only on this device"],
-    [true, 2, "Offline · 2 notes changed only on this device"],
+    [true, 0, "Offline."],
+    [false, 1, "1 note is saved only on this device."],
+    [true, 2, "Offline. 2 notes are saved only on this device."],
   ])("shows how far the server is behind when offline is %s with %i unsent notes", (offline, unsentNotes, text) => {
     const state = baseState();
     state.syncStatus = { offline, unsentNotes };

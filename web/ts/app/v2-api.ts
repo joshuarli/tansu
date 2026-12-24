@@ -39,6 +39,9 @@ import type {
   V2ServerEventUpdate,
   V2SettingsRequest,
   V2SettingsResponse,
+  SourceHealth,
+  SourceList,
+  SourceStatus,
   V2SkippedEntry,
   V2VaultBootstrapResponse,
   V2VaultMeta,
@@ -95,6 +98,8 @@ export type V2EventHandlers = {
   /** The vault was restored from a backup, so revisions the app knows no longer count. */
   onRestart?: () => void;
   onSyncStatus?: (status: SyncStatus) => void;
+  /** A save found its note deleted, so the text went on as another note. */
+  onContinued?: (deletedNoteId: string, successor: V2NoteMeta) => void;
 };
 
 export type V2EventSubscription = {
@@ -141,6 +146,7 @@ export type V2VaultClient = {
   recordHunt: (hunt: SearchHunt, signal?: AbortSignal) => Promise<SearchHuntResponse>;
   uploadImage: (mutationId: string, image: Blob, signal?: AbortSignal) => Promise<V2ImageUploadResponse>;
   loadAsset: (name: string, signal?: AbortSignal) => Promise<Blob>;
+  sources: (signal?: AbortSignal) => Promise<SourceList>;
   connectEvents: (afterEventVersion: number, handlers: V2EventHandlers) => V2EventSubscription;
   /** Reads events from one connection until it closes. It does not reconnect. */
   readEvents: (
@@ -347,6 +353,7 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
           if (value.noteId !== id) throw new V2ProtocolError("Preview identity does not match the request");
           return value;
         },
+        sources: (signal) => get("/sources", decodeSourceList, signal),
         listRevisions: async (id, signal) => {
           const values = await get(`${notePath(id)}/revisions`, decodeV2RevisionMetaArray, signal);
           if (values.some((revision) => revision.noteId !== id)) {
@@ -460,6 +467,43 @@ export function decodeV2VaultBootstrap(value: unknown): V2VaultBootstrap {
     searchStatus: decodeSearchStatus(field(body, "searchStatus")),
     skippedEntries: array(field(body, "skippedEntries"), "skippedEntries").map(decodeV2SkippedEntry),
   };
+}
+
+function decodeSourceList(value: unknown): SourceList {
+  const body = record(value, "source list");
+  return {
+    sources: array(field(body, "sources"), "sources").map(decodeSourceStatus),
+    collections: array(field(body, "collections"), "collections").map((entry) => {
+      const collection = record(entry, "source collection");
+      return {
+        source: string(field(collection, "source"), "source"),
+        noteCount: integer(field(collection, "noteCount"), "noteCount"),
+        lastArrivedAtMs: integer(field(collection, "lastArrivedAtMs"), "lastArrivedAtMs"),
+      };
+    }),
+  };
+}
+
+function decodeSourceStatus(value: unknown): SourceStatus {
+  const body = record(value, "source");
+  const lastSuccessAtMs = field(body, "lastSuccessAtMs");
+  return {
+    name: string(field(body, "name"), "name"),
+    health: decodeSourceHealth(field(body, "health")),
+    running: boolean(field(body, "running"), "running"),
+    lastClient: string(field(body, "lastClient"), "lastClient"),
+    lastSuccessAtMs: lastSuccessAtMs === null ? null : integer(lastSuccessAtMs, "lastSuccessAtMs"),
+    dueAtMs: integer(field(body, "dueAtMs"), "dueAtMs"),
+  };
+}
+
+function decodeSourceHealth(value: unknown): SourceHealth {
+  const body = record(value, "source health");
+  const kind = oneOf<SourceHealth["kind"]>(field(body, "kind"), "source health", { healthy: true, failing: true, overdue: true });
+  if (kind === "healthy") return { kind };
+  const action = string(field(body, "action"), "action");
+  if (kind === "overdue") return { kind, action };
+  return { kind, action, error: string(field(body, "error"), "error"), failedAtMs: integer(field(body, "failedAtMs"), "failedAtMs") };
 }
 
 function decodeV2SkippedEntry(value: unknown): V2SkippedEntry {
