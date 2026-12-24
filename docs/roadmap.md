@@ -8,8 +8,8 @@ Tansu becomes useful to its owner first, then opens to other people. The rest of
 the work runs in this order, which differs from the phase numbers:
 
 1. Phase 5, the sync engine.
-2. The parts of phase 7 that protect the owner's own notes: restore drills,
-   history pruning, and search speed at ten times the vault's size.
+2. The parts of phase 7 that serve the owner's own notes: restore drills, and
+   search speed at ten times the vault's size.
 3. Phase 8, the recall UI, with the owner at a screen.
 4. Phase 6 and the rest of phase 7, which open Tansu to other people.
 
@@ -296,7 +296,7 @@ browser, queues changes, and merges edits to different text. The page
 [loads offline](architecture.md#loading-the-page-offline). CI checks the merge proof
 and runs the simulation seeds, and a real-browser test edits and reloads with the server
 stopped. After a restore, the web app sends back the writes it still holds. The app does
-not yet show which changes are unsent; that is phase 8 work.
+not yet show which changes are unsent; that is the first part of phase 8.
 
 - Treat each tenant as a single writer that assigns each operation a server
   sequence number. This keeps per-vault mutations serialized. Keep mutation IDs
@@ -367,18 +367,25 @@ the other's data.
 
 ## Phase 7: Operations
 
-Run it as a service. Restore drills, history pruning, and the larger search gate
-come before phase 8. The rest waits until other people join.
+Run it as a service. Restore drills and the larger search gate come before phase 8.
+The rest waits until other people join.
 
 Status: restore drills landed 2026-12-23. Every nightly backup of the owner's server is
 restored and its canonical export compared before it is accepted, as
 [Deployment](deployment.md#back-up-with-iac) describes. The backups share a disk with the
 live state, so the owner still has to choose where a copy off the host goes.
 
+History pruning was measured on 2026-12-23 and moved after phase 8. One hour of
+continuous typing, saved every six seconds, adds 2.5 MB of snapshots to a note of
+median size and 5 MB to one at the 90th percentile, so an hour every day stays under
+2 GB a year. Packing the same versions of a note together takes less than 1% of that
+and deletes nothing. Build it when a vault's history passes 1 GB or tenants get quotas.
+
 - Run on the owner's hosts through `iac`, adding hosts as tenants grow.
 - Back up each tenant with point-in-time restore, and run a restore drill on a
   schedule.
-- Prune and compact history so tenants stay within storage quotas.
+- Pack old versions of a note together so tenants stay within storage quotas, with
+  every accepted version still recoverable.
 - Extend the phase 2 migrations to many tenants. A server whose tenant database
   does not match its migrations refuses to serve that tenant, which stays
   degraded while the others serve. Migrating all tenants reports a result for
@@ -386,8 +393,10 @@ live state, so the owner still has to choose where a copy off the host goes.
   data schema, as [Deployment](deployment.md) notes.
 - Report service-level objectives for availability, write durability, and
   search latency through Stats.
-- Extend the 100 ms search-to-painted gate in [Performance](performance.md) to
-  WebKit and to a tenant ten times the size of the owner's vault.
+- Pass the 100 ms search-to-painted gate in [Performance](performance.md) on an
+  idle host. `make bench-full` checks it in Chromium and WebKit, on the small
+  fixture and on a vault ten times the size of the owner's. Runs on a busy host
+  gave similar medians for both sizes.
 - Write a multi-tenant threat model and review it.
 - Carry one trace ID from each user action through client and server log
   events. Log completion durations for note opens, saves, and ingest jobs,
@@ -407,10 +416,14 @@ design, and voice input through a transcription service.
 Hex is a candidate, but its SDK needs a native helper, so it cannot run in
 Safari directly.
 
-The sync engine reports states that the app does not show yet, and this phase designs
-them:
+The sync engine reports states that the app does not show yet. The first one is needed before
+daily use, because the status bar says "Saved" for a change that only this browser has. It
+comes first, apart from the recall design:
 
 - The server is unreachable, or changes are waiting to be sent.
+
+This phase designs the others:
+
 - A note has conflict drafts, shown in the note list.
 - Your text continues as a new note because the note was deleted elsewhere.
 - The app cannot start because the server is unreachable and this browser has no copy.

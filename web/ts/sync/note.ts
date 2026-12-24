@@ -228,7 +228,7 @@ function transition(note: Note, event: NoteEvent): Note | null {
       });
     }
     case "renamed": {
-      return withLocalEdit(note, { path: event.path });
+      return note.local?.kind === "delete" ? note : withLocalEdit(note, { path: event.path });
     }
     case "removed": {
       return { ...note, local: { kind: "delete", sourceHash: seenText(note) }, problem: null };
@@ -288,6 +288,10 @@ function withLocalEdit(note: Note, change: { sourceHash: string; from?: string }
   return { ...note, local: { ...edit, ...change }, problem: null };
 }
 
+/**
+ * The server answers a repeated create as it did the first time, also when the note has been deleted
+ * since. A client that has not seen the note on the server reads it to find out.
+ */
 function accepted(note: Note, version: ServerVersion | null): Note {
   const sent = note.sending;
   if (sent === null || sent.kind === "recover") throw new Error("no change was sent");
@@ -303,6 +307,7 @@ function accepted(note: Note, version: ServerVersion | null): Note {
   const merged = version.sourceHash !== sent.sourceHash;
   return {
     ...next,
+    stale: note.stale || note.server.state === "absent",
     local: note.local?.kind === "edit" ? { ...note.local, from: null } : note.local,
     base: merged
       ? { sourceHash: sent.sourceHash, diskHash: version.diskHash, revision: null }
@@ -342,10 +347,14 @@ function epochChanged(note: Note, from: string, listed: ServerVersion | null): N
         : base;
     return { ...next, base: submitted, sending: null };
   }
-  if (base === null) return listed === null && localText(note) === null ? null : { ...next, sending: null };
-  if (base.revision === null) {
+  if (base === null || base.revision === null) {
+    if (note.local?.kind === "delete" && note.local.sourceHash === base?.sourceHash) {
+      return listed === null ? null : { ...next, base: null, sending: null };
+    }
+    const text = localText(note) ?? base?.sourceHash ?? null;
+    if (text === null) return listed === null ? null : { ...next, sending: null };
     return withLocalEdit({ ...next, base: null, sending: null }, {
-      sourceHash: localText(note) ?? base.sourceHash,
+      sourceHash: text,
       ...(listed === null ? { path: visiblePath(note) } : {}),
     });
   }
@@ -373,7 +382,7 @@ function settle(note: Note | null, newNoteId: string): Note[] {
   if (server.state === "deleted") {
     const tombstone: Note = { ...note, base: null, local: null, stale: false, problem: null };
     const text = localText(note);
-    if (text === null || text === note.base?.sourceHash) return [tombstone];
+    if (text === null || (text === note.base?.sourceHash && note.base.revision !== null)) return [tombstone];
     return [tombstone, newNote(newNoteId, visiblePath(note), text)];
   }
   if (server.state === "absent") return local?.kind === "edit" ? [note] : [];

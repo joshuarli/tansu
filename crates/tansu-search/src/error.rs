@@ -27,6 +27,11 @@ pub enum SearchError {
     SchemaMismatch,
     #[error("search index metadata is corrupt")]
     CorruptIndex,
+    #[error("current note could not be read: {source}")]
+    CurrentNote {
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
     #[error("overlay contains note identity more than once")]
     DuplicateOverlayNote,
 }

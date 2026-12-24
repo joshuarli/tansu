@@ -982,6 +982,29 @@ fn record_skipped_entries(catalog: &mut Catalog, report: &ReconcileReport) -> Re
     )
 }
 
+fn log_search_failure(logs: &LogHub, index: usize, action: &str, detail: &str) {
+    if !logs.enabled() {
+        return;
+    }
+    logs.server_event(
+        LogLevel::Warn,
+        "system.event",
+        None,
+        fields([
+            (
+                "system",
+                deser_value::value!({
+                    "component": "vault",
+                    "action": "search_failure",
+                    "operation": action,
+                    "detail": detail,
+                }),
+            ),
+            ("vault", deser_value::value!(index)),
+        ]),
+    );
+}
+
 fn log_skipped_entries(logs: &LogHub, index: usize, report: &ReconcileReport) {
     if !logs.enabled() {
         return;
@@ -1024,8 +1047,9 @@ impl VaultRuntime {
         log_skipped_entries(&logs, index, &report);
         let notes = catalog.live_notes()?;
         let mut search = SearchIndex::open(&config.state_path);
-        if search.rebuild(&config.path, &notes).is_err() {
+        if let Err(error) = search.rebuild(&config.path, &notes) {
             search.mark_needs_reconciliation(true);
+            log_search_failure(&logs, index, "rebuild search index at startup", &error.to_string());
         }
         let search_status = search.search_status();
         let unindexed_oversize = search.skipped_oversize().len();
@@ -1177,14 +1201,9 @@ impl VaultRuntime {
         let _op = self.lock_op();
         let catalog = self.lock_catalog();
         catalog
-            .live_notes()?
-            .into_iter()
-            .map(|note| {
-                let row = catalog
-                    .note_row_by_id(&note.note_id)?
-                    .ok_or_else(|| Error::NotFound(note.note_id.clone()))?;
-                v2_note_meta(&row.meta, &row.visible_hash)
-            })
+            .live_rows()?
+            .iter()
+            .map(|row| v2_note_meta(&row.meta, &row.visible_hash))
             .collect()
     }
 
@@ -1200,14 +1219,9 @@ impl VaultRuntime {
             .unwrap_or(u32::MAX);
         let catalog = self.lock_catalog();
         let notes = catalog
-            .live_notes()?
-            .into_iter()
-            .map(|note| {
-                let row = catalog
-                    .note_row_by_id(&note.note_id)?
-                    .ok_or_else(|| Error::NotFound(note.note_id.clone()))?;
-                v2_note_meta(&row.meta, &row.visible_hash)
-            })
+            .live_rows()?
+            .iter()
+            .map(|row| v2_note_meta(&row.meta, &row.visible_hash))
             .collect::<Result<Vec<_>>>()?;
         Ok(V2VaultBootstrapResponse {
             vault: self.vault_meta(),
@@ -1501,24 +1515,17 @@ impl VaultRuntime {
         Ok(ReadNotesResponse { documents, unavailable })
     }
 
-    fn live_notes_containing(&self, note_id: &str) -> V2Result<Vec<NoteMeta>> {
-        let notes = {
-            let _op = self.lock_op();
-            self.lock_catalog().live_notes()?
-        };
-        if notes.iter().any(|note| note.note_id == note_id) {
-            Ok(notes)
-        } else {
-            Err(V2VaultError::Api(V2ApiErrorKind::NoteNotFound {
-                note_id: note_id.to_string(),
-            }))
-        }
-    }
-
     pub fn v2_note_preview(&self, note_id: &str) -> V2Result<V2NotePreview> {
-        let notes = self.live_notes_containing(note_id)?;
-        let meta = notes.iter().find(|note| note.note_id == note_id).expect("checked");
-        let content = read_canonical_source(&self.state_root, meta)
+        let meta = {
+            let _op = self.lock_op();
+            self.lock_catalog().note_by_id(note_id)?
+        }
+        .ok_or_else(|| {
+            V2VaultError::Api(V2ApiErrorKind::NoteNotFound {
+                note_id: note_id.to_string(),
+            })
+        })?;
+        let content = read_canonical_source(&self.state_root, &meta)
             .map_err(|error| v2_note_error(note_id, error))?;
         Ok(V2NotePreview {
             note_id: note_id.to_string(),
@@ -2481,19 +2488,15 @@ impl VaultRuntime {
     pub fn v2_search(&self, request: V2SearchRequest) -> V2Result<V2SearchResponse> {
         let _op = self.lock_op();
         validate_v2_search_limit(request.limit)?;
-        let (notes, settings) = {
-            let catalog = self.lock_catalog();
-            (catalog.live_notes()?, catalog.settings()?)
-        };
         let mut snapshots = Vec::new();
         let mut overlay_kinds = HashMap::new();
-        let mut search_ids = notes
+        let mut search_ids = request
+            .overlays
             .iter()
-            .map(|note| note.note_id.clone())
-            .chain(request.overlays.iter().filter_map(|overlay| match overlay {
+            .filter_map(|overlay| match overlay {
                 V2SearchOverlay::Saved { note_id, .. } => Some(note_id.clone()),
                 V2SearchOverlay::New { .. } => None,
-            }))
+            })
             .collect::<std::collections::HashSet<_>>();
         let mut seen_overlay_ids = std::collections::HashSet::new();
         let mut source_bytes = 0usize;
@@ -2539,9 +2542,12 @@ impl VaultRuntime {
                     } => {
                         let source_hash = tansu_note_core::source_hash(content);
                         let mut search_note_id = format!("tansu-local-overlay-{overlay_index}");
-                        while !search_ids.insert(search_note_id.clone()) {
+                        while search_ids.contains(&search_note_id)
+                            || self.lock_catalog().note_by_id(&search_note_id)?.is_some()
+                        {
                             search_note_id.push('_');
                         }
+                        search_ids.insert(search_note_id.clone());
                         (
                             search_note_id,
                             *local_revision,
@@ -2584,10 +2590,12 @@ impl VaultRuntime {
             V2SearchMode::TypoOnly => SearchMode::TypoOnly,
         };
         let results = {
+            let catalog = self.lock_catalog();
+            let settings = catalog.settings()?;
             let mut search = self.search.lock().expect("search mutex poisoned");
             search.try_search_with_overlay(
                 &request.query,
-                &notes,
+                &catalog,
                 usize::from(request.limit),
                 mode,
                 &snapshots,
@@ -2792,25 +2800,7 @@ impl VaultRuntime {
     }
 
     fn log_search_failure(&self, action: &str, detail: &str) {
-        if self.logs.enabled() {
-            self.logs.server_event(
-                LogLevel::Warn,
-                "system.event",
-                None,
-                fields([
-                    (
-                        "system",
-                        deser_value::value!({
-                            "component": "vault",
-                            "action": "search_failure",
-                            "operation": action,
-                            "detail": detail,
-                        }),
-                    ),
-                    ("vault", deser_value::value!(self.index)),
-                ]),
-            );
-        }
+        log_search_failure(&self.logs, self.index, action, detail);
     }
 
     #[cfg(test)]

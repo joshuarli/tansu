@@ -192,6 +192,7 @@ bench-full: setup
 	mkdir -p "$(CURDIR)/.work/tmp"
 	$(PERF_GATE_BEFORE)
 	TMPDIR="$(CURDIR)/.work/tmp" node bench/integrated-bench.mjs --browser=chromium,webkit --warmups=5 --runs=20
+	TMPDIR="$(CURDIR)/.work/tmp" node bench/integrated-bench.mjs --profile=release --browser=chromium,webkit --workload=startup,editor,save,search --notes=21000 --warmups=5 --runs=20
 	$(PERF_GATE_AFTER)
 
 .PHONY: auth-recovery-drill bench bench-full build-e2e-server build-linux-musl-aarch64 build-linux-musl-docker build-linux-musl-x86_64 dev dev-config dev-serve check lint loupe notes setup test-loupe-browser types types-check types-generated ts test test-ci test-e2e-chromium test-e2e-webkit update-e2e-baselines-linux test-formal test-rs test-sqlite-static test-sync test-sync-model test-acceptance web-build publish-mynpm

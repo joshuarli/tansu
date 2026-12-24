@@ -43,6 +43,7 @@ type Budget = {
   restores: number;
   outsideEdits: number;
   crashes: number;
+  reconnects: number;
 };
 
 type World = {
@@ -95,6 +96,7 @@ function start(budget: Partial<Budget>): World {
       restores: 0,
       outsideEdits: 0,
       crashes: 0,
+      reconnects: 0,
       ...budget,
     },
   };
@@ -136,12 +138,7 @@ function enterEpoch(world: World, client: Client) {
   for (const noteId of Object.keys(client.notes)) {
     apply(client, noteId, { kind: "epochChanged", from, listed: versionOf(world.server, noteId) });
   }
-  for (const noteId of Object.keys(world.server.notes)) {
-    const version = versionOf(world.server, noteId);
-    if (version !== null && client.notes[noteId] === undefined) {
-      client.notes[noteId] = serverNote(noteId, version);
-    }
-  }
+  addListed(world.server, client);
   client.response = null;
   client.epoch = world.server.epoch;
   client.cursor = world.server.events.length;
@@ -163,6 +160,25 @@ function receiveEvent(world: World, client: Client) {
       ? { kind: "serverChanged", version: event.version }
       : { kind: "serverDeleted" },
   );
+}
+
+/** Reads the current note list in place of the events that a broken stream did not deliver. */
+function reconnect({ server }: World, client: Client) {
+  client.cursor = server.events.length;
+  for (const [noteId, { server: known }] of Object.entries(client.notes)) {
+    const version = versionOf(server, noteId);
+    const revision = known.state === "live" ? known.version.revision : 0;
+    if (version !== null && version.revision > revision) apply(client, noteId, { kind: "serverChanged", version });
+    if (version === null && revision > 0) apply(client, noteId, { kind: "serverDeleted" });
+  }
+  addListed(server, client);
+}
+
+function addListed(server: ModelServer, client: Client) {
+  for (const noteId of Object.keys(server.notes)) {
+    const version = versionOf(server, noteId);
+    if (version !== null && client.notes[noteId] === undefined) client.notes[noteId] = serverNote(noteId, version);
+  }
 }
 
 function hasEvent(world: World, client: Client): boolean {
@@ -254,6 +270,9 @@ function steps(world: World): Step[] {
       });
     }
     if (hasEvent(world, client)) step(`${client.name} receives an event`, (next) => receiveEvent(next, at(next)));
+    if (client.response === null && client.epoch === world.server.epoch && hasEvent(world, client)) {
+      spend("reconnects", `${client.name} reconnects`, (next) => reconnect(next, at(next)));
+    }
     spend("creates", `${client.name} creates a note`, (next) => {
       const creator = at(next);
       const id = nextId(creator);
@@ -518,7 +537,9 @@ describe("two devices and a server", () => {
     ["new notes at one path", { creates: 2 }],
     ["a new note with an edit", { creates: 1, edits: 1 }],
     ["an edit, a lost message and a restore", { edits: 1, losses: 1, restores: 1 }],
-    ["a new note and a restore", { creates: 1, restores: 1 }],    ["an interrupted create and a lost message", { creates: 1, losses: 1, outsideEdits: 1 }],
+    ["a new note and a restore", { creates: 1, restores: 1 }],
+    ["an interrupted create and a lost message", { creates: 1, losses: 1, outsideEdits: 1 }],
+    ["a new note with a delete, a lost message and a broken stream", { creates: 1, deletes: 1, losses: 1, reconnects: 1 }],
     ["an interrupted create and an edit", { creates: 1, edits: 1, outsideEdits: 1 }],
   ];
   const large: [string, Partial<Budget>][] = [
@@ -531,6 +552,8 @@ describe("two devices and a server", () => {
     ["a delete, an edit and a restore", { edits: 1, deletes: 1, restores: 1 }],
     ["an edit of an earlier text, a delete and a restore", { edits: 1, lateEdits: 1, deletes: 1, restores: 1 }],
     ["an interrupted create, an edit and a lost message", { creates: 1, edits: 1, losses: 1, outsideEdits: 1 }],
+    ["a delete, an edit, a lost message and a broken stream", { edits: 1, deletes: 1, losses: 1, reconnects: 1 }],
+    ["a new note with an edit, a delete and a broken stream", { creates: 1, edits: 1, deletes: 1, reconnects: 1 }],
     ["an interrupted create and a delete", { creates: 1, deletes: 1, losses: 1, outsideEdits: 1 }],
   ];
   it.each(process.env["TANSU_SYNC_MODEL"] === "full" ? [...scenarios, ...large] : scenarios)(
@@ -555,6 +578,72 @@ describe("two devices and a server", () => {
       "B receives an event",
     ]);
     expect(world.clients[1]?.notes[FIRST_NOTE]).toMatchObject({ base: null, local: { sourceHash: "xB1|y0" } });
+    expect(explore(world)).toBeGreaterThan(20);
+  });
+
+  it("keep an edit of a new note that a restored backup lists as deleted", () => {
+    const world = after(start({ creates: 1, edits: 1, deletes: 1, losses: 2, restores: 2 }), [
+      "A creates a note",
+      "A requests nA1",
+      "A loses a response",
+      "B receives an event",
+      "B requests nA1",
+      "B receives a response",
+      "B deletes nA1",
+      "B requests nA1",
+      "back up",
+      "A edits region 0 of nA1",
+      "restore",
+      "A receives an event",
+      "A loses a request for nA1",
+      "restore",
+      "A receives an event",
+    ]);
+    expect(world.clients[0]?.notes["nA1"]).toMatchObject({ base: { revision: null }, server: { state: "absent" } });
+    expect(explore(world)).toBeGreaterThan(20);
+  });
+
+  it("keep a recovered note deleted when the next restored backup does not have it", () => {
+    const world = after(start({ creates: 1, edits: 1, deletes: 1, losses: 1, restores: 2 }), [
+      "back up",
+      "A creates a note",
+      "A requests nA1",
+      "A receives a response",
+      "A requests nA1",
+      "A receives a response",
+      "restore",
+      "A receives an event",
+      "A requests nA1",
+      "A receives a response",
+      "A deletes nA1",
+      "restore",
+      "A receives an event",
+    ]);
+    expect(world.clients[0]?.notes).not.toHaveProperty("nA1");
+    expect(explore(world)).toBeGreaterThan(20);
+  });
+
+  it("keep an edit whose note is in one restored backup and missing from the next", () => {
+    const world = after(start({ edits: 2, deletes: 1, restores: 3 }), [
+      "A edits region 0 of shared",
+      "A requests shared",
+      "A receives a response",
+      "back up",
+      "B edits region 0 of shared",
+      "restore",
+      "B receives an event",
+      "B requests shared",
+      "B receives a response",
+      "restore",
+      "B receives an event",
+      "A receives an event",
+      "A deletes shared",
+      "A requests shared",
+      "back up",
+      "restore",
+      "B receives an event",
+    ]);
+    expect(world.clients[1]?.notes[FIRST_NOTE]).toMatchObject({ server: { state: "absent" }, local: { path: PATH } });
     expect(explore(world)).toBeGreaterThan(20);
   });
 });

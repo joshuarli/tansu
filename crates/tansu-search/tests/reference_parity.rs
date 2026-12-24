@@ -86,7 +86,9 @@ fn port_matches_the_pinned_reference_candidate_golden() {
         .collect::<Vec<_>>();
     let directory = tempfile::tempdir().unwrap();
     let mut service = SearchService::open(&directory.path().join("search")).unwrap();
-    service.rebuild(documents).unwrap();
+    service
+        .rebuild(documents.into_iter().map(Ok::<_, tansu_search::SearchError>))
+        .unwrap();
     let options = SearchOptions::new(
         tansu_search::SearchMode::ExactPrefix,
         Fuzziness::OneEdit,

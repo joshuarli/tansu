@@ -34,6 +34,16 @@ async function running(
   }
 }
 
+/** Holds the answer to a request until the gate with the last part of its path opens. */
+function answering(server: FakeServer, gates: Record<string, Promise<null>>): typeof fetch {
+  return async (input, init) => {
+    const response = await server.fetch(input, init);
+    const stopped = new Promise<null>((resolve) => { init?.signal?.addEventListener("abort", () => resolve(null)); });
+    await Promise.race([gates[String(input).replace(/^.*\//u, "")], stopped]);
+    return response;
+  };
+}
+
 describe("the sync engine", () => {
   it("asks the server to merge an edit of a text that a newer server version replaced", async () => {
     const texts = ["one", "two"];
@@ -104,6 +114,9 @@ describe("the sync engine", () => {
       if (init?.method === "POST") {
         await soon();
         init.signal?.throwIfAborted();
+        if (String(input).endsWith("/notes/contents")) {
+          return json({ documents: [{ meta: server.notes[0], content: "mine" }], unavailable: [] });
+        }
         const { mutationId } = JSON.parse(String(init.body)) as { mutationId: string };
         const created = await meta("id-1", 1, "mine");
         server.notes = [created];
@@ -132,6 +145,7 @@ describe("the sync engine", () => {
     const created = await meta("id-1", 1, "mine");
     let creates = 0;
     const server = new FakeServer((path, body) => {
+      if (path === "/notes/contents") return json({ documents: [{ meta: created, content: "mine" }], unavailable: [] });
       if (path !== "/notes") return undefined;
       creates += 1;
       if (creates === 1) return json({ error: { code: "internal", requestId: "r1" } }, 500);
@@ -168,9 +182,34 @@ describe("the sync engine", () => {
     }, soon, store);
   });
 
+  it("keeps a new note deleted when another tab renames it before it shows the delete", async () => {
+    const store = new MemorySyncStore();
+    let taken = false;
+    const server = new FakeServer((path) => {
+      if (path !== "/notes") return undefined;
+      return taken
+        ? json({ error: { code: "path_collision", path: "a.md" } }, 409)
+        : json({ error: { code: "internal", requestId: "r1" } }, 500);
+    });
+    await running(server, async (first) => {
+      await first.create("a.md", "one");
+      await until(() => server.requests.includes("POST /notes"));
+      await running(server, async (second) => {
+        await first.remove("id-1");
+        await second.rename("id-1", "b.md");
+        taken = true;
+        await until(() => first.unsettled().length === 0 && second.unsettled().length === 0);
+        expect(second.visibleNotes()).toHaveLength(0);
+      }, soon, store);
+    }, soon, store);
+  });
+
   it("starts a new session when another tab has entered a new epoch", async () => {
     const store = new MemorySyncStore();
     const server = new FakeServer((path, body) => {
+      if (path === "/notes/contents") {
+        return json({ documents: [{ meta: server.notes[0], content: "mine" }], unavailable: [] });
+      }
       if (path !== "/notes") return undefined;
       return json({ mutationId: body["mutationId"], outcome: { state: "accepted", result: server.notes[0] } });
     });
@@ -203,6 +242,71 @@ describe("the sync engine", () => {
     await running(server, async (engine) => {
       await until(() => engine.epoch === "epoch-2" && engine.unsettled().length === 0);
       await expect(engine.text("n1")).resolves.toBe("restored");
+    }, soon, store);
+  });
+
+  it("keeps a note that another tab recovers while this tab reads an older note list", async () => {
+    const store = new MemorySyncStore();
+    const server = new FakeServer((path) => {
+      if (path === "/notes/n1/recover") return json({ outcome: "recovered" });
+      if (path !== "/notes/contents") return undefined;
+      return json({ documents: [{ meta: server.notes[0], content: "kept" }], unavailable: [] });
+    });
+    server.notes = [await meta("n1", 5, "kept")];
+    await running(server, (engine) => until(() => engine.note("n1")?.base?.revision === 5), soon, store);
+    server.epoch = "epoch-2";
+    server.notes = [];
+    const recovery = Promise.withResolvers<null>();
+    const read = Promise.withResolvers<null>();
+    const list = Promise.withResolvers<null>();
+    const slowly = answering(server, { recover: recovery.promise, contents: read.promise });
+    await running({ fetch: slowly }, async (first) => {
+      await until(() => server.requests.includes("POST /notes/n1/recover"));
+      const lists = server.requests.length;
+      await running({ fetch: answering(server, { bootstrap: list.promise, contents: read.promise }) }, async (second) => {
+        await until(() => server.requests.length > lists);
+        server.notes = [await meta("n1", 1, "kept")];
+        recovery.resolve(null);
+        await until(() => first.note("n1")?.sending === null);
+        list.resolve(null);
+        await until(() => second.epoch === "epoch-2" && server.requests.filter((path) => path.includes("/events")).length === 3);
+        read.resolve(null);
+        await until(() => second.unsettled().length === 0);
+        await expect(second.text("n1")).resolves.toBe("kept");
+        expect(second.visibleNotes()).toHaveLength(1);
+      }, soon, store);
+    }, soon, store);
+  });
+
+  it("keeps a note that another tab has recovered at the revision it had before the restore", async () => {
+    const store = new MemorySyncStore();
+    const server = new FakeServer((path) => {
+      if (path === "/notes/n1/recover") return json({ outcome: "recovered" });
+      if (path !== "/notes/contents") return undefined;
+      return json({ documents: [{ meta: server.notes[0], content: "kept" }], unavailable: [] });
+    });
+    const kept = await meta("n1", 5, "kept");
+    server.notes = [kept];
+    await running(server, (engine) => until(() => engine.note("n1")?.base?.revision === 5), soon, store);
+    server.epoch = "epoch-2";
+    server.notes = [];
+    const list = Promise.withResolvers<null>();
+    const lists = server.requests.length;
+    await running({ fetch: answering(server, { bootstrap: list.promise }) }, async (second) => {
+      await until(() => server.requests.length > lists);
+      server.notes = [kept];
+      const recovering = new FakeServer(() => undefined);
+      recovering.epoch = "epoch-2";
+      const first: typeof fetch = async (input, init) =>
+        String(input).endsWith("/bootstrap") ? recovering.fetch(input, init) : server.fetch(input, init);
+      await running({ fetch: first }, async (engine) => {
+        await until(() => engine.note("n1")?.base?.revision === 5 && engine.epoch === "epoch-2");
+        list.resolve(null);
+        await until(() => second.epoch === "epoch-2" && second.unsettled().length === 0);
+        await until(() => server.requests.filter((path) => path.includes("/events")).length === 3);
+        await expect(second.text("n1")).resolves.toBe("kept");
+        expect(second.visibleNotes()).toHaveLength(1);
+      }, soon, store);
     }, soon, store);
   });
 

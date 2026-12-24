@@ -28,17 +28,14 @@ pub(crate) fn search(
         });
     }
     let mut index = IndexManager::new_in_memory()?;
-    let documents = snapshots
-        .iter()
-        .map(|snapshot| {
-            DocumentInput::new(
-                snapshot.identity().clone(),
-                snapshot.source().to_owned(),
-                snapshot.headings().to_owned(),
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    index.upsert_batch(&documents)?;
+    for snapshot in snapshots {
+        index.add(&DocumentInput::new(
+            snapshot.identity().clone(),
+            snapshot.source().to_owned(),
+            snapshot.headings().to_owned(),
+        )?)?;
+    }
+    index.commit()?;
     let mut hits = execute(&index, query, options)?;
     crate::search::rank_hits(&mut hits, |_| options.now_ms, &options);
     for hit in &mut hits {

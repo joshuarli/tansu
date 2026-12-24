@@ -12,17 +12,20 @@ use crate::types::{
     SearchOptions, SearchResult, SearchStatus, UpdateOutcome,
 };
 
-pub const MAX_REBUILD_NOTES: usize = 10_000;
-pub const MAX_REBUILD_SOURCE_BYTES: usize = 128 * 1024 * 1024;
 /// Largest note source the index accepts. Larger notes are skipped, so one
-/// oversize file cannot exhaust `MAX_REBUILD_SOURCE_BYTES` or index memory
-/// for the whole vault.
+/// oversize file cannot exhaust index memory for the whole vault.
 pub const MAX_INDEXED_NOTE_BYTES: usize = 8 * 1024 * 1024;
+
+type LatestRevisions = HashMap<String, (i64, bool)>;
+
+/// Finds a live note's identity by its ID. A search returns only hits whose
+/// indexed identity still matches.
+pub type CurrentNote<'a> = &'a dyn Fn(&str) -> Result<Option<NoteIdentity>, SearchError>;
 
 pub struct SearchService {
     index: IndexManager,
     path: PathBuf,
-    latest: HashMap<String, (i64, bool)>,
+    latest: LatestRevisions,
     status: SearchStatus,
     needs_reconciliation: bool,
     rarities: Rarities,
@@ -39,8 +42,8 @@ impl SearchService {
         let (index, recovered) = match IndexManager::open(path) {
             Ok(index) if index.metadata_initialized() => (index, false),
             Ok(mut index) => {
-                index.initialize_metadata()?;
-                index.close_writer();
+                index.commit()?;
+                index.close_writer()?;
                 (index, had_metadata)
             }
             Err(
@@ -98,9 +101,9 @@ impl SearchService {
             }
             return Ok(UpdateOutcome::Stale);
         }
-        let result = self.index.apply_batch(std::slice::from_ref(&mutation));
-        self.index.close_writer();
-        match result {
+        let applied = self.index.apply_batch(std::slice::from_ref(&mutation));
+        let closed = self.index.close_writer();
+        match applied.and_then(|applied| closed.map(|()| applied)) {
             Ok(applied) => {
                 if applied[0] {
                     self.latest.insert(note_id, (revision, is_delete));
@@ -129,6 +132,7 @@ impl SearchService {
         options: SearchOptions,
         current: Vec<NoteIdentity>,
     ) -> Result<Vec<SearchResult>, SearchError> {
+        let current = by_note_id(current);
         let result = self.canonical_hits(&query, options, &current, &HashSet::new());
         if let Err(error) = &result {
             mark_search_failure(&mut self.status, &mut self.needs_reconciliation, error);
@@ -145,7 +149,7 @@ impl SearchService {
         close: &[String],
         seen: &[String],
         options: SearchOptions,
-        current: &[NoteIdentity],
+        current: CurrentNote<'_>,
     ) -> Result<Clues, SearchError> {
         let limit = options.limit.get();
         let options = SearchOptions {
@@ -175,24 +179,27 @@ impl SearchService {
         &mut self,
         query: &str,
         options: SearchOptions,
-        current: &[NoteIdentity],
+        current: CurrentNote<'_>,
         suppressed: &HashSet<String>,
     ) -> Result<Vec<SearchResult>, SearchError> {
         let wanted = options.limit.get();
         if wanted == 0 {
             return Ok(Vec::new());
         }
-        let canonical = current
-            .iter()
-            .map(|identity| (identity.note_id(), identity))
-            .collect::<HashMap<_, _>>();
+        let indexed = self.index.document_count();
         let mut fetch = wanted;
         loop {
             let mut hits = search::execute_at_most(&self.index, query, options, fetch)?;
             let returned = hits.len();
+            hits.retain(|hit| !suppressed.contains(&hit.note_id));
+            let mut canonical = HashMap::with_capacity(hits.len());
+            for hit in &hits {
+                if let Some(identity) = current(&hit.note_id)? {
+                    canonical.insert(hit.note_id.clone(), identity);
+                }
+            }
             hits.retain(|hit| {
-                !suppressed.contains(&hit.note_id)
-                    && canonical.get(hit.note_id.as_str()).is_some_and(|identity| {
+                canonical.get(&hit.note_id).is_some_and(|identity| {
                         hit.revision == identity.revision()
                             && hit.source_hash == identity.source_hash()
                             && hit.path == identity.path()
@@ -203,21 +210,16 @@ impl SearchService {
                 &mut hits,
                 |hit| {
                     canonical
-                        .get(hit.note_id.as_str())
-                        .map_or(0, |identity| identity.updated_at_ms())
+                        .get(&hit.note_id)
+                        .map_or(0, NoteIdentity::updated_at_ms)
                 },
                 &options,
             );
-            if hits.len() >= wanted || returned < fetch || fetch >= MAX_REBUILD_NOTES {
+            if hits.len() >= wanted || returned < fetch || fetch >= indexed {
                 hits.truncate(wanted);
                 return Ok(hits);
             }
-            let next = fetch.saturating_mul(2).min(MAX_REBUILD_NOTES);
-            if next == fetch {
-                hits.truncate(wanted);
-                return Ok(hits);
-            }
-            fetch = next;
+            fetch = fetch.saturating_mul(2).min(indexed);
         }
     }
 
@@ -225,12 +227,12 @@ impl SearchService {
         &mut self,
         query: String,
         options: SearchOptions,
-        current: Vec<NoteIdentity>,
+        current: CurrentNote<'_>,
         snapshots: &[DirtyNoteSnapshot],
     ) -> Result<OverlaySearchResult, SearchError> {
         let overlay_result = overlay::search(&query, options, snapshots)?;
         let mut canonical = self
-            .canonical_hits(&query, options, &current, &overlay_result.covered_note_ids)
+            .canonical_hits(&query, options, current, &overlay_result.covered_note_ids)
             .inspect_err(|error| {
                 mark_search_failure(&mut self.status, &mut self.needs_reconciliation, error);
             })?;
@@ -251,33 +253,39 @@ impl SearchService {
         self.index.is_current(&identities)
     }
 
-    pub fn rebuild(&mut self, documents: Vec<DocumentInput>) -> Result<(), SearchError> {
-        check_rebuild_bounds(&documents)?;
+    /// Replaces the index with `documents`, reading them one at a time. If a
+    /// document or the index fails, the previous index stays in use.
+    pub fn rebuild<E: From<SearchError>>(
+        &mut self,
+        documents: impl IntoIterator<Item = Result<DocumentInput, E>>,
+    ) -> Result<(), E> {
         self.status.dirty = true;
-        match rebuild_index(&mut self.index, &self.path, &documents) {
-            Ok(()) => {
-                self.latest = documents
-                    .iter()
-                    .map(|document| {
-                        (
-                            document.note_id().to_owned(),
-                            (document.revision(), false),
-                        )
-                    })
-                    .collect();
+        match rebuild_index(&self.path, documents) {
+            Ok((index, latest)) => {
+                self.index = index;
+                self.latest = latest;
                 self.status.dirty = false;
                 self.status.degraded = false;
                 self.needs_reconciliation = false;
                 Ok(())
             }
             Err(error) => {
-                self.status.dirty = true;
                 self.status.degraded = true;
                 self.needs_reconciliation = true;
                 Err(error)
             }
         }
     }
+}
+
+fn by_note_id(
+    identities: Vec<NoteIdentity>,
+) -> impl Fn(&str) -> Result<Option<NoteIdentity>, SearchError> {
+    let identities = identities
+        .into_iter()
+        .map(|identity| (identity.note_id().to_owned(), identity))
+        .collect::<HashMap<_, _>>();
+    move |note_id| Ok(identities.get(note_id).cloned())
 }
 
 fn mark_search_failure(
@@ -292,6 +300,7 @@ fn mark_search_failure(
             | SearchError::QueryTooLong { .. }
             | SearchError::InvalidRange { .. }
             | SearchError::DuplicateOverlayNote
+            | SearchError::CurrentNote { .. }
     ) {
         return;
     }
@@ -300,54 +309,73 @@ fn mark_search_failure(
     *needs_reconciliation = true;
 }
 
-fn check_rebuild_bounds(documents: &[DocumentInput]) -> Result<(), SearchError> {
-    if documents.len() > MAX_REBUILD_NOTES {
-        return Err(SearchError::InvalidInput {
-            field: "rebuild note count",
-        });
-    }
-    let bytes = documents.iter().try_fold(0usize, |sum, document| {
-        sum.checked_add(document.content().len())
-    });
-    if bytes.is_none_or(|bytes| bytes > MAX_REBUILD_SOURCE_BYTES) {
-        return Err(SearchError::InvalidInput {
-            field: "rebuild source bytes",
-        });
-    }
-    Ok(())
+fn rebuild_index<E: From<SearchError>>(
+    path: &Path,
+    documents: impl IntoIterator<Item = Result<DocumentInput, E>>,
+) -> Result<(IndexManager, LatestRevisions), E> {
+    let staging = path.with_extension("rebuild");
+    let latest = match write_index(&staging, documents) {
+        Ok(latest) => latest,
+        Err(error) => {
+            // The next rebuild clears whatever this leaves behind.
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+    };
+    let index = install_index(&staging, path)?;
+    Ok((index, latest))
 }
 
-fn rebuild_index(
-    current: &mut IndexManager,
+fn write_index<E: From<SearchError>>(
     path: &Path,
-    documents: &[DocumentInput],
-) -> Result<(), SearchError> {
-    check_rebuild_bounds(documents)?;
-    current.close_writer();
-    let placeholder = IndexManager::new_in_memory()?;
-    let previous = std::mem::replace(current, placeholder);
-    drop(previous);
+    documents: impl IntoIterator<Item = Result<DocumentInput, E>>,
+) -> Result<LatestRevisions, E> {
     reset_search_directory(path)?;
-    let mut rebuilt = IndexManager::open(path)?;
-    if documents.is_empty() {
-        rebuilt.initialize_metadata()?;
-    } else {
-        rebuilt.upsert_batch(documents)?;
+    let mut index = IndexManager::open(path)?;
+    let mut latest = HashMap::new();
+    for document in documents {
+        let document = document?;
+        index.add(&document)?;
+        latest.insert(document.note_id().to_owned(), (document.revision(), false));
     }
-    rebuilt.close_writer();
-    *current = rebuilt;
-    Ok(())
+    index.commit()?;
+    index.close_writer()?;
+    Ok(latest)
+}
+
+fn install_index(staging: &Path, path: &Path) -> Result<IndexManager, SearchError> {
+    let previous = path.with_extension("previous");
+    remove_search_directory(&previous)?;
+    ensure_search_directory(path)?;
+    fs::rename(path, &previous)?;
+    let installed = fs::rename(staging, path)
+        .map_err(SearchError::from)
+        .and_then(|()| IndexManager::open(path));
+    if installed.is_err() {
+        remove_search_directory(path)?;
+        fs::rename(&previous, path)?;
+    } else {
+        // The next rebuild clears whatever this leaves behind.
+        let _ = fs::remove_dir_all(&previous);
+    }
+    installed
 }
 
 fn replace_index(path: &Path) -> Result<IndexManager, SearchError> {
     reset_search_directory(path)?;
     let mut index = IndexManager::open(path)?;
-    index.initialize_metadata()?;
-    index.close_writer();
+    index.commit()?;
+    index.close_writer()?;
     Ok(index)
 }
 
 fn reset_search_directory(path: &Path) -> Result<(), SearchError> {
+    remove_search_directory(path)?;
+    fs::create_dir(path)?;
+    Ok(())
+}
+
+fn remove_search_directory(path: &Path) -> Result<(), SearchError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(SearchError::InvalidInput {
@@ -358,7 +386,6 @@ fn reset_search_directory(path: &Path) -> Result<(), SearchError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    fs::create_dir(path)?;
     Ok(())
 }
 
@@ -403,6 +430,13 @@ mod tests {
         )
         .unwrap();
         DocumentInput::new(identity, content.into(), String::new()).unwrap()
+    }
+
+    fn rebuild(
+        service: &mut SearchService,
+        documents: Vec<DocumentInput>,
+    ) -> Result<(), SearchError> {
+        service.rebuild(documents.into_iter().map(Ok))
     }
 
     fn options() -> SearchOptions {
@@ -592,7 +626,7 @@ mod tests {
         let path = temp.path().join("search");
         let mut service = SearchService::open(&path).unwrap();
         let identity = document("a", 1, "needle").identity().clone();
-        service.rebuild(vec![document("a", 1, "needle")]).unwrap();
+        rebuild(&mut service, vec![document("a", 1, "needle")]).unwrap();
         drop(service);
         let reopened = SearchService::open(&path).unwrap();
         assert!(reopened.is_current(vec![identity]).unwrap());
@@ -627,7 +661,7 @@ mod tests {
         assert!(service.needs_reconciliation());
         assert_eq!(service.status(), SearchStatus { dirty: true, degraded: true });
         let canonical = document("a", 1, "canonical needle");
-        service.rebuild(vec![canonical.clone()]).unwrap();
+        rebuild(&mut service, vec![canonical.clone()]).unwrap();
         assert!(!service.needs_reconciliation());
         drop(service);
         let mut reopened = SearchService::open(&path).unwrap();
@@ -653,7 +687,7 @@ mod tests {
         drop(IndexManager::open(&path).unwrap());
         let mut service = SearchService::open(&path).unwrap();
         assert!(service.needs_reconciliation());
-        service.rebuild(Vec::new()).unwrap();
+        rebuild(&mut service, Vec::new()).unwrap();
         assert_eq!(service.status(), SearchStatus { dirty: false, degraded: false });
     }
 
@@ -695,6 +729,22 @@ mod tests {
         };
         assert_eq!(order(0.0), ["a", "b"]);
         assert_eq!(order(5.0), ["b", "a"]);
+    }
+
+    #[test]
+    fn a_failed_note_lookup_fails_the_search_without_blaming_the_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut service = SearchService::open(&temp.path().join("search")).unwrap();
+        service.upsert(document("a", 1, "needle")).unwrap();
+        let result = service.search_with_overlay(
+            "needle".into(),
+            options(),
+            &|_| Err(SearchError::CurrentNote { source: "catalog is locked".into() }),
+            &[],
+        );
+        assert!(matches!(result, Err(SearchError::CurrentNote { .. })));
+        assert!(!service.needs_reconciliation());
+        assert!(!service.status().degraded);
     }
 
     #[test]
@@ -763,7 +813,7 @@ mod tests {
             .search_with_overlay(
                 "needle".into(),
                 limited,
-                vec![top.identity().clone(), lower.identity().clone()],
+                &by_note_id(vec![top.identity().clone(), lower.identity().clone()]),
                 &[snapshot(draft, "unrelated draft", 4)],
             )
             .unwrap();
@@ -803,7 +853,7 @@ mod tests {
             .search_with_overlay(
                 "needle".into(),
                 options(),
-                vec![canonical.identity().clone()],
+                &by_note_id(vec![canonical.identity().clone()]),
                 &[dirty],
             )
             .unwrap();
@@ -824,10 +874,116 @@ mod tests {
         let path = temp.path().join("search");
         let mut service = SearchService::open(&path).unwrap();
         service.upsert(document("old", 1, "old content")).unwrap();
-        service.rebuild(vec![document("new", 1, "new content")]).unwrap();
+        rebuild(&mut service, vec![document("new", 1, "new content")]).unwrap();
         assert_eq!(service.search("old".into(), options(), vec![]).unwrap().len(), 0);
         let current = document("new", 1, "new content").identity().clone();
         assert_eq!(service.search("new".into(), options(), vec![current]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn failed_rebuild_keeps_the_previous_index_and_the_next_one_replaces_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("search");
+        let mut service = SearchService::open(&path).unwrap();
+        rebuild(&mut service, vec![document("old", 1, "needle")]).unwrap();
+
+        let unreadable = SearchError::Io(std::io::Error::other("unreadable note"));
+        let error = service
+            .rebuild([Ok(document("new", 2, "needle")), Err(unreadable)])
+            .unwrap_err();
+        assert!(matches!(error, SearchError::Io(_)));
+        assert_eq!(service.status(), SearchStatus { dirty: true, degraded: true });
+        assert!(service.needs_reconciliation());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+        let old = document("old", 1, "needle").identity().clone();
+        let new = document("new", 2, "needle").identity().clone();
+        let hits = service
+            .search("needle".into(), options(), vec![old, new.clone()])
+            .unwrap();
+        assert_eq!(hits.iter().map(|hit| hit.note_id.as_str()).collect::<Vec<_>>(), ["old"]);
+
+        rebuild(&mut service, vec![document("new", 2, "needle")]).unwrap();
+        assert_eq!(service.status(), SearchStatus { dirty: false, degraded: false });
+        let hits = service.search("needle".into(), options(), vec![new]).unwrap();
+        assert_eq!(hits.iter().map(|hit| hit.note_id.as_str()).collect::<Vec<_>>(), ["new"]);
+    }
+
+    #[test]
+    fn an_index_that_cannot_be_installed_leaves_the_previous_one_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("search");
+        let mut service = SearchService::open(&path).unwrap();
+        rebuild(&mut service, vec![document("old", 1, "needle")]).unwrap();
+
+        let missing = temp.path().join("search.rebuild");
+        assert!(matches!(install_index(&missing, &path), Err(SearchError::Io(_))));
+
+        drop(service);
+        let mut service = SearchService::open(&path).unwrap();
+        let old = document("old", 1, "needle").identity().clone();
+        assert_eq!(service.search("needle".into(), options(), vec![old]).unwrap().len(), 1);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_rebuild_interrupted_before_it_finished_is_started_over() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("search");
+        let staging = temp.path().join("search.rebuild");
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("meta.json"), "half written").unwrap();
+        let mut service = SearchService::open(&path).unwrap();
+        rebuild(&mut service, vec![document("a", 1, "needle")]).unwrap();
+        assert!(!staging.exists());
+        let current = document("a", 1, "needle").identity().clone();
+        assert_eq!(service.search("needle".into(), options(), vec![current]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn many_small_saves_leave_few_segments_and_no_stray_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("search");
+        let mut service = SearchService::open(&path).unwrap();
+        let documents = (0..2_000)
+            .map(|index| document(&format!("old{index}"), index + 1, "needle"))
+            .collect::<Vec<_>>();
+        rebuild(&mut service, documents).unwrap();
+        let large = service.index.reader().searcher().segment_reader(0).segment_id();
+
+        for index in 0..100 {
+            let saved = document(&format!("new{index}"), 3_000 + index, "needle");
+            service.upsert(saved).unwrap();
+        }
+
+        let searcher = service.index.reader().searcher();
+        assert_eq!(searcher.num_docs(), 2_100);
+        assert!(searcher.segment_readers().iter().any(|segment| segment.segment_id() == large));
+        assert!(searcher.segment_readers().len() < 20);
+        let live = searcher
+            .segment_readers()
+            .iter()
+            .map(|segment| segment.segment_id().uuid_string())
+            .collect::<HashSet<_>>();
+        for entry in fs::read_dir(&path).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let owner = name.split('.').next().unwrap();
+            if owner.len() == 32 {
+                assert!(live.contains(owner), "{name} belongs to no segment");
+            }
+        }
+    }
+
+    #[test]
+    fn a_vault_of_more_than_ten_thousand_notes_is_searchable() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut service = SearchService::open(&temp.path().join("search")).unwrap();
+        let documents = (0..10_500)
+            .map(|index| document(&format!("note{index}"), index + 1, "needle"))
+            .collect::<Vec<_>>();
+        let last = documents.last().unwrap().identity().clone();
+        rebuild(&mut service, documents).unwrap();
+        let hits = service.search("needle".into(), options(), vec![last]).unwrap();
+        assert_eq!(hits.iter().map(|hit| hit.note_id.as_str()).collect::<Vec<_>>(), ["note10499"]);
     }
 
     #[test]
@@ -840,7 +996,7 @@ mod tests {
         let mut service = SearchService::open(&path).unwrap();
         assert!(service.needs_reconciliation());
         assert_eq!(service.status(), SearchStatus { dirty: true, degraded: true });
-        service.rebuild(vec![document("canonical", 1, "canonical source")]).unwrap();
+        rebuild(&mut service, vec![document("canonical", 1, "canonical source")]).unwrap();
         assert_eq!(service.status(), SearchStatus { dirty: false, degraded: false });
         assert!(!service.needs_reconciliation());
         let current = document("canonical", 1, "canonical source").identity().clone();

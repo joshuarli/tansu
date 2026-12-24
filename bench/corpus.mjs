@@ -8,6 +8,7 @@ const DEFAULT_OUTPUT = join(REPO_ROOT, ".work", "tmp", "o1-corpus");
 const NOTE_COUNTS = [2_500, 10_000];
 const STRESS_SIZES = [50, 250, 1_024].map((kilobytes) => kilobytes * 1_024);
 const TOPICS = ["storage", "search", "editor", "recovery", "vault", "markdown"];
+const SYLLABLES = "ba ce di fo gu ha je ki lo mu na pe qui ro su ta ve wi xo yu za chi sho tre bri pla".split(" ");
 const UNICODE = ["café", "naïve", "東京", "🧭", "Δοκιμή", "über"];
 
 export function renderCorpusNote(seed, index) {
@@ -16,6 +17,37 @@ export function renderCorpusNote(seed, index) {
   const word = UNICODE[Math.floor(random() * UNICODE.length)];
   const number = String(index + 1).padStart(5, "0");
   return `# ${topic} note ${number}\n\nSeeded corpus entry ${number} discusses ${topic}, ${word}, and stable note lookup.\n\n| Field | Value |\n| --- | --- |\n| corpus | ${number} |\n| topic | ${topic} |\n\n![Corpus image](z-images/sample.webp)\n`;
+}
+
+/**
+ * A note for a vault of any size. Lengths follow a log-normal curve with a median of 1,476 bytes and
+ * a 90th percentile near 6 kB, as measured on a real vault. A tenth of the notes hold every search word.
+ */
+export function renderVaultNote(seed, index, searchWords) {
+  const random = seededRandom(seed ^ Math.imul(index + 1, 0x9e3779b1));
+  const normal = Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
+  const length = Math.min(120_000, Math.max(60, Math.round(1_476 * Math.exp(1.115 * normal))));
+  const lines = [`# ${commonWord(random)} ${commonWord(random)} ${index + 1}`, ""];
+  let written = lines[0].length + 2;
+  while (written < length) {
+    const words = Array.from({ length: 4 + Math.floor(random() * 14) }, () => commonWord(random));
+    const line = `${words.join(" ")}.${random() < 0.3 ? "\n" : ""}`;
+    lines.push(line);
+    written += line.length + 1;
+  }
+  if (length > 600 && random() < 0.13) lines.push(searchWords.map((word) => `${word} ${commonWord(random)}`).join(" "));
+  return `${lines.join("\n")}\n`;
+}
+
+/** Words from a vocabulary of 20,000, used about as unevenly as words in real text. */
+function commonWord(random) {
+  let rank = Math.floor(20_000 ** random());
+  let word = "";
+  do {
+    word += SYLLABLES[rank % SYLLABLES.length];
+    rank = Math.floor(rank / SYLLABLES.length);
+  } while (rank > 0);
+  return word;
 }
 
 export function renderStressNote(sizeBytes) {

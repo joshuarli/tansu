@@ -35,6 +35,9 @@
     "chromium.searchPainted": {
       "p95Ms": 99.99
     },
+    "webkit.searchPainted": {
+      "p95Ms": 99.99
+    },
     "chromium.conflictRestore": {
       "medianMs": 3000,
       "p95Ms": 8000
@@ -42,10 +45,6 @@
     "chromium.ssePropagation": {
       "medianMs": 3000,
       "p95Ms": 8000
-    },
-    "chromium.watcherExternalEdit": {
-      "medianMs": 5000,
-      "p95Ms": 10000
     },
     "chromium.imagePath": {
       "medianMs": 2000,

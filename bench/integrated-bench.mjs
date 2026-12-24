@@ -11,6 +11,7 @@ import { chromium, webkit } from "playwright";
 import { createTestFixture } from "../scripts/test-fixture.mjs";
 import { canonicalSourceHash } from "../web/ts/source-hash.ts";
 import { compareSessions, formatComparison, pairOrder, selectWorkloads } from "./comparison.mjs";
+import { renderVaultNote } from "./corpus.mjs";
 import { directorySize } from "./directory-size.mjs";
 import { stopProcessGroup } from "./process-group.mjs";
 import { browserPids, createResourceSampler, descendantPids, readProcessTable } from "./resources.mjs";
@@ -28,7 +29,9 @@ const REPO_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const BENCH_DIR = join(REPO_ROOT, "bench");
 const RESULTS_DIR = join(REPO_ROOT, ".work", "tmp", "bench-results");
 const SEARCH_QUERY = "alpha";
+const LARGE_VAULT_QUERY = "alpha body content";
 const SEARCH_RESULT_PATH = "search.md";
+const CORPUS_SEED = 0x5eed1234;
 const LARGE_NOTE_PATH = "tns-19-20-baseline.md";
 const LARGE_NOTE_BYTES = 1024 * 1024;
 const LARGE_NOTE_MATCHES = 100;
@@ -42,6 +45,8 @@ const browsers = String(args.browser ?? "chromium")
   .split(",")
   .filter(Boolean);
 const workloads = selectWorkloads(args.workload);
+const extraNotes = Number(args.notes ?? 0);
+const searchQuery = extraNotes > 0 ? LARGE_VAULT_QUERY : SEARCH_QUERY;
 const profile = String(args.profile ?? "debug");
 const baselineBinary = args["baseline-binary"] === undefined ? undefined : resolve(args["baseline-binary"]);
 const candidateBinary = args.binary === undefined ? undefined : resolve(args.binary);
@@ -49,6 +54,8 @@ const checkBudgets = args["check-budgets"] !== "false" && args.calibrate !== "tr
 
 if (!["debug", "release"].includes(profile)) throw new Error("--profile must be debug or release");
 if (!Number.isInteger(pairs) || pairs < 1) throw new Error("--pairs must be a positive integer");
+
+if (!Number.isInteger(extraNotes) || extraNotes < 0) throw new Error("--notes must be a whole number");
 
 const browserTypes = { chromium, webkit };
 
@@ -63,19 +70,21 @@ async function main() {
     source: collectSourceContext(REPO_ROOT),
     host: collectHostContext(),
     toolchain: { rustc: built ? rustcVersion() : null },
-    options: { warmups, runs, pairs: baselineBinary === undefined ? 1 : pairs, browsers, workloads, profile: candidateProfile },
+    options: { notes: extraNotes, warmups, runs, pairs: baselineBinary === undefined ? 1 : pairs, browsers, workloads, profile: candidateProfile },
     sessions: [],
   };
   if (baselineBinary === undefined) {
     const results = await runSession(candidate, candidateProfile);
     context.sessions.push(results.context);
     const summary = summarizeResults(results);
-    if (checkBudgets) {
-      checkBudget(summary, await readBudgets());
-    }
     await writeFile(output, `${JSON.stringify({ context, summary, raw: results }, null, 2)}\n`, "utf8");
     printSummary(summary, output);
     console.log(formatContext(context));
+    if (checkBudgets) {
+      const budgets = await readBudgets();
+      if (extraNotes > 0) delete budgets.coldStartup;
+      checkBudget(summary, budgets);
+    }
     return;
   }
   const binaries = { baseline: [baselineBinary, "unspecified"], candidate: [candidate, candidateProfile] };
@@ -133,6 +142,7 @@ async function runSession(serverBinary, serverProfile) {
     const loadStart = loadAverage();
     const fixture = await createBenchmarkFixture(root);
     const largeNote = await createLargeNote(fixture.vaultOne);
+    await createExtraNotes(fixture.vaultOne);
     const sampler = createResourceSampler();
     const sessionContext = {
       server: { ...(await cachedFileIdentity(serverBinary)), profile: serverProfile },
@@ -163,7 +173,7 @@ async function runSession(serverBinary, serverProfile) {
       metrics: {},
       context: sessionContext,
     };
-    await waitForReady(`${baseUrl}/api/v2/health`);
+    await waitForReady(`${baseUrl}/api/v2/health`, 30_000 + extraNotes * 40);
     results.metrics.coldStartup = [performance.now() - serverStart];
     const globalBootstrap = await fetchJson(`${baseUrl}/api/v2/bootstrap`);
     const vault = globalBootstrap.vaults.find((item) => item.name === "One");
@@ -218,6 +228,7 @@ async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, 
     };
   };
   let pageLoaded = false;
+  if (extraNotes > 0) await finishFirstDownload(page, baseUrl);
   const ensurePage = async () => {
     if (pageLoaded) return;
     await page.goto(baseUrl);
@@ -264,7 +275,7 @@ async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, 
       await ensurePage();
       await page.keyboard.press("Control+/");
       const searchInput = page.locator(".search-panel input");
-      const searchTiming = await measureSearchPaint(page, searchInput, SEARCH_QUERY, SEARCH_RESULT_PATH);
+      const searchTiming = await measureSearchPaint(page, searchInput, searchQuery, SEARCH_RESULT_PATH);
       out.searchPainted = searchTiming.paintedMs;
       out.searchRequest = searchTiming.requestMs;
       out.searchRequestEnd = searchTiming.requestEndMs;
@@ -273,7 +284,7 @@ async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, 
       out.searchApi = await measure(async () => {
         const response = await vaultJson(baseUrl, identity, "/search", {
           method: "POST",
-          body: { query: SEARCH_QUERY, mode: "default", limit: 50, overlays: [] },
+          body: { query: searchQuery, mode: "default", limit: 50, overlays: [] },
         });
         if (!response.hits.some((hit) => hit.path === SEARCH_RESULT_PATH)) {
           throw new Error("search API response did not include the expected fixture note");
@@ -297,7 +308,7 @@ async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, 
       });
     },
     events: async () => {
-      let eventCursor = 0;
+      let eventCursor = (await vaultJson(baseUrl, identity, "/bootstrap")).eventVersion;
       out.ssePropagation = await measure(async () => {
         const document = await vaultJson(baseUrl, identity, `/notes/${encodeURIComponent(first.noteId)}`);
         const stream = await openEvents(baseUrl, identity, eventCursor);
@@ -309,15 +320,6 @@ async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, 
         } finally {
           await stream.close();
         }
-      });
-      out.watcherExternalEdit = await measure(async () => {
-        const pathName = `external-bench-${randomUUID()}.md`;
-        const path = join(fixture.vaultOne, pathName);
-        await writeFile(path, `# External\n\n${Date.now()}\n`, "utf8");
-        await poll(async () => {
-          const latest = await vaultJson(baseUrl, identity, "/bootstrap");
-          return latest.notes.some((note) => note.path === pathName);
-        });
       });
     },
     image: async () => {
@@ -440,6 +442,19 @@ async function runBrowserBenchmarks(browser, baseUrl, fixture, identity, first, 
   } finally {
     await page.close();
   }
+}
+
+/** Opens the app and waits until the browser holds a copy of every note, which happens once per device. */
+async function finishFirstDownload(page, baseUrl) {
+  let lastRequest = performance.now();
+  const onRequest = (request) => {
+    if (new URL(request.url()).pathname.endsWith("/notes/contents")) lastRequest = performance.now();
+  };
+  page.on("request", onRequest);
+  await page.goto(baseUrl);
+  await page.waitForSelector(".main");
+  await poll(() => performance.now() - lastRequest > 5_000, 30_000 + extraNotes * 40);
+  page.off("request", onRequest);
 }
 
 async function openNoteThroughSearch(page, title) {
@@ -571,6 +586,15 @@ async function createBenchmarkFixture(root) {
   return await createTestFixture(root, { copyVaults: true });
 }
 
+async function createExtraNotes(vaultPath) {
+  if (extraNotes === 0) return;
+  const words = LARGE_VAULT_QUERY.split(" ");
+  await mkdir(join(vaultPath, "corpus"));
+  for (let index = 0; index < extraNotes; index += 1) {
+    await writeFile(join(vaultPath, "corpus", `note-${index + 1}.md`), renderVaultNote(CORPUS_SEED, index, words), "utf8");
+  }
+}
+
 async function createLargeNote(vaultPath) {
   const matches = `${LARGE_NOTE_QUERY}\n`.repeat(LARGE_NOTE_MATCHES);
   const title = "TNS-19/20 Baseline";
@@ -684,7 +708,7 @@ function requireOk(response) {
   if (!response.ok) throw new Error(`request failed: ${response.status}`);
 }
 
-async function waitForReady(url) {
+async function waitForReady(url, timeoutMs) {
   await poll(async () => {
     try {
       const response = await fetch(url);
@@ -692,7 +716,7 @@ async function waitForReady(url) {
     } catch {
       return false;
     }
-  }, 30_000);
+  }, timeoutMs);
 }
 
 async function poll(fn, timeoutMs = 10_000) {

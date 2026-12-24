@@ -189,17 +189,23 @@ function reconcileChildren(current: HTMLElement, next: HTMLElement): void {
   const oldChildren = [...current.childNodes];
   const nextChildCount = next.childNodes.length;
   const used = new Set<Node>();
+  const keyed = new Map<string, Node>();
+  for (const child of oldChildren) {
+    const key = childKey(child);
+    if (key !== null && !keyed.has(key)) keyed.set(key, child);
+  }
   [...next.childNodes].forEach((fresh, index) => {
     const key = childKey(fresh);
     const candidate = key === null
       ? oldChildren[index] !== undefined && !used.has(oldChildren[index]) && childKey(oldChildren[index]) === null
         ? oldChildren[index]
         : undefined
-      : oldChildren.find((child) => !used.has(child) && childKey(child) === key);
+      : keyed.get(key);
     const node = candidate !== undefined && compatibleNodes(candidate, fresh)
       ? reconcileNode(candidate, fresh)
       : fresh;
     used.add(node);
+    if (key !== null) keyed.delete(key);
     const before = current.childNodes.item(index);
     if (before !== node) current.insertBefore(node, before);
   });
@@ -664,11 +670,13 @@ function renderOverlays(state: State, actions: ViewActions): HTMLElement {
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter") actions.dispatch({ type: "search.overlaySubmit" });
     });
+    list.addEventListener("scroll", (event) => {
+      const shown = event.currentTarget;
+      if (shown instanceof HTMLElement && shown.scrollHeight - shown.scrollTop < 3 * shown.clientHeight) {
+        actions.dispatch({ type: "search.recentMore" });
+      }
+    }, { passive: true });
     const query = state.searchOverlayQuery.trim();
-    const recentNotes = recentNoteIds(state).flatMap((noteId) => {
-      const note = state.notes.get(noteId);
-      return note === undefined ? [] : [note];
-    });
     if (query !== "") {
       const hits = state.searchOverlayHits ?? [];
       for (const hit of hits) {
@@ -693,7 +701,11 @@ function renderOverlays(state: State, actions: ViewActions): HTMLElement {
         ));
       }
     } else {
-      for (const [index, note] of recentNotes.entries()) {
+      const recentNotes = recentNoteIds(state).flatMap((noteId) => {
+        const note = state.notes.get(noteId);
+        return note === undefined ? [] : [note];
+      });
+      for (const [index, note] of recentNotes.slice(0, state.searchRecentRows).entries()) {
         const row = button(
           "",
           note.path,
@@ -717,7 +729,7 @@ function renderOverlays(state: State, actions: ViewActions): HTMLElement {
         list.append(row);
       }
       if (recentNotes.length === 0) list.append(span("No notes in this vault yet.", "search-status"));
-      if (state.searchHistory.length > 0) {
+      if (state.searchHistory.length > 0 && recentNotes.length <= state.searchRecentRows) {
         list.append(el("div", "search-history-heading", "Recent searches"));
         for (const query of state.searchHistory) {
           list.append(button(query, `Search for ${query}`, () => actions.dispatch({ type: "search.historySelect", query }), "search-history-row"));

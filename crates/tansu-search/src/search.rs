@@ -828,7 +828,10 @@ mod tests {
 
     fn setup_index(docs: Vec<DocumentInput>) -> IndexManager {
         let mut index = IndexManager::new_in_memory().unwrap();
-        index.upsert_batch(&docs).unwrap();
+        for doc in &docs {
+            index.add(doc).unwrap();
+        }
+        index.commit().unwrap();
         index
     }
 
