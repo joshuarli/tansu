@@ -215,7 +215,8 @@ export class SyncEngine {
 
   /**
    * Applies a complete note list. An unlisted note is deleted when it is the one in `known`,
-   * which was read before the list. Otherwise another tab has written a later version.
+   * which was read before the list. Otherwise another tab has written a later version. Revisions
+   * of two epochs do not compare, so another tab must not have entered a new epoch since that read.
    */
   private async enter(
     { epoch, notes }: V2VaultBootstrap,
@@ -225,7 +226,7 @@ export class SyncEngine {
     const listed = new Map(notes.map((meta) => [meta.noteId, versionOf(meta)]));
     await this.change("all", (draft) => {
       const from = draft.epoch;
-      if (from !== knownEpoch && from !== epoch) throw new SessionReplacedError("another tab entered a new epoch");
+      if (from !== knownEpoch) throw new SessionReplacedError("another tab entered a new epoch");
       const entered = from !== null && from !== epoch;
       draft.epoch = epoch;
       for (const note of draft.all()) {
@@ -468,8 +469,9 @@ function isOlder(version: ServerVersion, { server }: Note): boolean {
   return server.state === "live" && server.version.revision > version.revision;
 }
 
+/** Revision 0 stands for a note that the server may not have, so a list without it says nothing new. */
 function hasSameVersion(note: Note, earlier: Note | undefined): boolean {
-  return note.server.state === "live" && earlier?.server.state === "live" &&
+  return note.server.state === "live" && earlier?.server.state === "live" && note.server.version.revision > 0 &&
     note.server.version.revision === earlier.server.version.revision;
 }
 
