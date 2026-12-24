@@ -17,6 +17,8 @@ import { toTabKey, type TabIdentity } from "./app/tab-identity.ts";
 import type { TagSuggestion } from "./app/tag-suggestions.ts";
 import type { WorkspaceTab } from "./app/workspace-store.ts";
 
+export const SEARCH_RECENT_ROWS = 100;
+
 declare const appBrand: unique symbol;
 
 type AppBrand<T, Name extends string> = T & { readonly [appBrand]: Name };
@@ -118,6 +120,7 @@ export type State = {
   searchOverlayQuery: string;
   searchOverlayHits: V2SearchHit[] | null;
   searchOverlayCoverage: V2OverlayCoverage | null;
+  searchRecentRows: number;
   commandFilter: string;
   commandHits: V2SearchHit[] | null;
   commandIndex: number;
@@ -161,6 +164,7 @@ export function createState(vault: VaultId): State {
     searchOverlayQuery: "",
     searchOverlayHits: null,
     searchOverlayCoverage: null,
+    searchRecentRows: SEARCH_RECENT_ROWS,
     commandFilter: "",
     commandHits: null,
     commandIndex: 0,

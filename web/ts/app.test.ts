@@ -1516,6 +1516,30 @@ describe("v2 desktop shell", () => {
     expect(client.openNote).toHaveBeenCalledWith(note.noteId, expect.any(AbortSignal));
   });
 
+  it("adds more notes to the empty search as the list is scrolled", async () => {
+    configureVault(Array.from({ length: 250 }, (_, index) => noteMeta(`note-${index}`, `${index}.md`, `Note ${index}`)));
+    const { app, root } = mountApp();
+    await app.boot();
+    await openSearch(root);
+    const rows = () => root.querySelectorAll(".recent-search-result").length;
+    const scrollNearEnd = async () => {
+      const list = root.querySelector<HTMLElement>(".search-result-list")!;
+      Object.defineProperties(list, { clientHeight: { value: 400 }, scrollHeight: { value: 1_000 } });
+      list.dispatchEvent(new Event("scroll"));
+      await flushAsync();
+    };
+    expect(rows()).toBe(100);
+    const first = root.querySelector(".recent-search-result");
+    await scrollNearEnd();
+    await until(() => rows() === 200);
+    expect(root.querySelector(".recent-search-result")).toBe(first);
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    await until(() => root.querySelector(".search-panel") === null);
+    await openSearch(root);
+    expect(rows()).toBe(100);
+  });
+
   it("evicts previews when notes leave the recent-note set", async () => {
     const notes = Array.from({ length: 51 }, (_, index) => {
       const number = String(index + 1).padStart(2, "0");

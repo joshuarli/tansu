@@ -28,6 +28,7 @@ import type { EditorConfig } from "./editor/tansu-extensions.ts";
 import { resolveWikiTarget } from "./editor/wiki-target.ts";
 import { canonicalSourceHash } from "./source-hash.ts";
 import {
+  SEARCH_RECENT_ROWS,
   activeTab,
   createState,
   loadedDraft,
@@ -56,7 +57,7 @@ import type { OutlineHeading } from "./editor/source-navigation.js";
 const SESSION_SAVE_DELAY_MS = 250;
 const EDITOR_CAPTURE_DELAY_MS = 150;
 const MIN_SEARCH_QUERY_CHARS = 1;
-const SEARCH_DEBOUNCE_MS = 60;
+const SEARCH_DEBOUNCE_MS = 20;
 const COMMAND_SEARCH_LIMIT = 20;
 const ASSET_PREFETCH_CONCURRENCY = 4;
 const ASSET_CACHE_LIMIT = 64;
@@ -2315,6 +2316,7 @@ export class TansuApp {
         this.state.searchOverlayQuery = "";
         this.state.searchOverlayHits = null;
         this.state.searchOverlayCoverage = null;
+        this.state.searchRecentRows = SEARCH_RECENT_ROWS;
         this.render();
         return;
       }
@@ -2342,6 +2344,12 @@ export class TansuApp {
       }
       case "search.recentOpen": {
         this.runAsync(this.openRecentNote(event.noteId), "Open failed");
+        return;
+      }
+      case "search.recentMore": {
+        if (this.state.searchOverlayQuery.trim() !== "" || this.state.searchRecentRows >= this.state.notes.size) return;
+        this.state.searchRecentRows *= 2;
+        this.render();
         return;
       }
       case "find.open": {
