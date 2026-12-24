@@ -166,7 +166,11 @@ the service's `ingestToken` from the credential file, and
 `TANSU_STATS_SERVICE` defaults to `tansu`. The OpenRC unit sets `TANSU_RELEASE`
 from the active release, which matches the marker version. The producer is
 bounded and asynchronous: a save never waits for Stats, and an unreachable
-endpoint drops events within the queue limit. The installer owns
+endpoint drops events within the queue limit. Every answered API request is one event,
+including those refused before they reach a vault, and a failed one carries its error code
+but no message, query, or note text. List failures with
+`statsctl observe application --service tansu --window 1h --by operation --outcome failed`.
+Errors that happen only in the browser are not reported. The installer owns
 `/etc/conf.d/tansu`, so keep the ingest token in a root-owned, `tansu`-readable
 file and source it from the unit rather than putting it in that file.
 

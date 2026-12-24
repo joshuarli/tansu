@@ -23,6 +23,15 @@ impl Telemetry {
         producer.record(event);
     }
 
+    pub fn record_response(&self, operation: &str, error_code: Option<&str>, duration_ms: u64, request_bytes: u64, response_bytes: u64) {
+        let Some(producer) = &self.producer else { return };
+        let mut event = OperationEvent::new(operation, if error_code.is_none() { "ok" } else { "failed" }, duration_ms);
+        event.error_code = error_code.map(str::to_owned);
+        event.work.insert("request_bytes".to_owned(), request_bytes);
+        event.work.insert("response_bytes".to_owned(), response_bytes);
+        producer.record(event);
+    }
+
     pub fn flush(&self) {
         if let Some(producer) = &self.producer {
             let _ = producer.flush();
@@ -57,6 +66,13 @@ pub fn init_with(telemetry: Telemetry) -> bool {
 pub fn record(operation: &str, outcome: &str, duration_ms: u64, work: impl IntoIterator<Item = (&'static str, u64)>) {
     if let Some(telemetry) = TELEMETRY.get() {
         telemetry.record(operation, outcome, duration_ms, work);
+    }
+}
+
+/// Records an answered API request. A refused one carries the code of its error, never its message.
+pub fn record_response(operation: &str, error_code: Option<&str>, duration_ms: u64, request_bytes: u64, response_bytes: u64) {
+    if let Some(telemetry) = TELEMETRY.get() {
+        telemetry.record_response(operation, error_code, duration_ms, request_bytes, response_bytes);
     }
 }
 

@@ -4,16 +4,16 @@ use stats_producer::{Producer, ProducerConfig};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use tansu::api::handle_v2_api;
 use tansu::api_types::V2NotePrecondition;
 use tansu::app::App;
 use tansu::config::{Config, VaultConfig};
-use tansu::http::HttpRequest;
+use tansu::http::{serve_listener_with_shutdown, ServerServices};
 use tansu::telemetry::{self, Telemetry};
+use tansu::CancellationToken;
 
 #[derive(Deserialize)]
 #[deser(deny_unknown_fields)]
@@ -37,6 +37,14 @@ struct CapturedEvent {
     host: Option<String>,
     #[deser(default)]
     trace: Option<Value>,
+    #[deser(default)]
+    error: Option<CapturedError>,
+}
+
+#[derive(Deserialize)]
+#[deser(deny_unknown_fields)]
+struct CapturedError {
+    code: String,
 }
 
 #[derive(Deserialize)]
@@ -90,17 +98,21 @@ fn fake_stats() -> (String, Arc<Mutex<Vec<String>>>) {
     (endpoint, bodies)
 }
 
-fn request(method: &str, path: String, server: &str, body: Vec<u8>) -> HttpRequest {
-    HttpRequest {
-        method: method.to_string(),
-        path,
-        headers: vec![("X-Tansu-Server-Instance".to_string(), server.to_string())],
-        body,
-    }
+fn send(address: SocketAddr, method: &str, path: &str, headers: &str, body: &str) -> String {
+    let mut stream = TcpStream::connect(address).unwrap();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+        body.len(),
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response
 }
 
 #[test]
-fn a_note_save_and_search_publish_operation_records_with_the_release() {
+fn requests_publish_operation_records_with_the_release_and_the_reason_for_a_refusal() {
     let (endpoint, bodies) = fake_stats();
     let producer = Producer::new(ProducerConfig::new(endpoint, "tansu", "test-token", "test-release")).unwrap();
     assert!(telemetry::init_with(Telemetry::new(producer)));
@@ -134,34 +146,43 @@ fn a_note_save_and_search_publish_operation_records_with_the_release() {
         "sourceHash": tansu_note_core::source_hash(content)
     }))
     .unwrap();
-    let saved = handle_v2_api(&app, &request("PUT", format!("/api/v2/vaults/{vault_id}/notes/{note_id}"), &server, save_body.into_bytes()), "save");
-    assert_eq!(saved.status(), 200, "{}", String::from_utf8_lossy(saved.body()));
-
-    let search = handle_v2_api(
-        &app,
-        &request(
-            "POST",
-            format!("/api/v2/vaults/{vault_id}/search"),
-            &server,
-            br#"{"query":"alpha","mode":"default","limit":10,"overlays":[]}"#.to_vec(),
-        ),
-        "search",
-    );
-    assert_eq!(search.status(), 200, "{}", String::from_utf8_lossy(search.body()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = CancellationToken::new();
+    let stop = shutdown.clone();
+    let serving = thread::spawn(move || serve_listener_with_shutdown(app, listener, ServerServices::default(), stop).unwrap());
+    let instance = format!("X-Tansu-Server-Instance: {server}\r\n");
+    let own_origin = format!("{instance}Origin: http://localhost\r\n");
+    let saved = send(address, "PUT", &format!("/api/v2/vaults/{vault_id}/notes/{note_id}"), &own_origin, &save_body);
+    assert!(saved.starts_with("HTTP/1.1 200"), "{saved}");
+    let search_path = format!("/api/v2/vaults/{vault_id}/search");
+    let search_body = r#"{"query":"alpha","mode":"default","limit":10,"overlays":[]}"#;
+    let search = send(address, "POST", &search_path, &own_origin, search_body);
+    assert!(search.starts_with("HTTP/1.1 200"), "{search}");
+    let refused = send(address, "POST", &search_path, &format!("{instance}Origin: https://elsewhere.example\r\n"), search_body);
+    assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+    shutdown.cancel();
+    serving.join().unwrap();
 
     telemetry::flush();
     telemetry::shutdown();
 
     let bodies = bodies.lock().unwrap();
-    assert_eq!(bodies.len(), 1, "{bodies:?}");
-    let batch: CapturedBatch = deser_json::from_str(&bodies[0]).unwrap();
-    assert!(batch.events.iter().all(|event| event.schema_version == 1 && event.release == "test-release" && event.service == "tansu"));
-    let save = batch.events.iter().find(|event| event.operation == "note.save").expect("note.save record");
+    let events = bodies.iter()
+        .flat_map(|body| deser_json::from_str::<CapturedBatch>(body).unwrap().events)
+        .collect::<Vec<_>>();
+    assert!(events.iter().all(|event| event.schema_version == 1 && event.release == "test-release" && event.service == "tansu"));
+    let save = events.iter().find(|event| event.operation == "note.save").expect("note.save record");
     assert_eq!(save.outcome, "ok");
     assert!(save.work.get("content_bytes").is_some_and(|bytes| *bytes > 0));
-    let search = batch.events.iter().find(|event| event.operation == "note.search").expect("note.search record");
+    let search = events.iter().find(|event| event.operation == "note.search").expect("note.search record");
     assert_eq!(search.outcome, "ok");
     assert!(search.work.contains_key("results"));
-    assert!(batch.events.iter().any(|event| event.operation.starts_with("http.vaults.notes.")));
-    assert!(batch.events.iter().any(|event| event.operation == "http.vaults.search"));
+    assert!(events.iter().any(|event| event.operation == "http.vaults.notes.save" && event.outcome == "ok"));
+    let mut searches = events.iter()
+        .filter(|event| event.operation == "http.vaults.search")
+        .map(|event| (event.outcome.as_str(), event.error.as_ref().map(|error| error.code.as_str())))
+        .collect::<Vec<_>>();
+    searches.sort_unstable();
+    assert_eq!(searches, [("failed", Some("origin_rejected")), ("ok", None)]);
 }
