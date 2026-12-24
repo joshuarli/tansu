@@ -10,13 +10,16 @@ class Browser {
   readonly requested: string[] = [];
   server: (path: string) => Promise<Response> = (path) => Promise.resolve(new Response(path === "/" ? SHELL.page : path));
   full = false;
+  unreadable = false;
+  undeletable = false;
 
   shell(shell = SHELL): ShellCache {
     return new ShellCache(shell, {
       caches: {
         open: (name: string) => Promise.resolve(this.cache(name)),
         keys: () => Promise.resolve([...this.stored.keys()]),
-        delete: (name: string) => Promise.resolve(this.stored.delete(name)),
+        delete: (name: string) =>
+          this.undeletable ? Promise.reject(new DOMException("broken", "UnknownError")) : Promise.resolve(this.stored.delete(name)),
       },
       fetch: (input, init) => this.request(input, init?.signal),
       origin: ORIGIN,
@@ -36,14 +39,16 @@ class Browser {
     const entries = this.stored.get(name) ?? new Map<string, Response>();
     this.stored.set(name, entries);
     return {
-      match: (path: string) => Promise.resolve(entries.get(path)?.clone()),
+      match: (path: string) =>
+        this.unreadable ? Promise.reject(new DOMException("broken", "UnknownError")) : Promise.resolve(entries.get(path)?.clone()),
       put: (path: string, response: Response) => {
         if (this.full) return Promise.reject(new DOMException("full", "QuotaExceededError"));
         entries.set(path, response);
         return Promise.resolve();
       },
-      addAll: async (paths: string[]) => {
-        const responses = await Promise.all(paths.map((path) => this.request(path)));
+      addAll: async (requests: Request[]) => {
+        const paths = requests.map((request) => new URL(request.url).pathname);
+        const responses = await Promise.all(requests.map((request) => this.request(request, request.signal)));
         if (responses.some((response) => !response.ok)) throw new TypeError("a file is missing");
         for (const [index, path] of paths.entries()) entries.set(path, responses[index]!);
       },
@@ -137,6 +142,35 @@ describe("page shell", () => {
     browser.full = true;
     await expect(browser.shell().install()).rejects.toMatchObject({ name: "QuotaExceededError" });
     expect([...browser.stored.keys()]).toStrictEqual([]);
+  });
+
+  it("stops installing when the server stalls, and keeps nothing", async () => {
+    vi.useFakeTimers();
+    const browser = new Browser();
+    browser.server = (path) => path === "/" ? Promise.resolve(new Response(SHELL.page)) : Promise.withResolvers<Response>().promise;
+    const [outcome] = await Promise.all([
+      browser.shell().install().catch((error: unknown) => error),
+      vi.advanceTimersByTimeAsync(60_000),
+    ]);
+    expect(outcome).toMatchObject({ name: "AbortError" });
+    expect([...browser.stored.keys()]).toStrictEqual([]);
+  });
+
+  it("reports why the install failed when its remains cannot be removed", async () => {
+    const browser = new Browser();
+    browser.full = true;
+    browser.undeletable = true;
+    await expect(browser.shell().install()).rejects.toMatchObject({
+      errors: [{ name: "QuotaExceededError" }, { name: "UnknownError" }],
+    });
+  });
+
+  it("asks the server when the browser cannot read its storage", async () => {
+    const { browser, shell } = await installed();
+    browser.unreadable = true;
+    await expect(bodyOf(shell.answer(navigation("/")))).resolves.toBe(SHELL.page);
+    await expect(bodyOf(shell.answer(new Request(`${ORIGIN}${SHELL.assets[0]}`)))).resolves.toBe(SHELL.assets[0]);
+    expect(browser.requested).toStrictEqual(["/", SHELL.assets[0]]);
   });
 
   it("deletes older builds and no other cache", async () => {

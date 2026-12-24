@@ -109,7 +109,7 @@ export function flushLogs(sync: boolean): void {
     });
 }
 
-function errorInfo(error: unknown, fallback: string): Record<string, unknown> {
+export function errorInfo(error: unknown, fallback: string): Record<string, unknown> {
   if (error instanceof Error) {
     return {
       name: error.name,

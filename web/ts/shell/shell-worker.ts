@@ -27,7 +27,7 @@ const shell = new ShellCache(TANSU_SHELL, {
 scope.addEventListener("install", (event) => {
   // Spares API requests the start of an idle worker in browsers that support static routes.
   event.waitUntil(Promise.all([
-    event.addRoutes?.([{ condition: { urlPattern: "/api/*" }, source: "network" }]),
+    event.addRoutes?.([{ condition: { urlPattern: "/api/*" }, source: "network" }]).catch(() => undefined),
     shell.install(),
   ]).then(() => scope.skipWaiting()));
 });

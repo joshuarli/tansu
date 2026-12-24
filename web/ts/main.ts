@@ -1,5 +1,5 @@
 import { startApp } from "./app.ts";
-import { installClientLogCapture, logClientEvent } from "./dev-log.ts";
+import { errorInfo, installClientLogCapture, logClientEvent } from "./dev-log.ts";
 import { keepShell } from "./shell/register.ts";
 
 const root = document.querySelector<HTMLElement>("#app");
@@ -15,6 +15,6 @@ if (skin !== "default") {
 startApp(root);
 if (process.env["TANSU_WEB_HMR"] !== "1") {
   keepShell().catch((error: unknown) => {
-    logClientEvent("warn", "client.storage", { error: String(error) });
+    logClientEvent("warn", "client.storage", { error: errorInfo(error, "the page could not be kept") });
   });
 }

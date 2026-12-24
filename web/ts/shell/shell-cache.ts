@@ -1,6 +1,7 @@
 const NAME_PREFIX = "tansu-shell-";
 const PAGE = "/";
 const PAGE_WAIT_MS = 3000;
+const INSTALL_WAIT_MS = 60_000;
 
 export type Shell = {
   /** Names the cache. Differs for every build. */
@@ -33,16 +34,33 @@ export class ShellCache {
 
   /** Stores the whole build or fails, so that a page is never kept without the files it needs. */
   async install(): Promise<void> {
-    const page = await this.environment.fetch(PAGE, { cache: "no-store" });
-    if (!page.ok || page.redirected || await page.clone().text() !== this.shell.page) {
-      throw new OtherBuildError("the server has another build");
-    }
+    const limit = new AbortController();
+    const timer = setTimeout(() => limit.abort(), INSTALL_WAIT_MS);
     try {
-      const cache = await this.environment.caches.open(this.name);
-      await cache.addAll(this.shell.assets);
+      const page = await this.environment.fetch(PAGE, { cache: "no-store", signal: limit.signal });
+      if (!page.ok || page.redirected || await page.clone().text() !== this.shell.page) {
+        throw new OtherBuildError("the server has another build");
+      }
+      await this.keep(page, limit.signal);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async keep(page: Response, signal: AbortSignal): Promise<void> {
+    const { caches, origin } = this.environment;
+    try {
+      const cache = await caches.open(this.name);
+      await cache.addAll(this.shell.assets.map((path) => new Request(new URL(path, origin), { signal })));
       await cache.put(PAGE, page);
     } catch (error) {
-      await this.environment.caches.delete(this.name);
+      try {
+        await caches.delete(this.name);
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], "an incomplete build could not be removed", {
+          cause: cleanupError,
+        });
+      }
       throw error;
     }
   }
@@ -81,8 +99,13 @@ export class ShellCache {
     return await this.kept(path) ?? this.environment.fetch(request);
   }
 
+  /** Undefined also when the browser cannot read its storage, so that the server is asked instead. */
   private async kept(path: string): Promise<Response | undefined> {
-    const cache = await this.environment.caches.open(this.name);
-    return cache.match(path);
+    try {
+      const cache = await this.environment.caches.open(this.name);
+      return await cache.match(path);
+    } catch {
+      return undefined;
+    }
   }
 }
