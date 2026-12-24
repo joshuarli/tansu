@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ClientStorageFailureError } from "../app/browser-storage.ts";
 import { serverInstanceId, vaultId } from "../app/identity.ts";
-import { createV2ApiClient, type V2EventHandlers, type V2VaultClient } from "../app/v2-api.ts";
+import { createV2ApiClient, type SyncStatus, type V2EventHandlers, type V2VaultClient } from "../app/v2-api.ts";
 import { canonicalSourceHash } from "../source-hash.ts";
 import type { V2MutationOutcome, V2NoteMeta, V2ServerEvent } from "../types.generated.ts";
 import { FakeServer, json, meta, soon, until } from "./fake-server.ts";
@@ -103,10 +103,10 @@ function draft(noteId: string, draftId: number) {
   return { draftId, noteId, baseRevision: 1, baseSourceHash: hash, sourceHash: hash, createdAtMs: 1 };
 }
 
-type Seen = { events: string[]; conflicts: V2MutationOutcome[]; restarts: number; errors: unknown[] };
+type Seen = { events: string[]; conflicts: V2MutationOutcome[]; restarts: number; errors: unknown[]; sync: SyncStatus[] };
 
 function follow(client: V2VaultClient): Seen {
-  const seen: Seen = { events: [], conflicts: [], restarts: 0, errors: [] };
+  const seen: Seen = { events: [], conflicts: [], restarts: 0, errors: [], sync: [] };
   const handlers: V2EventHandlers = {
     onEvent: ({ update }) => {
       if (update.kind === "noteChanged") seen.events.push(`changed ${update.note.noteId} ${update.note.revision}`);
@@ -125,6 +125,9 @@ function follow(client: V2VaultClient): Seen {
     },
     onError: (error) => {
       seen.errors.push(error);
+    },
+    onSyncStatus: (status) => {
+      seen.sync.push(status);
     },
   };
   client.connectEvents(0, handlers);
@@ -221,6 +224,27 @@ describe("the offline copy of a vault", () => {
     server.online = true;
     await until(() => server.notes.length === 2 && server.texts.get("n1") === "# Two\n\n#idea");
     expect([...server.texts.values()].toSorted()).toStrictEqual(["# Two\n\n#idea", "new"]);
+  });
+
+  it("tells the app how many notes the server is behind and whether it answers", async () => {
+    const one = await server.put("n1", 1, "one");
+    const two = await server.put("n2", 1, "two");
+    await visit(server);
+    server.online = false;
+    const client = open();
+    await client.bootstrap();
+    await client.saveNote("n1", await saving(one, "unsent"));
+    const seen = follow(client);
+    expect(seen.sync).toStrictEqual([{ offline: false, unsentNotes: 1 }]);
+    await until(() => seen.sync.at(-1)?.offline === true);
+    const { mutationId, precondition } = await saving(two, "");
+    await client.deleteNote("n2", { mutationId, precondition });
+    expect(seen.sync.at(-1)).toStrictEqual({ offline: true, unsentNotes: 2 });
+    server.online = true;
+    await until(() => seen.sync.at(-1)?.unsentNotes === 0);
+    expect(seen.sync.at(-1)).toStrictEqual({ offline: false, unsentNotes: 0 });
+    expect(server.notes).toMatchObject([{ noteId: "n1" }]);
+    expect(server.texts.get("n1")).toBe("unsent");
   });
 
   it("tells the app what changes on the server, and not what the app did itself", async () => {

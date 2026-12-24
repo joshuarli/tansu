@@ -9,6 +9,7 @@ import type {
   V2VaultBootstrapResponse,
   V2VaultMeta,
 } from "./types.generated.ts";
+import type { SyncStatus } from "./app/v2-api.ts";
 import type { DocumentSession } from "./app/document-session.ts";
 import type { LocalDraftSession } from "./app/local-draft-session.ts";
 import type { EditorSession } from "./editor/codemirror-adapter.ts";
@@ -130,6 +131,7 @@ export type State = {
   revisionDocument: V2RevisionDocument | null;
   conflictDraft: V2ConflictDraftDocument | null;
   storagePersisted: boolean | null;
+  syncStatus: SyncStatus;
   noteDialog: NoteDialog | null;
   contextMenu: ContextMenuState | null;
   notice: string | null;
@@ -174,6 +176,7 @@ export function createState(vault: VaultId): State {
     revisionDocument: null,
     conflictDraft: null,
     storagePersisted: null,
+    syncStatus: { offline: false, unsentNotes: 0 },
     noteDialog: null,
     contextMenu: null,
     notice: null,

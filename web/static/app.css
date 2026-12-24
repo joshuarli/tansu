@@ -1411,6 +1411,28 @@ button {
   pointer-events: none;
 }
 
+.sync-status {
+  position: absolute;
+  left: 20px;
+  bottom: 60px;
+  z-index: 1;
+  max-width: calc(100% - 40px);
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-bg) 88%, transparent);
+  backdrop-filter: blur(12px);
+  color: var(--color-text-muted);
+  font-size: 12px;
+  pointer-events: none;
+  animation: sync-status-appear 1ms 2s backwards;
+}
+
+.sync-status:empty { display: none; }
+
+@keyframes sync-status-appear {
+  from { visibility: hidden; }
+}
+
 .workspace-ownership {
   position: absolute;
   top: 12px;

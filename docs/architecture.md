@@ -134,6 +134,11 @@ server. An edit of a note that was deleted elsewhere continues as a new note. A 
 applies only to the text that was shown when it was made. When another tab, device, or
 program has changed that text, the note stays.
 
+The app shows "Offline" after a failed attempt to start a session, and the number of notes
+with a change that the server has not confirmed. The style sheet hides both for the first two
+seconds, so a normal save shows nothing. After a storage failure the count stays, because
+those changes are sent only when the vault is opened again.
+
 Notes can be opened and edited while the server is unreachable, and the page can be
 loaded, as [Loading the page offline](#loading-the-page-offline) describes. When two tabs edit one note offline, the first keeps saving and the
 second keeps its text as an unsaved draft until the server has answered the first.
