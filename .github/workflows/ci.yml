@@ -111,7 +111,7 @@ jobs:
           lock: .github/tools.lock.json
 
       - id: kache-store
-        uses: laputa-systems/buildlib/kache-restore@v0.16.1
+        uses: laputa-systems/buildlib/kache-restore@release-54f678f42385ace2dc79a994dab1386e2d50bd2d
         with:
           target: native
 
@@ -132,7 +132,7 @@ jobs:
       - name: Build e2e and sync server binaries
         run: make build-e2e-server
 
-      - uses: laputa-systems/buildlib/kache-save@v0.16.1
+      - uses: laputa-systems/buildlib/kache-save@release-54f678f42385ace2dc79a994dab1386e2d50bd2d
         with:
           key: ${{ steps.kache-store.outputs.key }}
           cache-hit: ${{ steps.kache-store.outputs.cache-hit }}
