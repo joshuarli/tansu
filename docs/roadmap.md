@@ -296,7 +296,7 @@ browser, queues changes, and merges edits to different text. The page
 [loads offline](architecture.md#loading-the-page-offline). CI checks the merge proof
 and runs the simulation seeds, and a real-browser test edits and reloads with the server
 stopped. After a restore, the web app sends back the writes it still holds. The app does
-not yet show which changes are unsent; that is phase 8 work.
+not yet show which changes are unsent; that is the first part of phase 8.
 
 - Treat each tenant as a single writer that assigns each operation a server
   sequence number. This keeps per-vault mutations serialized. Keep mutation IDs
@@ -416,10 +416,14 @@ design, and voice input through a transcription service.
 Hex is a candidate, but its SDK needs a native helper, so it cannot run in
 Safari directly.
 
-The sync engine reports states that the app does not show yet, and this phase designs
-them:
+The sync engine reports states that the app does not show yet. The first one is needed before
+daily use, because the status bar says "Saved" for a change that only this browser has. It
+comes first, apart from the recall design:
 
 - The server is unreachable, or changes are waiting to be sent.
+
+This phase designs the others:
+
 - A note has conflict drafts, shown in the note list.
 - Your text continues as a new note because the note was deleted elsewhere.
 - The app cannot start because the server is unreachable and this browser has no copy.
