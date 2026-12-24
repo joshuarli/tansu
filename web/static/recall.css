@@ -456,7 +456,7 @@
     visibility: visible;
   }
 
-  #app:has(> .sources) .floating-controls {
+  .main:has(~ .sources) .floating-controls {
     visibility: hidden;
   }
 

@@ -11,7 +11,7 @@ type Page = "needs" | "sources" | "files";
 
 export type SourcesHost = {
   trouble: () => Trouble;
-  /** Asks the server again, then calls `update`. */
+  /** Asks the server again, then calls `update`. Never rejects. */
   refresh: () => Promise<void>;
   /** Called once for each page that the way back must close. */
   onPageOpened: () => void;

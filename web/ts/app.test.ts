@@ -454,6 +454,15 @@ describe("v2 desktop shell", () => {
         expect(client.sources).toHaveBeenCalledTimes(asked);
       });
 
+      it("asks to sign in when the session ends while the sources are open", async () => {
+        const { client, root } = await openScreen();
+        corner(root).click();
+        client.sources.mockRejectedValue(new V2ApiError("Signed out", 401, { code: "auth_required" }));
+        await vi.advanceTimersByTimeAsync(60_000);
+        await until(() => root.querySelector(".auth-gate") !== null);
+        expect(page(root)).toBeNull();
+      });
+
       it("lists several needs, each with its own way out", async () => {
         const { app, client, root } = await openScreen();
         client.sources.mockResolvedValue(stopped);

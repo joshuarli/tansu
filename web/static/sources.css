@@ -9,6 +9,10 @@
   touch-action: pan-y;
 }
 
+:where(.sources) :is(h2, p) {
+  margin: 0;
+}
+
 :where(.sources) button {
   border: 0;
   background: none;
@@ -43,22 +47,17 @@
   padding: 0;
   color: var(--color-text-muted);
   font-size: 24px;
-}
-
-button.sources-close {
   text-align: center;
 }
 
 .sources-body {
+  display: grid;
+  gap: 12px;
   padding: 8px 24px 32px;
 }
 
-.sources-body p {
-  margin: 0 0 12px;
-}
-
 .sources-title {
-  margin: 0 0 20px;
+  padding-bottom: 8px;
   outline: 0;
   font: 400 28px/1.25 var(--font-voice);
 }
@@ -67,7 +66,7 @@ button.sources-close {
   display: block;
   width: 100%;
   min-height: var(--touch-target);
-  padding: 12px 0;
+  padding: 0;
 }
 
 .sources-row > span,
@@ -105,15 +104,9 @@ button.sources-close {
 }
 
 .sources-fold > div {
+  display: grid;
+  gap: 4px;
   overflow: hidden;
-}
-
-.sources-fold p {
-  margin: 0 0 4px;
-}
-
-.sources-fold p:last-child {
-  margin-bottom: 12px;
 }
 
 @media (min-width: 540px) {

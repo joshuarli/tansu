@@ -1788,7 +1788,7 @@ export class TansuApp {
     this.recallScreen.element.inert = false;
     this.recallScreen.open({ overNote, focus });
     this.render();
-    this.runAsync(this.refreshSources(), "Could not check your sources", false);
+    void this.refreshSources();
   }
 
   private trouble(): Trouble {
@@ -1799,7 +1799,7 @@ export class TansuApp {
     };
   }
 
-  /** The corner keeps what it last knew when the server does not answer. */
+  /** Never rejects. The corner keeps what it last knew when the server does not answer. */
   private async refreshSources(): Promise<void> {
     const { identity, vaultClient: client } = this;
     if (identity === null || client === null) return;
@@ -1808,7 +1808,10 @@ export class TansuApp {
       if (!this.isCurrentVault(identity, client)) return;
       this.sourceList = list;
     } catch (error) {
-      if (error instanceof V2ApiError && error.kind?.code === "auth_required") throw error;
+      if (error instanceof V2ApiError && error.kind?.code === "auth_required") {
+        this.runAsync(this.lockForAuthentication(), "Local recovery storage failed", false);
+        return;
+      }
       logClientEvent("warn", "client.sources", { error: errorSummary(error) });
     }
     this.showNeeds();
