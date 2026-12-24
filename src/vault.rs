@@ -570,7 +570,7 @@ fn repair_pending_mutation(
                 (Some(true), Some(false)) | (Some(false), None) => {
                     return revert_pending_rename(catalog, mutation, note_id, old_path);
                 }
-                (_, Some(false)) => {
+                (Some(false), Some(false)) => {
                     return abandon_pending_unresolved(catalog, mutation, note_id, UnresolvedReason::FileCatalogMismatch);
                 }
                 (old, new) => {
@@ -4520,10 +4520,8 @@ pub(crate) mod tests {
         ));
     }
 
-    #[test]
-    fn startup_reverts_a_pending_rename_whose_destination_is_occupied() {
+    fn pending_rename(vault: &VaultRuntime) -> String {
         use crate::failure_point::{self, FailurePoint};
-        let (config, vault) = reopenable_vault(&[("A.md", b"# A\n")]);
         let note_id = vault.v2_notes().unwrap().remove(0).note_id;
         let base = vault.v2_open_note(&note_id).unwrap();
         failure_point::inject(FailurePoint::VisibleFileStorageFull);
@@ -4535,6 +4533,13 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert!(matches!(renamed.outcome, V2MutationOutcome::PendingMaterialization { .. }));
+        note_id
+    }
+
+    #[test]
+    fn startup_reverts_a_pending_rename_whose_destination_is_occupied() {
+        let (config, vault) = reopenable_vault(&[("A.md", b"# A\n")]);
+        let note_id = pending_rename(&vault);
         drop(vault);
         fs::write(config.path.join("B.md"), b"# B\nexternal\n").unwrap();
 
@@ -4547,6 +4552,23 @@ pub(crate) mod tests {
         assert_eq!(opened.content, "# A\n");
         assert_eq!(mutation_state(&vault, "rename-pending"), None);
         assert_eq!(vault.v2_notes().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn startup_finishes_a_pending_rename_whose_moved_file_was_edited() {
+        let (config, vault) = reopenable_vault(&[("A.md", b"# A\n")]);
+        let note_id = pending_rename(&vault);
+        drop(vault);
+        fs::remove_file(config.path.join("A.md")).unwrap();
+        fs::write(config.path.join("B.md"), b"# A\nexternal\n").unwrap();
+
+        let vault = reopen(&config);
+
+        let opened = vault.v2_open_note(&note_id).unwrap();
+        assert_eq!(opened.meta.path, "B.md");
+        assert_eq!(opened.content, "# A\nexternal\n");
+        assert_eq!(mutation_state(&vault, "rename-pending").as_deref(), Some("accepted"));
+        assert_eq!(vault.v2_notes().unwrap().len(), 1);
     }
 
     #[test]

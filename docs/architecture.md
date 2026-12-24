@@ -70,7 +70,8 @@ The repair resolves each kind against the visible bytes:
 | create | invalid UTF-8 | note unresolved |
 | rename | destination free or candidate | move finished; an externally edited source file stays; `accepted` |
 | rename | destination occupied and source intact, or source edited and destination free | catalog path reverted to the source |
-| rename | destination occupied and source not intact | note unresolved |
+| rename | destination occupied and source missing | move finished; reconciliation records the destination's bytes as an external edit; `accepted` |
+| rename | destination occupied and source edited | note unresolved |
 | delete | expected bytes or missing | file removed; `accepted` |
 | delete | other bytes | file kept; `accepted`; reconciliation imports it as a new note |
 
