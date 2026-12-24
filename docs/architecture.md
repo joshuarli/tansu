@@ -186,9 +186,10 @@ leaves it deleted.
 
 There is no filesystem watcher. Startup import and per-note checks before
 writes import external file changes; edits made while the server runs are
-picked up at the next startup or per-note boundary, not live. Import skips
-notes owned by pending mutations and applies these rules to the remaining
-notes:
+picked up at the next startup or per-note boundary, not live. Opening a note is
+such a boundary too. A change found there updates search and reaches connected
+clients as an event. Import skips notes owned by pending mutations and applies
+these rules to the remaining notes:
 
 - A same-path hash change is an external edit unless the file still matches the
   last visible hash, in which case reconciliation restores the accepted snapshot.
