@@ -185,7 +185,8 @@ leaves it deleted.
 
 There is no filesystem watcher. Startup import and per-note checks before
 writes import external file changes; edits made while the server runs are
-picked up at the next startup or per-note boundary, not live. Import skips
+picked up at the next startup or per-note boundary, not live. A change found at a
+per-note boundary updates search and reaches connected clients as an event. Import skips
 notes owned by pending mutations and applies these rules to the remaining
 notes:
 

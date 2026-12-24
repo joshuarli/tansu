@@ -2303,8 +2303,37 @@ impl VaultRuntime {
                 });
             }
         }
-        reconcile_note_before_write(&self.root, &self.state_root, catalog, note_id)
-            .map_err(|error| v2_note_error(note_id, error))
+        let before = catalog.note_row_by_id(note_id)?;
+        let reconciled = reconcile_note_before_write(&self.root, &self.state_root, catalog, note_id);
+        if let Some(before) = before {
+            self.publish_external_change(catalog, &before)?;
+        }
+        reconciled.map_err(|error| v2_note_error(note_id, error))
+    }
+
+    /// Tells search and the connected clients about a change that the note's file brought in.
+    fn publish_external_change(&self, catalog: &mut Catalog, before: &NoteRow) -> Result<()> {
+        let note_id = &before.meta.note_id;
+        let after = catalog
+            .note_row_by_id(note_id)?
+            .ok_or_else(|| Error::Internal("reconciled note is unavailable".to_string()))?;
+        if after.meta.seq == before.meta.seq && after.visible_hash == before.visible_hash {
+            return Ok(());
+        }
+        let update = if after.state.is_live() {
+            V2ServerEventUpdate::NoteChanged { note: v2_note_meta(&after.meta, &after.visible_hash)? }
+        } else {
+            V2ServerEventUpdate::NoteDeleted { note_id: note_id.clone() }
+        };
+        let version = catalog.append_vault_event(&deser_json::to_string(&update)?, EVENT_REPLAY_LIMIT)?;
+        self.broadcast_v2_event(version, update)?;
+        if !after.state.is_live() {
+            self.enqueue_search_with_catalog(catalog, SearchJob::Remove(note_id.clone(), after.meta.seq));
+        } else if after.meta.seq != before.meta.seq {
+            let content = history::read_snapshot(&self.state_root, note_id, &after.meta.content_hash)?;
+            self.enqueue_search_with_catalog(catalog, SearchJob::Upsert(after.meta, content));
+        }
+        Ok(())
     }
 
     fn settle_pending_mutation(&self, catalog: &mut Catalog, mutation: &MutationRecord) -> Result<()> {
@@ -3099,6 +3128,44 @@ pub(crate) mod tests {
                 settings: Settings { autosave_delay_ms: 150, undo_stack_max: 20, image_webp_quality: 0.1, ..Settings::default() },
             })
             .unwrap();
+    }
+
+    #[test]
+    fn opening_a_note_whose_file_changed_updates_search_and_tells_clients() {
+        let vault = Arc::new(test_vault_with_note("beans.md", "# Beans\n\nquasar\n"));
+        vault.start_search_worker().unwrap();
+        let note_id = vault.v2_notes().unwrap()[0].note_id.clone();
+        let events = || vault.subscribe_v2_events(Some(0)).unwrap().replay;
+        let found = |query: &str| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while vault.lock_catalog().search_status().unwrap().dirty {
+                assert!(std::time::Instant::now() < deadline, "search index never settled");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let request = V2SearchRequest {
+                query: query.to_string(),
+                mode: V2SearchMode::Default,
+                limit: 10,
+                overlays: Vec::new(),
+            };
+            vault.v2_search(request).unwrap().hits.len()
+        };
+
+        fs::write(vault.root.join("beans.md"), "# Beans\n\nnebula\n").unwrap();
+        let opened = vault.v2_open_note(&note_id).unwrap();
+        assert_eq!((found("quasar"), found("nebula")), (0, 1));
+        let published = events();
+        assert_eq!(published.len(), 1);
+        let changed = V2ServerEventUpdate::NoteChanged { note: opened.meta };
+        assert_eq!(published[0].payload, event_envelope(1, changed).unwrap().payload);
+        vault.v2_open_note(&note_id).unwrap();
+        assert_eq!(events().len(), 1);
+
+        fs::remove_file(vault.root.join("beans.md")).unwrap();
+        assert!(vault.v2_open_note(&note_id).is_err());
+        assert_eq!(found("nebula"), 0);
+        let deleted = V2ServerEventUpdate::NoteDeleted { note_id };
+        assert_eq!(events()[1].payload, event_envelope(2, deleted).unwrap().payload);
     }
 
     #[test]
