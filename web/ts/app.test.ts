@@ -3759,7 +3759,7 @@ function createFakeEditor(initialConfig?: EditorConfig): FakeEditor {
     }),
     settleVersions(source: string, selection?: EditorSnapshot["selection"]) {
       editor.simulateEdit(source, selection);
-      (config["onVersionsSettled"] as () => void)();
+      (config as EditorConfig).onVersionsSettled!();
     },
     simulateInactiveEdit(noteKey: string, source: string) {
       const entry = [...snapshots.entries()].find(([session, snapshot]) => snapshot.noteId === noteKey && session !== active);

@@ -407,6 +407,7 @@
 }
 
 .version-pair {
+  --version-inset: 12px;
   display: grid;
   gap: 8px;
   padding-block: 4px 10px;
@@ -414,7 +415,7 @@
 
 @media (max-width: 539px) {
   .version-pair {
-    margin-inline: -12px;
+    margin-inline: calc(-1 * var(--version-inset));
   }
 }
 
@@ -422,10 +423,10 @@
   display: block;
   width: 100%;
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   background: var(--color-warning-bg);
   color: inherit;
-  padding: 10px 14px 12px;
+  padding: 8px var(--version-inset) 12px;
   font: inherit;
   text-align: start;
   white-space: pre-wrap;
@@ -448,7 +449,7 @@
   border: 0;
   background: none;
   color: var(--color-link);
-  padding: 0 14px;
+  padding: 0 12px;
   font-family: var(--font-body);
   font-size: 15px;
   touch-action: manipulation;

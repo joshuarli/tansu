@@ -1,7 +1,7 @@
 /** Lines `from..to` of one text that lines `otherFrom..otherTo` of the other replace. */
 export type LineChange = { from: number; to: number; otherFrom: number; otherTo: number };
 
-const MAX_CELLS = 4_000_000;
+const MAX_CELLS = 1_000_000;
 
 /** The runs of lines that differ, in order. Texts too large to align come back as one run. */
 export function lineChanges(lines: readonly string[], others: readonly string[]): LineChange[] {
