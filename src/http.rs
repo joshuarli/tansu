@@ -1342,8 +1342,6 @@ fn authorize_request(
         .map_err(|()| V2ApiErrorKind::OriginRejected)?
         .ok_or(V2ApiErrorKind::OriginRejected)?;
     let origin = single_header(headers, ORIGIN.as_str()).map_err(|()| V2ApiErrorKind::OriginRejected)?;
-    let cookie_header = single_header(headers, COOKIE.as_str()).map_err(|()| V2ApiErrorKind::AuthRequired)?;
-    let session_cookie = parse_session_cookie(cookie_header).map_err(|_| V2ApiErrorKind::AuthRequired)?;
     let csrf = single_header(headers, "X-Tansu-CSRF").map_err(|()| V2ApiErrorKind::CsrfRejected)?;
     let state_changing = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
     let authenticated_mode = matches!(auth.policy(), AuthPolicy::Authenticated { .. });
@@ -1351,7 +1349,14 @@ fn authorize_request(
     let ceremony_route = is_ceremony_route(method, uri.path());
     let login_route = is_login_ceremony_route(method, uri.path());
     let public_health_route = *method == Method::GET && matches!(uri.path(), "/api/v2/health" | "/healthz");
-    let ignore_session = login_route || public_health_route;
+    let static_route = !uri.path().starts_with("/api/");
+    let ignore_session = login_route || public_health_route || static_route;
+    let session_cookie = if ignore_session {
+        None
+    } else {
+        let cookie_header = single_header(headers, COOKIE.as_str()).map_err(|()| V2ApiErrorKind::AuthRequired)?;
+        parse_session_cookie(cookie_header).map_err(|_| V2ApiErrorKind::AuthRequired)?
+    };
     let require_session = authenticated_mode
         && (uri.path().starts_with("/api/") || event_stream)
         && !ceremony_route
@@ -1365,12 +1370,12 @@ fn authorize_request(
         host,
         origin,
         action,
-        session_cookie: if ignore_session { None } else { session_cookie.as_deref() },
+        session_cookie: session_cookie.as_deref(),
         csrf_token: if ignore_session { None } else { csrf },
         session_requirement,
         now,
     }) {
-        Ok(verified) => (verified, if ignore_session { None } else { session_cookie }),
+        Ok(verified) => (verified, session_cookie),
         Err(AuthError::Unauthorized) if ceremony_route && !login_route => {
             let verified = auth.validate_request(AuthRequestContext {
                 host,
@@ -2661,6 +2666,31 @@ mod tests {
             assert!(access.session_cookie.is_none());
             assert!(access.verified_session.is_none());
         }
+    }
+
+    #[test]
+    fn stale_session_cookie_still_loads_the_app_but_not_the_api() {
+        let (_root, auth, session) = authenticated_test_session();
+        auth.revoke_session(&session.cookie_value).unwrap();
+        let services = ServerServices { auth: Some(Arc::new(auth)), events: None };
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, "notes.example.com".parse().unwrap());
+        headers.insert(
+            COOKIE,
+            format!("__Host-tansu_session={}", session.cookie_value).parse().unwrap(),
+        );
+        let authorize = |path: &str, headers: &HeaderMap| {
+            authorize_request(&Method::GET, &path.parse().unwrap(), headers, &services)
+        };
+
+        for path in ["/", "/app.js", "/shell-worker.js"] {
+            assert!(authorize(path, &headers).unwrap().verified_session.is_none());
+        }
+        for path in ["/api/v2/bootstrap", "/api/v2/vaults/vault-1/events"] {
+            assert!(matches!(authorize(path, &headers), Err(V2ApiErrorKind::AuthRequired)));
+        }
+        headers.insert(HOST, "evil.example.com".parse().unwrap());
+        assert!(matches!(authorize("/", &headers), Err(V2ApiErrorKind::OriginRejected)));
     }
 
     #[test]
