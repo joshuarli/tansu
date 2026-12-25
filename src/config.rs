@@ -229,6 +229,10 @@ pub fn initialize_state_layout(data_root: &Path, vaults: &[VaultConfig]) -> Resu
     let mut mappings = read_root_mappings(&mapping_path)?;
     let mut canonical_roots = Vec::with_capacity(vaults.len());
     for vault in vaults {
+        if let Some(known) = missing_known_root(&vault.path, &mappings)? {
+            canonical_roots.push(known);
+            continue;
+        }
         fs::create_dir_all(&vault.path)?;
         let metadata = fs::symlink_metadata(&vault.path)?;
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
@@ -282,6 +286,29 @@ pub fn initialize_state_layout(data_root: &Path, vaults: &[VaultConfig]) -> Resu
         });
     }
     Ok((server_instance_id, resolved))
+}
+
+/// The canonical path of a vault root that Tansu has served before and that does not exist now.
+/// It is not created: an empty directory would read as every note deleted.
+fn missing_known_root(
+    path: &Path,
+    mappings: &rustc_hash::FxHashMap<String, String>,
+) -> Result<Option<PathBuf>> {
+    let mut missing = Vec::new();
+    for ancestor in path.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Err(error) if error.kind() == ErrorKind::NotFound => missing.extend(ancestor.file_name()),
+            Err(error) => return Err(error.into()),
+            Ok(_) if missing.is_empty() => return Ok(None),
+            Ok(_) => {
+                let mut root = ancestor.canonicalize()?;
+                root.extend(missing.iter().rev());
+                let is_known = root.to_str().is_some_and(|root| mappings.contains_key(root));
+                return Ok(is_known.then_some(root));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn read_root_mappings(path: &Path) -> Result<rustc_hash::FxHashMap<String, String>> {
@@ -723,5 +750,21 @@ mod tests {
         let config = |name: &str, path: PathBuf| VaultConfig { name: name.to_string(), path };
 
         assert!(initialize_state_layout(&data, &[config("Real", real), config("Alias", alias)]).is_err());
+    }
+
+    #[test]
+    fn a_known_vault_root_that_is_missing_is_not_created_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let vaults = [VaultConfig { name: "Main".to_string(), path: dir.path().join("parent/vault") }];
+        let (_, first) = initialize_state_layout(&data, &vaults).unwrap();
+        assert!(first[0].path.is_dir());
+        fs::remove_dir_all(dir.path().join("parent")).unwrap();
+
+        let (_, second) = initialize_state_layout(&data, &vaults).unwrap();
+
+        assert_eq!(second[0].vault_id, first[0].vault_id);
+        assert_eq!(second[0].path, first[0].path);
+        assert!(!second[0].path.exists());
     }
 }

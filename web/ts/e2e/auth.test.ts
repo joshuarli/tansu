@@ -238,6 +238,28 @@ describe("authenticated Chromium server", () => {
       await page.keyboard.press("Control+p");
       await page.locator(".command-input").fill("Settings");
       await page.locator(".command-row", { hasText: "Settings" }).evaluate((row) => (row as HTMLElement).click());
+      const second = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        options: {
+          protocol: "ctap2",
+          transport: "usb",
+          hasResidentKey: true,
+          hasUserVerification: true,
+          isUserVerified: true,
+          automaticPresenceSimulation: true,
+        },
+      });
+      const secondEnrollment = page.waitForResponse((response) =>
+        response.url().endsWith("/api/v2/auth/enrollment/finish")
+      );
+      await page.getByTitle("Add passkey").click();
+      expect((await secondEnrollment).status()).toBe(200);
+      await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
+      await page.waitForSelector(".main", { state: "attached" });
+      if (await page.getByTitle("Lock this session").count() === 0) {
+        await page.keyboard.press("Control+p");
+        await page.locator(".command-input").fill("Settings");
+        await page.locator(".command-row", { hasText: "Settings" }).evaluate((row) => (row as HTMLElement).click());
+      }
       const logoutAfterEnrollment = page.waitForResponse((response) => response.url().endsWith("/api/v2/auth/logout"));
       await page.getByTitle("Lock this session").click();
       expect((await logoutAfterEnrollment).status()).toBe(200);
@@ -321,7 +343,7 @@ describe("authenticated Chromium server", () => {
         serverInstanceId,
       );
       expect(crossOriginSession.status).toBe(401);
-      await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
+      await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: second.authenticatorId });
       await cdp.detach();
       await page.close();
     } finally {

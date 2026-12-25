@@ -722,6 +722,10 @@ impl Catalog {
             .map_err(Into::into)
     }
 
+    pub fn pending_note_ids(&self) -> Result<std::collections::HashSet<String>> {
+        Ok(self.pending_mutations()?.into_iter().filter_map(|mutation| mutation.note_id).collect())
+    }
+
     pub fn pending_mutations_for_note(&self, note_id: &str) -> Result<Vec<MutationRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT mutation_id, payload_hash, state, kind, note_id, path, old_path, expected_disk_hash, source_hash, disk_hash, result_json FROM mutation_operations WHERE state='pending_materialization' AND note_id=?1 ORDER BY created_at_ms, mutation_id",

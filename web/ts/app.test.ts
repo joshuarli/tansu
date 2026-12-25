@@ -544,6 +544,25 @@ describe("v2 desktop shell", () => {
       { noteId: note.noteId, title: note.title, path: note.path, cursorOffset: null, sourceMode: false },
     ], note.noteId);
 
+    it("keeps what was typed just before a remote change arrives", async () => {
+      useFakeTimers();
+      const client = configureVault([note], openTab());
+      const { app } = mountApp();
+      await app.boot();
+      const editor = editorMock.instances[0]!;
+      const opened = client.openNote.mock.calls.length;
+      client.openNote.mockResolvedValue(documentFor(newer, "# From the server\n"));
+      editor.simulateEdit("# One, typed on\n");
+      client.eventHandlers!.onEvent({ eventVersion: 1, resyncRequired: false, update: { kind: "noteChanged", note: newer } });
+      await until(() => client.openNote.mock.calls.length > opened);
+      await flushAsync();
+      expect(editor.getSnapshot()?.source).toBe("# One, typed on\n");
+      await vi.advanceTimersByTimeAsync(3000);
+      await until(() => client.saveNote.mock.calls.length > 0);
+      const request = client.saveNote.mock.calls[0]![1];
+      expect([request.content, request.precondition.baseRevision]).toStrictEqual(["# One, typed on\n", note.revision]);
+    });
+
     it("shows a conflict in the note's open tab", async () => {
       const client = configureVault([note], openTab());
       const { app, root } = mountApp();

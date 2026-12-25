@@ -41,7 +41,10 @@ use crate::paths::{
     read_vault_asset, remove_visible_note_file, write_vault_asset_new,
     sync_visible_note_parent, write_visible_note_bytes_atomic, write_visible_note_bytes_new,
 };
-use crate::reconcile::{ReconcileReport, reconcile_note_before_write, reconcile_vault};
+use crate::reconcile::{
+    RESTORE_MARKER, ReconcileReport, reconcile_note_before_write, reconcile_vault, require_vault_directory,
+    require_vault_files,
+};
 use crate::search::{SearchIndex, dirty_note_snapshot};
 use crate::tags::parse_markdown;
 use crate::{Error, Result};
@@ -1031,13 +1034,79 @@ fn log_skipped_entries(logs: &LogHub, index: usize, report: &ReconcileReport) {
     }
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RestoredFiles {
+    pub written: usize,
+    /// Paths whose stored content is missing or damaged.
+    pub unrecoverable: Vec<String>,
+}
+
+/// Writes the notes and images that the catalog has and the vault directory lacks. Files that
+/// exist are left as they are.
+pub fn restore_files(config: &ResolvedVault) -> Result<RestoredFiles> {
+    let mut catalog = Catalog::open_current(&config.state_path.join("vault.db"))?;
+    fs::create_dir_all(&config.path)?;
+    let _owner_lock = VaultOwnerLock::acquire(&config.path)?;
+    let marker = config.path.join(RESTORE_MARKER);
+    File::create(&marker)?.sync_all()?;
+    let pending = catalog.pending_note_ids()?;
+    let mut restored = RestoredFiles::default();
+    for row in catalog.live_rows()? {
+        let note = row.meta;
+        if pending.contains(&note.note_id) || is_present(&config.path, &note.path)? {
+            continue;
+        }
+        let bytes = match history::read_snapshot_bytes_for_reconciliation(
+            &config.state_path,
+            &note.note_id,
+            &note.content_hash,
+        ) {
+            Ok(bytes) => bytes,
+            Err(history::SnapshotReadError::Missing(_) | history::SnapshotReadError::Corrupt(_)) => {
+                restored.unrecoverable.push(note.path);
+                continue;
+            }
+            Err(error) => return Err(error.into_error()),
+        };
+        write_visible_note_bytes_new(&config.path, &note.path, &bytes)?;
+        catalog.record_visible_hash(&note.note_id, &tansu_note_core::disk_hash(&bytes))?;
+        restored.written += 1;
+    }
+    for asset in catalog.all_assets()? {
+        if is_present(&config.path, &asset.name)? {
+            continue;
+        }
+        match crate::blobs::get(&config.blob_root, &asset.blob_hash) {
+            Ok(bytes) => {
+                write_vault_asset_new(&config.path, &asset.name, &bytes)?;
+                restored.written += 1;
+            }
+            Err(_) => restored.unrecoverable.push(asset.name),
+        }
+    }
+    fs::remove_file(marker)?;
+    Ok(restored)
+}
+
+fn is_present(root: &Path, relative: &str) -> Result<bool> {
+    match fs::symlink_metadata(crate::paths::visible_path(root, relative)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 impl VaultRuntime {
     pub fn open(index: usize, config: &ResolvedVault, logs: LogHub) -> Result<Self> {
-        fs::create_dir_all(&config.path)?;
+        let database = config.state_path.join("vault.db");
+        if !database.exists() {
+            fs::create_dir_all(&config.path)?;
+        }
+        require_vault_directory(&config.path)?;
         let owner_lock = VaultOwnerLock::acquire(&config.path)?;
         fs::create_dir_all(&config.state_path)?;
-        let database = config.state_path.join("vault.db");
         let mut catalog = Catalog::open(&database)?;
+        require_vault_files(&config.path, &catalog)?;
         let epoch = catalog.enter_epoch(&crate::catalog::epochs::file_identity(&database)?)?;
         let settings = catalog.settings()?;
         let excluded = settings.excluded_folders;
@@ -2856,6 +2925,7 @@ impl VaultRuntime {
 
     fn reconcile_with_op_lock_held(&self) -> Result<()> {
         let mut catalog = self.lock_catalog();
+        require_vault_files(&self.root, &catalog)?;
         for mutation in catalog.pending_mutations()? {
             self.settle_pending_mutation(&mut catalog, &mutation)?;
         }
@@ -4442,9 +4512,105 @@ pub(crate) mod tests {
         assert_eq!(vault.v2_open_note(&note_id).unwrap().content, "# A\nnew\n");
     }
 
+    fn note_ids(vault: &VaultRuntime) -> Vec<(String, String)> {
+        let mut notes = vault.v2_notes().unwrap().into_iter().map(|note| (note.path, note.note_id)).collect::<Vec<_>>();
+        notes.sort();
+        notes
+    }
+
+    fn open_error(config: &ResolvedVault) -> String {
+        VaultRuntime::open(0, config, LogHub::new(crate::logging::LogMode::Off)).err().unwrap().to_string()
+    }
+
+    /// Keeps the state outside the vault directory, as a real vault does.
+    fn vault_apart_from_its_state() -> ResolvedVault {
+        let dir = tempfile::tempdir().unwrap().keep();
+        ResolvedVault {
+            name: "Test".to_string(),
+            path: dir.join("vault"),
+            vault_id: "test-vault".to_string(),
+            state_path: dir.join("state"),
+            blob_root: dir.join("blobs"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_vault_directory_without_its_files_deletes_nothing_until_they_are_restored() {
+        let config = vault_apart_from_its_state();
+        let vault = reopen(&config);
+        v2_create(&vault, "A.md", "# A\n");
+        v2_create(&vault, "folder/B.md", "# B\n");
+        let before = note_ids(&vault);
+        drop(vault);
+
+        fs::remove_dir_all(&config.path).unwrap();
+        assert!(open_error(&config).contains("is missing"));
+        assert!(!config.path.exists());
+        fs::create_dir(&config.path).unwrap();
+        fs::write(config.path.join("readme.txt"), "not a note").unwrap();
+        assert!(open_error(&config).contains("holds no Markdown files, but the vault has 2 notes"));
+
+        let restored = restore_files(&config).unwrap();
+        assert_eq!(restored, RestoredFiles { written: 2, unrecoverable: Vec::new() });
+        assert_eq!(fs::read(config.path.join("folder/B.md")).unwrap(), b"# B\n");
+        assert_eq!(note_ids(&reopen(&config)), before);
+    }
+
+    #[test]
+    fn a_missing_vault_directory_stops_an_unfinished_save_from_hiding_the_loss() {
+        let config = vault_apart_from_its_state();
+        let vault = reopen(&config);
+        let pending = v2_create(&vault, "A.md", "# A\n");
+        v2_create(&vault, "B.md", "# B\n");
+        pending_save(&vault, &pending.note_id, "save-pending", "# A\nnew\n");
+        let before = note_ids(&vault);
+        drop(vault);
+        for name in ["A.md", "B.md"] {
+            fs::remove_file(config.path.join(name)).unwrap();
+        }
+
+        assert!(open_error(&config).contains("holds no Markdown files"));
+        assert!(!config.path.join("A.md").exists());
+        assert_eq!(restore_files(&config).unwrap().written, 1);
+        let vault = reopen(&config);
+        assert_eq!(note_ids(&vault), before);
+        assert_eq!(fs::read(config.path.join("A.md")).unwrap(), b"# A\nnew\n");
+    }
+
+    #[test]
+    fn an_interrupted_restore_keeps_the_vault_closed_and_can_be_repeated() {
+        let config = vault_apart_from_its_state();
+        let vault = reopen(&config);
+        v2_create(&vault, "A.md", "# A\n");
+        let damaged = v2_create(&vault, "B.md", "# B\n");
+        drop(vault);
+        fs::remove_file(config.path.join("B.md")).unwrap();
+        fs::write(config.path.join(RESTORE_MARKER), "").unwrap();
+        assert!(open_error(&config).contains("did not finish"));
+
+        fs::remove_dir_all(config.state_path.join("history/snapshots").join(&damaged.note_id)).unwrap();
+        fs::write(config.path.join("A.md"), "# A\nedited outside\n").unwrap();
+        let restored = restore_files(&config).unwrap();
+        assert_eq!(restored, RestoredFiles { written: 0, unrecoverable: vec!["B.md".to_string()] });
+        assert_eq!(fs::read(config.path.join("A.md")).unwrap(), b"# A\nedited outside\n");
+        reopen(&config);
+    }
+
+    #[test]
+    fn a_running_vault_that_loses_its_files_deletes_nothing() {
+        let config = vault_apart_from_its_state();
+        let vault = reopen(&config);
+        v2_create(&vault, "A.md", "# A\n");
+        let before = note_ids(&vault);
+        fs::remove_file(config.path.join("A.md")).unwrap();
+        assert!(vault.reconcile_now().is_err());
+        assert_eq!(note_ids(&vault), before);
+    }
+
     #[test]
     fn completed_save_is_not_restored_after_external_delete_or_exclusion() {
-        let (config, vault) = reopenable_vault(&[]);
+        let (config, vault) = reopenable_vault(&[("kept.md", b"# Kept\n")]);
         let created = v2_create(&vault, "Archive/A.md", "# A\nold\n");
         let saved = v2_save(&vault, &created, "save-archive", "# A\nnew\n").unwrap();
         let V2MutationOutcome::Accepted { result: Some(saved) } = saved.outcome else {
@@ -4807,7 +4973,7 @@ pub(crate) mod tests {
 
     #[test]
     fn import_reconciliation_publishes_bounded_v2_note_events() {
-        let vault = test_vault();
+        let vault = test_vault_with_note("kept.md", "# Kept\n");
         let subscription = vault.subscribe_v2_events(None).unwrap();
 
         vault.reconcile_now().unwrap();

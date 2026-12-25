@@ -45,6 +45,6 @@ Import reconciliation records invalid UTF-8, case-colliding paths, corrupt or
 missing snapshots, and catalog/file mismatches as unresolved. Unresolved files do not
 appear in the normal note list, and the app has no UI to inspect or repair
 them. It does not overwrite visible Markdown from a corrupt or missing
-snapshot. After startup records an invalid UTF-8 file, `tansu transfer canonical-export`
-fails for the whole tenant, even once the file is gone. Exact-hash moves preserve identity only when the match is
+snapshot. A canonical export lists an unresolved note
+without the content that cannot be read. Exact-hash moves preserve identity only when the match is
 unambiguous. Moved-and-edited files become a delete plus a new note.

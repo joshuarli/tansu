@@ -39,6 +39,57 @@ pub struct ReconcileReport {
     pub skipped: Vec<SkippedEntry>,
 }
 
+/// Marks a vault root whose files `tansu vault restore-files` has not finished writing.
+pub(crate) const RESTORE_MARKER: &str = ".tansu-restoring";
+
+/// Refuses a vault root that has lost its files, which would otherwise read as every note deleted.
+pub fn require_vault_files(root: &Path, catalog: &Catalog) -> Result<()> {
+    require_vault_directory(root)?;
+    if root.join(RESTORE_MARKER).exists() {
+        return Err(Error::BadRequest(format!(
+            "restoring the files of {} did not finish. Run `tansu vault restore-files` again",
+            root.display()
+        )));
+    }
+    let pending = catalog.pending_note_ids()?;
+    let notes = catalog.live_rows()?.iter().filter(|row| !pending.contains(&row.meta.note_id)).count();
+    if notes > 0 && !holds_markdown(root)? {
+        return Err(Error::BadRequest(format!(
+            "vault directory {} holds no Markdown files, but the vault has {notes} notes. \
+             Mount or restore it, or run `tansu vault restore-files`",
+            root.display()
+        )));
+    }
+    Ok(())
+}
+
+pub fn require_vault_directory(root: &Path) -> Result<()> {
+    if root.is_dir() {
+        return Ok(());
+    }
+    Err(Error::BadRequest(format!(
+        "vault directory {} is missing. Mount or restore it, or run `tansu vault restore-files`",
+        root.display()
+    )))
+}
+
+/// Counts an entry that cannot be read as Markdown, because it can be a note.
+fn holds_markdown(dir: &Path) -> Result<bool> {
+    for entry in fs::read_dir(dir)? {
+        let Ok(entry) = entry else { return Ok(true) };
+        let Ok(file_type) = entry.file_type() else { return Ok(true) };
+        let found = if file_type.is_dir() {
+            holds_markdown(&entry.path()).unwrap_or(true)
+        } else {
+            file_type.is_file() && entry.file_name().to_str().is_some_and(has_markdown_extension)
+        };
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn reconcile_vault(
     root: &Path,
     state_root: &Path,
@@ -74,11 +125,7 @@ pub fn reconcile_vault(
         .filter_map(|mut records| records.drain(..).next())
         .collect::<Vec<_>>();
     let rows = catalog.all_rows()?;
-    let pending_note_ids = catalog
-        .pending_mutations()?
-        .into_iter()
-        .filter_map(|mutation| mutation.note_id)
-        .collect::<HashSet<_>>();
+    let pending_note_ids = catalog.pending_note_ids()?;
     let mut consumed = HashSet::new();
 
     let live_rows = rows
@@ -423,9 +470,6 @@ fn walk_dir(
     excluded_folders: &[String],
     walk: &mut Walk,
 ) -> Result<()> {
-    if !dir.exists() {
-        fs::create_dir_all(dir)?;
-    }
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if dir != root => {

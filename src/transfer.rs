@@ -168,6 +168,24 @@ fn collect_blob(blobs: &mut BTreeMap<String, Vec<u8>>, bytes: Vec<u8>) -> String
     hash
 }
 
+const INVALID_UTF8_PREFIX: &str = "invalid-utf8:";
+
+/// Returns `None` for content that an unresolved note has no usable snapshot of.
+fn exported_content(vault: &ResolvedVault, item: &ExportItemRow, hash: &str) -> Result<Option<String>> {
+    if hash.starts_with(INVALID_UTF8_PREFIX) {
+        return Ok(None);
+    }
+    match history::read_snapshot_bytes_for_reconciliation(&vault.state_path, &item.note_id, hash) {
+        Ok(bytes) => history::validate_and_canonicalize(&bytes).map(Some),
+        Err(history::SnapshotReadError::Missing(_) | history::SnapshotReadError::Corrupt(_))
+            if item.unresolved_reason.is_some() =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.into_error()),
+    }
+}
+
 pub fn export_canonical(vaults: &[ResolvedVault], out: &Path) -> Result<()> {
     fs::create_dir_all(out.join("blobs"))?;
     let mut blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -179,9 +197,9 @@ pub fn export_canonical(vaults: &[ResolvedVault], out: &Path) -> Result<()> {
         for item in catalog.export_items()? {
             let mut revisions = Vec::new();
             for event in catalog.all_note_events(&item.note_id)? {
-                if let Some(content_hash) = &event.content_hash {
-                    let content =
-                        history::read_snapshot(&vault.state_path, &item.note_id, content_hash)?;
+                if let Some(content_hash) = &event.content_hash
+                    && let Some(content) = exported_content(vault, &item, content_hash)?
+                {
                     collect_blob(&mut blobs, content.into_bytes());
                 }
                 revisions.push(CanonicalRevision {
@@ -194,12 +212,9 @@ pub fn export_canonical(vaults: &[ResolvedVault], out: &Path) -> Result<()> {
                     created_at_ms: event.created_at_ms,
                 });
             }
-            let content = history::read_snapshot(
-                &vault.state_path,
-                &item.note_id,
-                &item.content_hash,
-            )?;
-            collect_blob(&mut blobs, content.into_bytes());
+            if let Some(content) = exported_content(vault, &item, &item.content_hash)? {
+                collect_blob(&mut blobs, content.into_bytes());
+            }
             let mut drafts = Vec::new();
             for draft in catalog.conflict_drafts_for(&item.note_id)? {
                 let content = history::read_conflict_draft(
@@ -351,8 +366,18 @@ fn import_canonical_vault(src: &Path, vault: &ResolvedVault, state: &CanonicalVa
             if !written.insert(content_hash.clone()) {
                 continue;
             }
+            if content_hash.starts_with(INVALID_UTF8_PREFIX) {
+                continue;
+            }
             let hex = source_hash_hex(&content_hash)?;
-            let bytes = read_export_blob(src, &hex)?;
+            let bytes = match read_export_blob(src, &hex) {
+                Err(Error::Io(error))
+                    if error.kind() == std::io::ErrorKind::NotFound && item.unresolved_reason.is_some() =>
+                {
+                    continue;
+                }
+                read => read?,
+            };
             history::write_snapshot_bytes(&vault.state_path, &item.note_id, &content_hash, &bytes)?;
         }
         for draft in &item.conflict_drafts {
@@ -852,6 +877,68 @@ mod tests {
             fs::read(restored[0].path.join("z-images/pic.webp")).unwrap(),
             b"webp-bytes"
         );
+    }
+
+    fn snapshot_file(vault: &ResolvedVault, note_id: &str) -> PathBuf {
+        let mut files = fs::read_dir(vault.state_path.join("history/snapshots").join(note_id)).unwrap();
+        let file = files.next().unwrap().unwrap().path();
+        assert!(files.next().is_none());
+        file
+    }
+
+    #[test]
+    fn unresolved_notes_do_not_stop_a_canonical_export_and_survive_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        let vault = resolved_vault(&dir.path().join("data"), &root, "Main");
+        for name in ["good", "missing", "corrupt"] {
+            fs::write(root.join(format!("{name}.md")), format!("# {name}\n")).unwrap();
+        }
+        fs::write(root.join("latin.md"), b"caf\xe9\n").unwrap();
+        fs::write(root.join("removed.md"), b"caf\xe9 au lait\n").unwrap();
+        let reconcile = |vault: &ResolvedVault| {
+            let mut catalog = catalog_of(vault).unwrap();
+            crate::reconcile::reconcile_vault(&vault.path, &vault.state_path, &mut catalog, &[]).unwrap();
+            catalog.export_items().unwrap()
+        };
+        let items = reconcile(&vault);
+        let id = |name: &str| items.iter().find(|item| item.path == name).unwrap().note_id.clone();
+        fs::remove_file(snapshot_file(&vault, &id("missing.md"))).unwrap();
+        fs::write(snapshot_file(&vault, &id("corrupt.md")), b"damaged").unwrap();
+        fs::remove_file(root.join("removed.md")).unwrap();
+        let unresolved = reconcile(&vault)
+            .into_iter()
+            .filter(|item| item.unresolved_reason.is_some())
+            .map(|item| item.path)
+            .collect::<BTreeSet<_>>();
+        for name in ["corrupt.md", "latin.md", "missing.md"] {
+            assert!(unresolved.contains(name), "{unresolved:?}");
+        }
+
+        let first = dir.path().join("first");
+        export_canonical(std::slice::from_ref(&vault), &first).unwrap();
+        let restored = import_canonical(&dir.path().join("data2"), &first, &dir.path().join("vaults2")).unwrap();
+        let second = dir.path().join("second");
+        export_canonical(&restored, &second).unwrap();
+        assert_eq!(
+            fs::read(first.join("manifest.json")).unwrap(),
+            fs::read(second.join("manifest.json")).unwrap()
+        );
+        assert_eq!(blob_names(&first), blob_names(&second));
+        assert_eq!(fs::read(restored[0].path.join("latin.md")).unwrap(), b"caf\xe9\n");
+    }
+
+    #[test]
+    fn a_resolved_note_without_its_snapshot_still_fails_the_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        let vault = resolved_vault(&dir.path().join("data"), &root, "Main");
+        fs::write(root.join("note.md"), "# Note\n").unwrap();
+        let mut catalog = catalog_of(&vault).unwrap();
+        crate::reconcile::reconcile_vault(&root, &vault.state_path, &mut catalog, &[]).unwrap();
+        let note_id = catalog.live_notes().unwrap()[0].note_id.clone();
+        fs::remove_file(snapshot_file(&vault, &note_id)).unwrap();
+        assert!(export_canonical(&[vault], &dir.path().join("out")).is_err());
     }
 
     #[test]

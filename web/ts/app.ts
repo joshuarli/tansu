@@ -1011,6 +1011,7 @@ export class TansuApp {
       const document = await client.openNote(tab.noteId, task.signal);
       let materialization: Promise<void> | null = null;
       task.deliver(() => {
+        this.captureActiveEditor();
         const before = session.state;
         const result = session.reconcile(document);
         tab.doc = document;

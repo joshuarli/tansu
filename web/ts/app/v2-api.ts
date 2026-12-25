@@ -225,11 +225,7 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
       },
       beginEnrollment: (capability, signal) => {
         const body = capability === undefined ? {} : { capability };
-        const headers = new Headers();
-        if (capability === undefined) {
-          const csrf = readCsrfCookie();
-          if (csrf !== null) headers.set("X-Tansu-CSRF", csrf);
-        }
+        const headers = capability === undefined ? csrfHeaders() : new Headers();
         return getJson(
           request,
           "/api/v2/auth/enrollment/options",
@@ -245,7 +241,7 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
           request,
           "/api/v2/auth/enrollment/finish",
           decodeAuthFinish,
-          undefined,
+          csrfHeaders(),
           signal,
           "POST",
           JSON.stringify({ ceremonyId, credential }),
@@ -820,6 +816,13 @@ async function getJson<T>(
   }
   const response = await fetcher(path, options);
   return decodeResponse(response, decode);
+}
+
+function csrfHeaders(): Headers {
+  const headers = new Headers();
+  const csrf = readCsrfCookie();
+  if (csrf !== null) headers.set("X-Tansu-CSRF", csrf);
+  return headers;
 }
 
 function readCsrfCookie(): string | null {
