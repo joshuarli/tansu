@@ -47,8 +47,9 @@ const MAX_CONNECTIONS: usize = 64;
 const MAX_BLOCKING_REQUESTS: usize = 8;
 const MAX_REQUEST_BODY_DURATION: Duration = Duration::from_secs(10);
 const MAX_REQUEST_HEAD_DURATION: Duration = Duration::from_secs(10);
-const LOGIN_OPTIONS_BURST: u32 = 8;
-const LOGIN_OPTIONS_REFILL: Duration = Duration::from_secs(10);
+const CEREMONY_BURST: u32 = 8;
+const CEREMONY_REFILL: Duration = Duration::from_secs(10);
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const MAX_RATE_LIMITED_CLIENTS: usize = 1024;
 const MAX_CONNECTION_DURATION: Duration = Duration::from_secs(600);
 const MAX_SSE_REPLAY_EVENTS: usize = 512;
@@ -300,8 +301,8 @@ impl ClientRateLimiter {
         Self { burst, interval, max_clients, clients: std::sync::Mutex::new(FxHashMap::default()) }
     }
 
-    fn login_options() -> Self {
-        Self::new(LOGIN_OPTIONS_BURST, LOGIN_OPTIONS_REFILL, MAX_RATE_LIMITED_CLIENTS)
+    fn ceremonies() -> Self {
+        Self::new(CEREMONY_BURST, CEREMONY_REFILL, MAX_RATE_LIMITED_CLIENTS)
     }
 
     fn acquire(&self, client: IpAddr, now: Instant) -> std::result::Result<(), Duration> {
@@ -339,6 +340,19 @@ struct ServerState {
     limits: TransportLimits,
     peer: IpAddr,
     login_options_limiter: Arc<ClientRateLimiter>,
+    ceremony_finish_limiter: Arc<ClientRateLimiter>,
+}
+
+impl ServerState {
+    fn ceremony_limiter(&self, method: &Method, path: &str) -> Option<&ClientRateLimiter> {
+        match (method, path) {
+            (&Method::POST, "/api/v2/auth/login/options") => Some(&self.login_options_limiter),
+            (&Method::POST, "/api/v2/auth/login/finish" | "/api/v2/auth/enrollment/finish") => {
+                Some(&self.ceremony_finish_limiter)
+            }
+            _ => None,
+        }
+    }
 }
 
 struct RequestAuthorization {
@@ -445,10 +459,12 @@ async fn serve_listener_with_limits(
         executor: executor.clone(),
         limits,
         peer: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-        login_options_limiter: Arc::new(ClientRateLimiter::login_options()),
+        login_options_limiter: Arc::new(ClientRateLimiter::ceremonies()),
+        ceremony_finish_limiter: Arc::new(ClientRateLimiter::ceremonies()),
     };
     let connection_slots = Arc::new(Semaphore::new(limits.max_connections));
     let mut connections = FuturesUnordered::new();
+    let mut accept_again_at = None;
 
     loop {
         enum ListenerWake {
@@ -466,13 +482,14 @@ async fn serve_listener_with_limits(
         };
         let wake = future::race(
             future::race(
-                listener.accept().map(ListenerWake::Accepted),
+                accept_after(&listener, accept_again_at).map(ListenerWake::Accepted),
                 shutdown.cancelled().map(|()| ListenerWake::Shutdown),
             ),
             completed.map(ListenerWake::Connection),
         ).await;
         match wake {
             ListenerWake::Accepted(Ok((mut stream, peer))) => {
+                accept_again_at = None;
                 let Some(slot) = connection_slots.try_acquire_arc() else {
                     if let Err(error) = write_overloaded(&mut stream).await {
                         log_connection_error(&state.app, error.to_string());
@@ -486,7 +503,13 @@ async fn serve_listener_with_limits(
                 };
                 connections.push(executor.spawn(std::panic::AssertUnwindSafe(connection).catch_unwind()));
             }
-            ListenerWake::Accepted(Err(error)) => return Err(Error::Io(error)),
+            ListenerWake::Accepted(Err(error)) if is_listener_broken(&error) => return Err(Error::Io(error)),
+            ListenerWake::Accepted(Err(error)) => {
+                if accept_again_at.is_none() {
+                    log_accept_error(&state.app, error.to_string());
+                }
+                accept_again_at = Some(Instant::now() + ACCEPT_RETRY_DELAY);
+            }
             ListenerWake::Shutdown => break,
             ListenerWake::Connection(Some(result)) => report_connection_result(&state.app, result)?,
             ListenerWake::Connection(None) => {}
@@ -497,6 +520,37 @@ async fn serve_listener_with_limits(
         report_connection_result(&state.app, result)?;
     }
     Ok(())
+}
+
+async fn accept_after(
+    listener: &AsyncTcpListener,
+    at: Option<Instant>,
+) -> io::Result<(TcpStream, std::net::SocketAddr)> {
+    if let Some(at) = at {
+        Timer::at(at).await;
+    }
+    if let Err(Error::Io(error)) = crate::failure_point::check(crate::failure_point::FailurePoint::AcceptConnection) {
+        return Err(error);
+    }
+    listener.accept().await
+}
+
+/// Every other accept error is about one connection or a shortage that can pass.
+fn is_listener_broken(error: &io::Error) -> bool {
+    use rustix::io::Errno;
+    let broken = [Errno::BADF, Errno::INVAL, Errno::NOTSOCK, Errno::OPNOTSUPP, Errno::FAULT];
+    error.raw_os_error().is_some_and(|code| broken.iter().any(|errno| errno.raw_os_error() == code))
+}
+
+fn log_accept_error(app: &App, error: String) {
+    if app.logs().enabled() {
+        app.logs().server_event(
+            LogLevel::Warn,
+            "http.accept",
+            None,
+            fields([("error", deser_value::value!(error))]),
+        );
+    }
 }
 
 fn log_listen(app: &App, port: u16) {
@@ -807,7 +861,7 @@ async fn handle_request_inner(request: Request<Incoming>, state: ServerState) ->
     if api::client::is_client_path(parts.uri.path()) {
         return handle_client_request(parts, body, path, state).await;
     }
-    let access = match authorize_request(&parts.method, &parts.uri, &request_headers, &state.services) {
+    let access = match authorize(&parts.method, &parts.uri, &request_headers, &state.services).await {
         Ok(access) => access,
         Err(error) => {
             return v2_api_error_response(error, &request_id_from_headers(&request_headers))
@@ -919,6 +973,9 @@ async fn handle_client_request(
     let session = match session {
         Ok(Some(session)) => session,
         Ok(None) => return refuse(V2ApiErrorKind::AuthRequired),
+        Err(Error::VaultUnavailable { vault_id, message }) => {
+            return refuse(V2ApiErrorKind::VaultUnavailable { vault_id, message });
+        }
         Err(_) => return refuse(V2ApiErrorKind::Internal { request_id: request_id.clone() }),
     };
     let body = match collect_body(body, &headers, state.limits).await {
@@ -1113,8 +1170,8 @@ async fn handle_auth_route(
         return v2_api_error_response(V2ApiErrorKind::RateLimited { retry_after_ms: 100 }, &request_id)
             .with_no_store().into_hyper();
     };
-    if *method == Method::POST && uri.path() == "/api/v2/auth/login/options"
-        && let Err(retry_after) = state.login_options_limiter.acquire(state.peer, Instant::now())
+    if let Some(limiter) = state.ceremony_limiter(method, uri.path())
+        && let Err(retry_after) = limiter.acquire(state.peer, Instant::now())
     {
         let retry_after_ms = u32::try_from(retry_after.as_millis().max(1)).unwrap_or(u32::MAX);
         return v2_api_error_response(V2ApiErrorKind::RateLimited { retry_after_ms }, &request_id)
@@ -1329,6 +1386,20 @@ fn authorize_loopback_without_session(
     Ok(RequestAuthorization { stream: None, session_cookie: None, verified_session: None })
 }
 
+/// Sessions are read under the auth database lock, which must not be waited for on the executor.
+async fn authorize(
+    method: &Method,
+    uri: &hyper::Uri,
+    headers: &HeaderMap,
+    services: &ServerServices,
+) -> std::result::Result<RequestAuthorization, V2ApiErrorKind> {
+    if services.auth.is_none() {
+        return authorize_request(method, uri, headers, services);
+    }
+    let (method, uri, headers, services) = (method.clone(), uri.clone(), headers.clone(), services.clone());
+    blocking::unblock(move || authorize_request(&method, &uri, &headers, &services)).await
+}
+
 fn authorize_request(
     method: &Method,
     uri: &hyper::Uri,
@@ -1483,7 +1554,10 @@ async fn event_response(
         Ok(version) => version,
         Err(error) => return v2_api_error_response(error, &request_id).with_no_store().into_hyper(),
     };
-    let subscription = match source.subscribe(&vault_id, after_event_version) {
+    let source = source.clone();
+    let requested_vault = vault_id.clone();
+    let subscribed = blocking::unblock(move || source.subscribe(&requested_vault, after_event_version)).await;
+    let subscription = match subscribed {
         Ok(subscription) => subscription,
         Err(EventSourceError::VaultNotFound) => {
             return v2_api_error_response(
@@ -1787,25 +1861,23 @@ fn route(app: &App, request: &HttpRequest) -> HttpResponse {
 }
 
 fn handle_app_settings(app: &App, request: &HttpRequest) -> HttpResponse {
-    match request.method.as_str() {
-        "GET" => match app.app_settings() {
-            Ok(settings) => HttpResponse::json(200, &V2AppSettingsResponse {
-                settings,
-                restart_required: false,
-            }).unwrap_or_else(|error| HttpResponse::text(500, &error.to_string())),
-            Err(error) => HttpResponse::text(500, &error.to_string()),
-        },
-        "PUT" => match deser_json::from_slice::<AppSettings>(&request.body) {
-            Ok(settings) => match app.save_app_settings(&settings) {
-                Ok(()) => HttpResponse::json(200, &V2AppSettingsResponse {
-                    settings: Some(settings),
-                    restart_required: true,
-                }).unwrap_or_else(|error| HttpResponse::text(500, &error.to_string())),
-                Err(error) => HttpResponse::text(400, &error.to_string()),
-            },
-            Err(error) => HttpResponse::text(400, &error.to_string()),
-        },
-        _ => HttpResponse::text(405, "method not allowed").with_header("Allow", "GET, PUT"),
+    let request_id = request_id(request).unwrap_or_else(|| "request".to_string());
+    let answered = match request.method.as_str() {
+        "GET" => app.app_settings().map(|settings| V2AppSettingsResponse { settings, restart_required: false }),
+        "PUT" => deser_json::from_slice::<AppSettings>(&request.body)
+            .map_err(|error| Error::BadRequest(error.to_string()))
+            .and_then(|settings| {
+                app.save_app_settings(&settings)?;
+                Ok(V2AppSettingsResponse { settings: Some(settings), restart_required: true })
+            }),
+        _ => return HttpResponse::text(405, "method not allowed").with_header("Allow", "GET, PUT"),
+    };
+    match answered.and_then(|response| Ok(HttpResponse::json(200, &response)?)) {
+        Ok(response) => response,
+        Err(Error::BadRequest(message)) => {
+            v2_api_error_response(V2ApiErrorKind::BadRequest { message }, &request_id)
+        }
+        Err(_) => v2_internal_error(&request_id),
     }
 }
 
@@ -3235,6 +3307,174 @@ mod tests {
         assert!(subscription.replay.is_empty());
         assert_eq!(subscription.events.capacity(), 2);
         assert!(!subscription.resync_required);
+    }
+
+    fn test_app(root: &std::path::Path) -> App {
+        App::new(Config {
+            data_root: root.join("data"),
+            vaults: vec![VaultConfig { name: "Test".into(), path: root.join("vault") }],
+            auth: None,
+        }).unwrap()
+    }
+
+    fn exchange(address: std::net::SocketAddr, request: &str) -> String {
+        read_response(send(address, request))
+    }
+
+    fn send(address: std::net::SocketAddr, request: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        stream
+    }
+
+    fn read_response(mut stream: TcpStream) -> String {
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        response
+    }
+
+    #[test]
+    fn a_locked_vault_or_auth_database_does_not_stop_the_server() {
+        struct LockedEventSource {
+            entered: std::sync::mpsc::Sender<()>,
+            vault: Arc<std::sync::Mutex<()>>,
+        }
+        impl EventSource for LockedEventSource {
+            fn subscribe(&self, _: &str, _: Option<u64>) -> std::result::Result<EventSubscription, EventSourceError> {
+                self.entered.send(()).unwrap();
+                let _locked = self.vault.lock().unwrap();
+                Err(EventSourceError::VaultNotFound)
+            }
+        }
+        const HEALTH: &str = "GET /healthz HTTP/1.1\r\nHost: notes.example.com\r\n\r\n";
+        let root = tempfile::tempdir().unwrap();
+        let (_auth_root, auth, session) = authenticated_test_session();
+        let auth = Arc::new(auth);
+        let vault_lock = Arc::new(std::sync::Mutex::new(()));
+        let (entered, subscribing) = std::sync::mpsc::channel();
+        let services = ServerServices {
+            auth: Some(auth.clone()),
+            events: Some(Arc::new(LockedEventSource { entered, vault: vault_lock.clone() })),
+        };
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let app = test_app(root.path());
+        let server_instance_id = app.server_instance_id().to_string();
+        let (address, shutdown, server) = spawn_server(app, listener, services, TransportLimits::default());
+        let waiting = |path: &str| {
+            let request = format!(
+                "GET {path} HTTP/1.1\r\nHost: notes.example.com\r\nX-Tansu-Server-Instance: {server_instance_id}\r\nCookie: __Host-tansu_session={}\r\n\r\n",
+                session.cookie_value,
+            );
+            send(address, &request)
+        };
+
+        let locked = vault_lock.lock().unwrap();
+        let events = waiting("/api/v2/vaults/vault-1/events");
+        subscribing.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(exchange(address, HEALTH).starts_with("HTTP/1.1 200"));
+        drop(locked);
+        let events = read_response(events);
+        assert!(events.starts_with("HTTP/1.1 404"), "{events}");
+
+        let challenge = tansu_webauthn::AuthChallenge {
+            challenge: "owner".into(),
+            allowed_credential_ids: vec![vec![1]],
+            owner_handle: b"tansu-owner-v1".to_vec(),
+        };
+        let now = unix_time_seconds().unwrap();
+        let ticket = auth.begin_authentication(&challenge, now, 300).unwrap();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (entered, verifying) = std::sync::mpsc::channel();
+        let holder = auth.clone();
+        let finishing = thread::spawn(move || {
+            holder.finish_authentication(&ticket.id, now, |_, _| {
+                entered.send(()).unwrap();
+                let _ = held.recv();
+                Err(AuthError::Unauthorized)
+            })
+        });
+        verifying.recv_timeout(Duration::from_secs(5)).unwrap();
+        let signed_in = waiting("/api/v2/auth/session");
+        assert!(exchange(address, HEALTH).starts_with("HTTP/1.1 200"));
+        release.send(()).unwrap();
+        assert!(finishing.join().unwrap().is_err());
+        assert!(read_response(signed_in).starts_with("HTTP/1.1 200"));
+
+        shutdown.cancel();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn repeated_login_finishes_are_rate_limited() {
+        let root = tempfile::tempdir().unwrap();
+        let (_auth_root, auth, _) = authenticated_test_session();
+        let services = ServerServices { auth: Some(Arc::new(auth)), events: None };
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (address, shutdown, server) =
+            spawn_server(test_app(root.path()), listener, services, TransportLimits::default());
+        let responses = (0..CEREMONY_BURST + 4)
+            .map(|_| exchange(address, "POST /api/v2/auth/login/finish HTTP/1.1\r\nHost: notes.example.com\r\nOrigin: https://notes.example.com\r\nContent-Length: 2\r\n\r\n{}"))
+            .collect::<Vec<_>>();
+        assert!(responses[0].starts_with("HTTP/1.1 400"), "{}", responses[0]);
+        assert!(responses.last().unwrap().starts_with("HTTP/1.1 429"), "{responses:?}");
+        shutdown.cancel();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_failed_accept_does_not_stop_the_server() {
+        let root = tempfile::tempdir().unwrap();
+        let app = test_app(root.path());
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let shutdown = CancellationToken::new();
+        let server_shutdown = shutdown.clone();
+        let server = thread::spawn(move || {
+            crate::failure_point::inject(crate::failure_point::FailurePoint::AcceptConnection);
+            serve_listener_with_shutdown(app, listener, ServerServices::default(), server_shutdown).unwrap();
+            assert!(!crate::failure_point::is_armed());
+        });
+        let response = exchange(address, "GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        shutdown.cancel();
+        server.join().unwrap();
+
+        assert!(is_listener_broken(&io::Error::from_raw_os_error(rustix::io::Errno::BADF.raw_os_error())));
+        assert!(!is_listener_broken(&io::Error::from_raw_os_error(rustix::io::Errno::MFILE.raw_os_error())));
+    }
+
+    #[test]
+    fn unavailable_vaults_and_settings_stores_answer_with_typed_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let app = test_app(root.path());
+        let vault_id = app.v2_bootstrap().vaults[0].vault_id.clone();
+        app.shutdown();
+        drop(app);
+        std::fs::remove_dir_all(root.path().join("vault")).unwrap();
+        let app = test_app(root.path());
+        assert!(app.v2_bootstrap().vaults[0].error.is_some());
+
+        let settings = route(&app, &HttpRequest {
+            method: "PUT".to_string(),
+            path: "/api/v2/app/settings".to_string(),
+            headers: Vec::new(),
+            body: br#"{"vaults":[],"auth":null}"#.to_vec(),
+        });
+        let body: deser_value::Value = deser_json::from_slice(settings.body()).unwrap();
+        assert_eq!((settings.status(), body["error"]["code"].as_str()), (500, Some("internal")));
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (address, shutdown, server) =
+            spawn_server(app, listener, ServerServices::default(), TransportLimits::default());
+        let secret = "a".repeat(64);
+        let response = exchange(address, &format!(
+            "GET /api/v2/client HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer tansu_{vault_id}_{}_{secret}\r\n\r\n",
+            "b".repeat(32),
+        ));
+        assert!(response.starts_with("HTTP/1.1 503") && response.contains("vault_unavailable"), "{response}");
+        shutdown.cancel();
+        server.join().unwrap();
     }
 
     #[test]
