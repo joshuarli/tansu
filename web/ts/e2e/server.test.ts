@@ -756,13 +756,7 @@ describe("real server harness", () => {
       });
       expect(response.ok).toBeTruthy();
     }
-    await expect.poll(async () => {
-      const response = await v2Request(vaultOneId, "/search", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: "quillon", mode: "default", limit: 10, overlays: [] }),
-      });
-      return (await response.json() as { hits: unknown[] }).hits.length;
-    }).toBe(2);
+    await expect.poll(() => countSearchHits("quillon")).toBe(2);
 
     const page = await browser!.newPage({ serviceWorkers: "block", viewport: { width: 390, height: 844 }, hasTouch: true });
     await page.goto(baseUrl);
@@ -1196,6 +1190,7 @@ describe("real server harness", () => {
     await createCodeMirrorNote(page, "Quokka Ledger");
     await replaceEditorContent(page, "# Quokka Ledger\n\nThe marsupial owes eleven coins.\n");
     await expect.poll(() => readVaultFile("quokka-ledger.md"), { timeout: 20_000 }).toContain("marsupial");
+    await expect.poll(() => countSearchHits("marsupial")).toBe(1);
     await page.keyboard.press("ControlOrMeta+k");
     await page.locator(".recall input").fill("marsupial coins");
     await page.locator('.recall-piece[title="Quokka Ledger"]').waitFor();
@@ -1924,6 +1919,15 @@ async function loadNoteByPath(vaultId: string, path: string): Promise<TestNoteDo
   }
   return v2Request(vaultId, `/notes/${encodeURIComponent(note.noteId)}`)
     .then((response) => response.json() as Promise<TestNoteDocument>);
+}
+
+async function countSearchHits(query: string): Promise<number> {
+  const response = await v2Request(vaultOneId, "/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query, mode: "default", limit: 10, overlays: [] }),
+  });
+  return (await response.json() as { hits: unknown[] }).hits.length;
 }
 
 async function replaceEditorContent(page: Page, content: string): Promise<void> {
