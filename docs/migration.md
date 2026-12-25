@@ -25,11 +25,9 @@ configured data directory. The search index is derived state. See
 [Configuration](configuration.md) for the data path.
 
 On startup, Tansu assigns a stable ID to each canonical vault root and keeps
-that vault's state in the tenant's ID-based directory. Phase 1 is a hard
-cutover: catalogs, snapshots, search indexes, and passkeys from the previous
-layout (`vaults/` and `identity/auth` under the data root) are not read.
-Re-import each vault's Markdown files into the new catalog and re-enroll
-passkeys. Renaming a vault or changing its
+that vault's state in the tenant's ID-based directory. State from before tenant
+directories (`vaults/` and `identity/auth` under the data root) is not read:
+import each vault's Markdown files again and enroll passkeys again. Renaming a vault or changing its
 position in the list keeps its state. Tansu does not import `.tansu/` vault
 state, `config.toml`, or revision formats from other note applications. Existing
 installations must add their vaults in the setup page or with
@@ -47,5 +45,6 @@ Import reconciliation records invalid UTF-8, case-colliding paths, corrupt or
 missing snapshots, and catalog/file mismatches as unresolved. Unresolved files do not
 appear in the normal note list, and the app has no UI to inspect or repair
 them. It does not overwrite visible Markdown from a corrupt or missing
-snapshot. Exact-hash moves preserve identity only when the match is
+snapshot. After startup records an invalid UTF-8 file, `tansu transfer canonical-export`
+fails for the whole tenant, even once the file is gone. Exact-hash moves preserve identity only when the match is
 unambiguous. Moved-and-edited files become a delete plus a new note.

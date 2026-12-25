@@ -12,7 +12,8 @@ videos, use the [client API](#client-api).
 
 `GET /healthz` provides the public Stats health contract. It validates Host and
 Origin like the v2 health route and ignores sessions. It returns JSON with
-`status`, `service`, `release`, and `checks` for setup and vault root access.
+`status`, `service`, and `checks` for setup and vault root access, plus `release` when
+`TANSU_RELEASE` is set.
 Status is `ok`, `degraded`, or `down`; down returns HTTP 503, and the others
 return HTTP 200. Responses are `no-store`, and checks are cached for one second.
 Vault details contain only accessible and configured counts. Setup mode is down.
@@ -24,7 +25,8 @@ opaque IDs. `vaultId` survives configuration reorder and vault rename;
 `serverInstanceId` survives restart. `noteId` is durable note identity and paths
 are mutable metadata. None of these IDs are stored in Markdown.
 
-Every `/api/v2` response and SSE stream includes `X-Tansu-Api-Version: 2` and
+A `503` sent because the server has too many connections has no body and only generic
+headers. Every other `/api/v2` response and SSE stream includes `X-Tansu-Api-Version: 2` and
 `X-Tansu-Build-Id: <build-id>`. `GET /api/v2/bootstrap` is the entry point and
 returns `serverInstanceId` and the configured `vaultId` values. Every later v2
 vault request sends `X-Tansu-Server-Instance: <serverInstanceId>`; a mismatch
@@ -53,7 +55,8 @@ The first-run server serves setup until app settings are saved.
 server to apply changed vaults or auth policy. In authenticated mode, the write
 requires a session and CSRF token.
 
-The current route and method list is in [HTTP dispatch](../src/http.rs). Request
+Vault routes are matched in [API dispatch](../src/api.rs), client routes in
+[client dispatch](../src/api/client.rs), and the rest in [HTTP dispatch](../src/http.rs). Request
 and response DTOs are in [API types](../crates/tansu-api-types/src/lib.rs).
 
 Tag suggestions use the existing vault-scoped search route and canonical note
@@ -221,8 +224,8 @@ the current epoch fails with `400 bad_request`.
 `GET .../notes/:noteId/preview` returns `{ noteId, preview }`: the note body
 with frontmatter stripped and whitespace collapsed, truncated to 280 characters.
 
-Previews are read-only derived state computed from live notes and their current
-files. They release the vault operation lock before reading files. An unknown,
+Previews are read-only derived state computed from each note's canonical
+snapshot, not its current file. An unknown,
 deleted, or unresolved `noteId` returns `note_not_found`.
 
 ### Search
@@ -322,7 +325,8 @@ cannot fit the bounded stream payload, the server sends `resyncRequired`.
 ### Authentication
 
 In authenticated mode, Host is required for every request and any supplied
-Origin must exactly match the configured HTTPS origin. State-changing requests
+Origin must exactly match the configured HTTPS origin. [Client API](#client-api) routes
+check Host and ignore Origin. State-changing requests
 also require that Origin. Bootstrap, note, settings, search, asset, and event
 routes require a session. `GET /api/v2/health` is public. Login
 ceremonies and ticket-bound finishes are available before a session; initial
@@ -347,7 +351,8 @@ import, and agents use it to save links and search. A client sends
 `Authorization: Bearer TOKEN`. The token names its vault, so client routes take no
 `vaultId` and no `X-Tansu-Server-Instance`. They ignore cookies, and no other route
 accepts a bearer token. A missing, wrong, or revoked token gets `auth_required`.
-A token without the route's scope gets `forbidden`.
+A token without the route's scope gets `forbidden`. A [tool](#mcp) outside the token's
+scopes is answered as an unknown tool.
 [Deployment](deployment.md#connect-an-extension-or-an-agent) shows how to create
 one.
 
@@ -466,7 +471,7 @@ stream. `tools/list` shows only the tools the token's scopes allow.
 
 ### Errors
 
-Errors use `V2ApiErrorResponse` and a `code` discriminator. Error kinds and
-status mapping are defined in `crates/tansu-api-types/src/lib.rs` and `src/http.rs`; the client
+Errors use `V2ApiErrorResponse` and a `code` discriminator. Error kinds are
+defined in `crates/tansu-api-types/src/lib.rs` and mapped to a status in `src/api.rs`; the client
 switches on the generated `V2ApiErrorKind`. `internal` contains a request ID,
 not an implementation error string.

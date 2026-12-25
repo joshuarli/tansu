@@ -19,9 +19,8 @@ running tests. Install the Rust toolchain and the Node and pnpm versions named
 by the repository first. Run `pnpm install --frozen-lockfile` before direct
 pnpm tasks. See [Development](development.md) for setup and browser dependencies.
 
-The path tests passed on Linux x86_64 musl and aarch64 musl on 2026-10-23.
-Each matching-architecture Alpine container executed all eight `paths::tests`,
-including `operations_accept_a_root_relative_to_the_current_directory`:
+After a change to `src/paths.rs`, run its tests on both musl targets, each in an Alpine
+container of the matching architecture:
 
 ```sh
 cargo test --locked --target x86_64-unknown-linux-musl --lib paths::tests
@@ -109,13 +108,8 @@ they came from. Rows whose note is gone are skipped. Hunts and vaults are privat
 
 ## Coverage and mutation analysis
 
-Measured 2026-12-12 on base `bdcfffe` to find untested behavior in the critical
-invariants (snapshots and conflict drafts, note identity, path safety, auth and
-origin checks, delta edits and hashes, editor transactions). Coverage and
-mutation scores are reports. They are not gates or targets, and every test added
-from them has to fail for a plausible wrong behavior.
-
-Reproduce:
+Coverage and mutation scores are reports, not gates or targets. A test added from one
+has to fail for a plausible wrong behavior.
 
 ```sh
 cargo llvm-cov --branch --lib --workspace --summary-only
@@ -129,99 +123,14 @@ Run `cargo mutants` in an rsync copy of the repository that excludes `.git`,
 `web/dist` that `build.rs` needs. Scope a run with `--file` and `--re` on
 function names; a full run is far beyond a working session. `-- --lib` runs only
 the unit tests, so mutants that only `tests/` or the browser suites catch show as
-missed. Stryker and a vitest coverage provider are not installed. TypeScript used
-a throwaway operator-substitution harness (`===` with `!==`, comparison and
-arithmetic operators, `&&` with `||`, `true` with `false`, 0/1/2 literals), one
-mutant per `vitest run` of the owning test files; a mutant is killed when the run
-fails.
+missed. No mutation tool for TypeScript is installed.
 
-Branch coverage of the Rust unit tests (all workspace crates 71.0%, lines 90.9%):
-`src/vault.rs` 68%, `src/paths.rs` 59%, `src/auth.rs` 68%, `src/http.rs` 68%,
-`src/api.rs` 82%, `src/reconcile.rs` 76%, and 56 of 60 branches in
-`tansu-note-core`. `src/telemetry.rs` reads low only because its tests are in
-`tests/`.
+These survivors are expected and need no test:
 
-| Area | Mutants run | Caught | Missed | Unviable or timeout | Missed after new tests |
-| --- | --- | --- | --- | --- | --- |
-| `tansu-note-core` (whole crate) | 103 | 85 | 9 | 9 | 6 |
-| `src/vault.rs` save, restore, create, rename, delete, pending repair, assets | 232 | 77 | 20 | 135 | 13 |
-| `src/paths.rs` | 205 of 206 | 141 | 54 | 10 | see below |
-| `src/auth.rs` and `src/http.rs` (origin, session, CSRF, rate limit) | 212 of 248 | 172 | 18 | 22 | see below |
-| `web/ts/editor` block, format, frontmatter, tags, clipboard | 362 | 235 | 127 | 0 | 38 |
-
-Mutants are scored against the unit tests that existed when each run started.
-"Missed after" reruns the missed mutants of the gaps below against the new tests.
-For `paths.rs` and `auth.rs`/`http.rs` the reruns of the fixed gaps all pass
-except the equivalent cases listed below. About 30 of the 54 `paths.rs` survivors
-are `|` to `^` on disjoint flag bits. The runs were stopped at the time limit, so the
-unevaluated mutants are unmeasured.
-
-Gaps found and covered by behavior tests:
-
-- Vault: a settings mutation or image upload left `prepared` by a crash is retried and
-  applied; an unreadable prepared asset reports the failure and stays prepared; a
-  pending content mutation without a source hash fails startup instead of panicking;
-  a create whose file already holds the candidate bytes completes; asset reads tell a
-  missing asset from a failing lookup; restoring a conflict draft is recorded as
-  `conflict-recovery`, not as a plain save.
-- Paths: `.` components are dropped; a non-directory or symlinked vault root is
-  refused by every write and remove; lookup failures other than a missing entry are
-  reported; operations in a missing directory create nothing; atomic writes create a
-  missing note but refuse a directory, a FIFO, or a symlink as the leaf.
-- Auth and HTTP: an `https` or `ftp` origin is rejected in loopback development mode;
-  expired and revoked sessions cannot lease and revocation reaches every lease; a
-  registration ceremony is refused at finish when its session went stale or was
-  revoked; origins with a path, userinfo, port 0, a bad host or an empty host are
-  refused; constant-time comparison detects every differing byte; a full rate limiter
-  evicts refilled clients before limited ones and never forgets a known client.
-- Note core: an unterminated last line does not lend its line ending to an earlier
-  copy of the same text; only a live note is live.
-- Editor: block move planning and gap preservation, selection-wrapping format
-  toggles, heading toggles, tag addition and reading, the frontmatter transaction
-  guard (edits inside a closed block, creating frontmatter, reload rewrites), frontmatter
-  end offsets, the format-selection command, stale `markSaved`, and clipboard table
-  serialization.
-
-Accepted survivors, with the reason each is not tested:
-
-- Display text of the five `tansu-note-core` error types and the capacity hint in
-  `edit.rs`: diagnostics and an allocation size, not behavior.
-- Race-only branches in `vault.rs` (`is_unique_violation` guards, the re-reconcile at
-  save, the `NotFound` guards in rename and create after a prior existence check) and
-  the `||` of the rename result, which cannot be reached without a hook that changes
-  the filesystem between two calls.
-- Flag arithmetic in `paths.rs` where `|` becomes `^` on disjoint `O_*` bits, an
-  `fd < 0` check that only a failing syscall reaches, and a dropped `O_DIRECTORY` that
-  the `is_dir` check and the next `openat` already enforce.
-- Defense-in-depth that is redundant by construction: the scheme and empty-authority
-  checks in `split_origin` (the host validator and the scheme check in the caller reject
-  the same inputs), the leading `||` in `read_vault_asset` and `write_vault_asset_new`
-  (an absolute path always has a root component), redundant bounds guards in
-  `format-ops.ts`, `blockSeparator`'s always-false `listItem` parameter, and
-  `frontmatterEndOffset`'s unreachable `doc.lines === 0`. These are
-  `dead-code-archaeology` leads: `blockSeparator` `listItem`, `allWrapped` in
-  `format-ops.ts`, the `closingLine.newline` fallback in `tags.ts`, and the attribute
-  stripping of `on*`, `style` and `srcdoc` in `clipboard.ts`, which the Markdown
-  output cannot show.
-
-Open and unmeasured:
-
-- Triaged 2026-12-12 (`--file src/paths.rs --re
-  'write_vault_asset_new|open_vault_file|openat_path|create_visible_parent'`
-  gave 84 mutants with 40 missed after the new tests; `--file src/http.rs --re
-  handle_auth_route_sync` gave 14 mutants with 6 missed; both `-- --lib`):
-  `paths.rs` `|` to `^` on disjoint `O_*` bits is the identity, `&` mutants that
-  keep `O_NOFOLLOW` are equivalent, temp-file `&` mutants are masked by unique
-  names plus `O_EXCL`, the `openat_path` comparison and the
-  `create_visible_parent` `NotFound` guard only alter error identity on
-  transient-only paths, and `create_visible_parent` boolean mutants are
-  redundant with `checked_visible_path`. Killed by new tests: symlinked-root
-  asset reads and writes, non-`z-images` asset paths, existing-parent creation,
-  empty-credential login options (401), and session-route matching. The
-  enrollment `options`/`finish` and login `finish` arm deletions are covered by
-  the browser suites; the handler header byte limit is unreachable because
-  hyper's `max_buf_size` counts wire bytes, which strictly exceed the handler's
-  name-plus-value sum.
-- `tests/`, the browser end-to-end and acceptance suites, wiki-link and URL-card
-  DOM glue, and scroll and reveal code in `codemirror-adapter.ts` (37 of 81 mutants in
-  the session API survive) were not measured.
+- `|` changed to `^` on the disjoint `O_*` flags in `src/paths.rs`, which gives the
+  same value.
+- Branches in `src/vault.rs` that only a filesystem change between two calls can reach,
+  such as the `is_unique_violation` guards.
+- Checks that repeat one made elsewhere, such as the scheme and empty-authority checks in
+  `split_origin`.
+- The display text of the `tansu-note-core` errors.
