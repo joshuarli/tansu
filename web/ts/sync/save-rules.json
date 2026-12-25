@@ -1,0 +1,198 @@
+{
+  "cases": [
+    {
+      "name": "a save over the current text is accepted",
+      "steps": [
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "first"},
+        {"do": "save", "note": "n", "base": "first", "text": "x1|y0", "answer": "accepted"},
+        {"do": "save", "note": "n", "base": "first", "text": "x0|y1", "answer": "accepted"}
+      ],
+      "notes": {"a.md": "x1|y1"},
+      "drafts": []
+    },
+    {
+      "name": "a stale save of the same text conflicts",
+      "steps": [
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "first"},
+        {"do": "save", "note": "n", "base": "first", "text": "x1|y0", "answer": "accepted"},
+        {"do": "save", "note": "n", "base": "first", "text": "x2|y0", "answer": "conflicted"}
+      ],
+      "notes": {"a.md": "x1|y0"},
+      "drafts": ["x2|y0"]
+    },
+    {
+      "name": "a stale save of the text that the note has is accepted when it changed the base",
+      "steps": [
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "first"},
+        {"do": "save", "note": "n", "base": "first", "text": "x1|y0", "answer": "accepted"},
+        {"do": "save", "note": "n", "base": "first", "text": "x1|y0", "answer": "accepted"}
+      ],
+      "notes": {"a.md": "x1|y0"},
+      "drafts": []
+    },
+    {
+      "name": "a stale save of its own base conflicts, also when the note has that text again",
+      "steps": [
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "first"},
+        {"do": "save", "note": "n", "base": "first", "text": "x1|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "second"},
+        {"do": "save", "note": "n", "base": "second", "text": "x0|y0", "answer": "accepted"},
+        {"do": "save", "note": "n", "base": "first", "text": "x0|y0", "answer": "conflicted"}
+      ],
+      "notes": {"a.md": "x0|y0"},
+      "drafts": ["x0|y0"]
+    },
+    {
+      "name": "stale renames and deletes are refused, and a taken path stays taken",
+      "steps": [
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "create", "note": "m", "path": "b.md", "text": "p0|q0", "answer": "accepted"},
+        {"do": "create", "note": "o", "path": "b.md", "text": "p1|q0", "answer": "pathTaken"},
+        {"do": "hold", "note": "n", "as": "first"},
+        {"do": "save", "note": "n", "base": "first", "text": "x1|y0", "answer": "accepted"},
+        {"do": "rename", "note": "n", "base": "first", "path": "c.md", "answer": "stale"},
+        {"do": "delete", "note": "n", "base": "first", "answer": "stale"},
+        {"do": "hold", "note": "n", "as": "second"},
+        {"do": "rename", "note": "n", "base": "second", "path": "b.md", "answer": "pathTaken"},
+        {"do": "delete", "note": "n", "base": "second", "answer": "accepted"},
+        {"do": "save", "note": "n", "base": "second", "text": "x2|y0", "answer": "notFound"}
+      ],
+      "notes": {"b.md": "p0|q0"},
+      "drafts": []
+    },
+    {
+      "name": "lost writes return in order and repeat safely",
+      "steps": [
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "stale"},
+        {"do": "backUp"},
+        {"do": "save", "note": "n", "base": "stale", "text": "x1|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "older"},
+        {"do": "save", "note": "n", "base": "older", "text": "x1|y1", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "newest"},
+        {"do": "restore"},
+        {"do": "recover", "held": "stale", "answer": "superseded"},
+        {"do": "recover", "held": "older", "answer": "recovered"},
+        {"do": "recover", "held": "newest", "answer": "recovered"},
+        {"do": "recover", "held": "newest", "answer": "superseded"},
+        {"do": "recover", "held": "older", "answer": "superseded"}
+      ],
+      "notes": {"a.md": "x1|y1"},
+      "drafts": []
+    },
+    {
+      "name": "a lost write merges with a later edit of other text",
+      "steps": [
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "first"},
+        {"do": "backUp"},
+        {"do": "save", "note": "n", "base": "first", "text": "x1|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "lost"},
+        {"do": "restore"},
+        {"do": "save", "note": "n", "base": "first", "text": "x0|y1", "answer": "accepted"},
+        {"do": "recover", "held": "lost", "answer": "recovered"}
+      ],
+      "notes": {"a.md": "x1|y1"},
+      "drafts": []
+    },
+    {
+      "name": "a lost write that clashes stays a draft, also for a repeated request",
+      "steps": [
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "first"},
+        {"do": "backUp"},
+        {"do": "save", "note": "n", "base": "first", "text": "x1|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "lost"},
+        {"do": "restore"},
+        {"do": "save", "note": "n", "base": "first", "text": "x2|y0", "answer": "accepted"},
+        {"do": "recover", "held": "lost", "answer": "conflicted"},
+        {"do": "recover", "held": "lost", "answer": "conflicted"}
+      ],
+      "notes": {"a.md": "x2|y0"},
+      "drafts": ["x1|y0"]
+    },
+    {
+      "name": "a lost note returns beside the note that took its path",
+      "steps": [
+        {"do": "backUp"},
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "lost"},
+        {"do": "restore"},
+        {"do": "create", "note": "m", "path": "a.md", "text": "p0|q0", "answer": "accepted"},
+        {"do": "recover", "held": "lost", "answer": "recovered"},
+        {"do": "recover", "held": "lost", "answer": "superseded"}
+      ],
+      "notes": {"a.md": "p0|q0", "a 2.md": "x0|y0"},
+      "drafts": []
+    },
+    {
+      "name": "a lost note is not repeated when its path has the same text",
+      "steps": [
+        {"do": "backUp"},
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "lost"},
+        {"do": "restore"},
+        {"do": "create", "note": "m", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "recover", "held": "lost", "answer": "superseded"}
+      ],
+      "notes": {"a.md": "x0|y0"},
+      "drafts": []
+    },
+    {
+      "name": "a lost write to a note deleted since becomes a new note",
+      "steps": [
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "first"},
+        {"do": "backUp"},
+        {"do": "save", "note": "n", "base": "first", "text": "x1|y0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "lost"},
+        {"do": "restore"},
+        {"do": "delete", "note": "n", "base": "first", "answer": "accepted"},
+        {"do": "recover", "held": "lost", "answer": "recovered"}
+      ],
+      "notes": {"a.md": "x1|y0"},
+      "drafts": []
+    },
+    {
+      "name": "a lost rename returns unless its path is taken",
+      "steps": [
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "create", "note": "m", "path": "b.md", "text": "p0|q0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "first"},
+        {"do": "hold", "note": "m", "as": "other"},
+        {"do": "backUp"},
+        {"do": "rename", "note": "n", "base": "first", "path": "c.md", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "moved"},
+        {"do": "rename", "note": "m", "base": "other", "path": "d.md", "answer": "accepted"},
+        {"do": "hold", "note": "m", "as": "blocked"},
+        {"do": "restore"},
+        {"do": "create", "note": "o", "path": "d.md", "text": "r0|s0", "answer": "accepted"},
+        {"do": "recover", "held": "moved", "answer": "recovered"},
+        {"do": "recover", "held": "blocked", "answer": "recovered"}
+      ],
+      "notes": {"c.md": "x0|y0", "b.md": "p0|q0", "d.md": "r0|s0"},
+      "drafts": []
+    },
+    {
+      "name": "a lost delete is repeated only over the text it removed",
+      "steps": [
+        {"do": "create", "note": "n", "path": "a.md", "text": "x0|y0", "answer": "accepted"},
+        {"do": "create", "note": "m", "path": "b.md", "text": "p0|q0", "answer": "accepted"},
+        {"do": "hold", "note": "n", "as": "gone"},
+        {"do": "hold", "note": "m", "as": "kept"},
+        {"do": "backUp"},
+        {"do": "restore"},
+        {"do": "save", "note": "m", "base": "kept", "text": "p1|q0", "answer": "accepted"},
+        {"do": "recoverDeleted", "held": "gone", "answer": "deleted"},
+        {"do": "recoverDeleted", "held": "gone", "answer": "deleted"},
+        {"do": "recoverDeleted", "held": "kept", "answer": "superseded"}
+      ],
+      "notes": {"b.md": "p1|q0"},
+      "drafts": []
+    }
+  ]
+}

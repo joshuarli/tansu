@@ -12,7 +12,6 @@ import type {
   ReadNotesResponse,
   RecoverNoteRequest,
   RecoverNoteResponse,
-  RecoverOutcome,
   SearchHunt,
   SearchHuntResponse,
   Settings,
@@ -566,7 +565,17 @@ function decodeReadNotesResponse(value: unknown): ReadNotesResponse {
 
 function decodeRecoverNoteResponse(value: unknown): RecoverNoteResponse {
   const body = record(value, "recovery response");
-  return { outcome: oneOf<RecoverOutcome>(field(body, "outcome"), "outcome", { superseded: true, recovered: true, conflict: true, deleted: true }) };
+  const outcome = oneOf<RecoverNoteResponse["outcome"]>(
+    field(body, "outcome"),
+    "outcome",
+    { superseded: true, recovered: true, conflict: true, deleted: true },
+  );
+  if (outcome !== "conflict") return { outcome };
+  return {
+    outcome,
+    current: decodeV2NoteDocument(field(body, "current")),
+    draft: decodeV2ConflictDraftMeta(field(body, "draft")),
+  };
 }
 
 export function decodeV2MutationResponse(value: unknown): V2MutationResponse {

@@ -70,13 +70,14 @@ visits every order in which two devices can edit, send, receive, and lose messag
 budget of actions. In each state it checks that no write is lost, and that both devices show what the
 server holds once traffic stops. The unit tests run the small scenarios. `make test-sync-model` adds
 the large ones, which take about 40 minutes. Scenarios that would visit too many orders start after a
-fixed list of steps.
+fixed list of steps. `save-rules.json` holds cases that the model and the server must answer alike:
+`model-server.test.ts` runs them on the model, and a test in `src/vault/epoch.rs` runs them on a vault.
 
 `make test-sync` builds a server with the `failure-points` feature and runs three devices against it
 for 90 random steps per seed. The steps edit, create, rename, and delete notes, cut connections, lose
 requests and responses, kill the server at the points in `src/failure_point.rs`, change its clock,
 change files behind its back, and restore an older backup. Each edit adds a marker, so a marker that
-ends up in no note and no conflict draft is a lost write. A failure prints the seed's steps. Choose
+ends up in no note, and in no conflict draft that a device knows, is a lost write. A failure prints the seed's steps. Choose
 seeds with `make test-sync TANSU_SYNC_SEEDS=1-200`. A seed fixes the steps but not the timing, so a
 failure can need several runs to return. CI runs seeds 1 to 20.
 

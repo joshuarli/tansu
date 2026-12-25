@@ -138,7 +138,7 @@ cannot apply twice. A save asks the server to merge. When the server refuses, th
 engine shows the server's text, and the submitted text stays in a conflict draft on the
 server. An edit of a note that was deleted elsewhere continues as a new note. A delete
 applies only to the text that was shown when it was made. When another tab, device, or
-program has changed that text, the note stays.
+program has changed that text, the note stays and the app says why.
 
 When a save found its note deleted, the app opens the new note in the same place and says once
 why it is there.

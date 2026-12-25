@@ -126,7 +126,16 @@ export class LocalVault {
         this.asking(id, () =>
           this.locally(async (engine) => {
             if (!hasText(engine.note(id))) return undefined;
-            await engine.remove(id);
+            const received = request.precondition.baseSourceHash;
+            if (!await engine.remove(id, received)) {
+              const note = engine.note(id);
+              const expected = (note === undefined ? null : visibleText(note)) ?? "";
+              throw new V2ApiError(
+                "The note has newer text than this tab shows. Read it, then delete the note again",
+                409,
+                { code: "source_hash_mismatch", expected, received },
+              );
+            }
             this.shown.delete(id);
             return { mutationId: request.mutationId, outcome: { state: "accepted", result: null } };
           }, () => this.network.deleteNote(id, request, signal))),

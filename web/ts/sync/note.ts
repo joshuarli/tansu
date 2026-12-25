@@ -251,20 +251,20 @@ function transition(note: Note, event: NoteEvent): Note | null {
     }
     case "conflicted": {
       const sent = note.sending;
-      if (sent?.kind !== "save" && sent?.kind !== "create") throw new Error("only a text can conflict");
+      if (sent === null || sentHash(sent) === null) throw new Error("only a text can conflict");
       const next = {
         ...note,
         sending: null,
         server: newest(note.server, event.current),
         conflictDrafts: [...note.conflictDrafts, event.draftId],
       };
-      return localText(note) === sent.sourceHash
+      if (sent.kind === "recover") return { ...next, base: unrevised(note.base), stale: true };
+      return localText(note) === sentHash(sent)
         ? { ...next, base: exactBase(event.current), local: withoutText(note.local) }
         : next;
     }
     case "recovered": {
-      const base = note.base === null ? null : { ...note.base, revision: null };
-      return { ...note, base, sending: null, stale: true };
+      return { ...note, base: unrevised(note.base), sending: null, stale: true };
     }
     case "rejected": {
       return rejected(note, event.reason);
@@ -416,6 +416,10 @@ function deleted(note: Note): ServerState {
     revision: note.server.state === "live" ? note.server.version.revision : 0,
     path: visiblePath(note),
   };
+}
+
+function unrevised(base: Base | null): Base | null {
+  return base === null ? null : { ...base, revision: null };
 }
 
 function exactBase(version: ServerVersion): Base {

@@ -304,6 +304,24 @@ describe("the offline copy of a vault", () => {
     await expect(client.openNote("n1")).resolves.toMatchObject({ content: "one, changed" });
   });
 
+  it("deletes a note only while the tab shows its latest text", async () => {
+    const one = await server.put("n1", 1, "one");
+    await visit(server);
+    const client = open();
+    await client.bootstrap();
+    const seen = follow(client);
+    await until(() => server.requests.filter((request) => request.includes("/events")).length === 2);
+    const two = await server.put("n1", 2, "two, from another device");
+    server.change(two);
+    await until(() => seen.events.includes("changed n1 2"));
+    const older = await saving(one, "");
+    await expect(client.deleteNote("n1", older)).rejects.toMatchObject({ kind: { code: "source_hash_mismatch" } });
+    await expect(client.openNote("n1")).resolves.toMatchObject({ content: "two, from another device" });
+    const current = await saving(two, "");
+    await expect(client.deleteNote("n1", current)).resolves.toMatchObject({ outcome: { state: "accepted" } });
+    await until(() => server.notes.length === 0);
+  });
+
   it("keeps text saved over a note that was deleted elsewhere as a new note", async () => {
     const one = await server.put("n1", 1, "one");
     await visit(server);

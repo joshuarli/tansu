@@ -689,6 +689,7 @@ describe("a client bound to an epoch", () => {
   it("returns the outcome of a recovery", async () => {
     const request = { epoch: "epoch-1", revision: 4, state: { kind: "deleted" as const } };
     await expect(vaultWithResponse({ outcome: "deleted" }).recoverNote("note-1", request)).resolves.toStrictEqual({ outcome: "deleted" });
+    await expect(vaultWithResponse({ outcome: "conflict" }).recoverNote("note-1", request)).rejects.toBeInstanceOf(V2ProtocolError);
     await expect(vaultWithResponse({ outcome: "lost" }).recoverNote("note-1", request)).rejects.toBeInstanceOf(V2ProtocolError);
   });
 });

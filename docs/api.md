@@ -210,7 +210,8 @@ recover the same notes in any order and repeat a request safely. The response is
   restore, the two edits were merged. A note the backup does not have returns with
   its own ID. A note deleted after the restore returns as a new note.
 - `conflict`: the edits clash, so the note is unchanged and the client's text is a
-  conflict draft.
+  conflict draft. The response also holds the canonical document as `current` and the
+  `draft` metadata, as a save conflict does. A repeated request returns the same draft.
 - `deleted`: the note is deleted. A note edited after the restore is kept, with the
   outcome `superseded`.
 

@@ -185,9 +185,7 @@ epoch: string,
  */
 revision: number, state: RecoveredState, };
 
-export type RecoverOutcome = "superseded" | "recovered" | "conflict" | "deleted";
-
-export type RecoverNoteResponse = { outcome: RecoverOutcome, };
+export type RecoverNoteResponse = { "outcome": "superseded" } | { "outcome": "recovered" } | { "outcome": "conflict", current: V2NoteDocument, draft: V2ConflictDraftMeta, } | { "outcome": "deleted" };
 
 export type ClueRequest = { fragments: Array<string>, close: Array<string>, dropped: Array<string>, limit: number, };
 

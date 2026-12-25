@@ -174,9 +174,9 @@ describe("the sync engine", () => {
       await first.create("a.md", "one");
       await running(server, async (second) => {
         await first.edit("id-1", await canonicalSourceHash("one"), "one, edited");
-        await second.remove("id-1");
+        await expect(second.remove("id-1", await canonicalSourceHash("one"))).resolves.toBeFalsy();
         await expect(second.text("id-1")).resolves.toBe("one, edited");
-        await second.remove("id-1");
+        await expect(second.remove("id-1", await canonicalSourceHash("one, edited"))).resolves.toBeTruthy();
         expect(second.visibleNotes()).toHaveLength(0);
       }, soon, store);
     }, soon, store);
@@ -195,7 +195,7 @@ describe("the sync engine", () => {
       await first.create("a.md", "one");
       await until(() => server.requests.includes("POST /notes"));
       await running(server, async (second) => {
-        await first.remove("id-1");
+        await first.remove("id-1", await canonicalSourceHash("one"));
         await second.rename("id-1", "b.md");
         taken = true;
         await until(() => first.unsettled().length === 0 && second.unsettled().length === 0);
@@ -226,11 +226,15 @@ describe("the sync engine", () => {
     }, soon, store);
   });
 
-  it("reads a note whose restored version has a lower revision than the lost one", async () => {
+  it("shows the restored text and keeps the draft of the lost text that conflicts with it", async () => {
     const store = new MemorySyncStore();
     let text = "lost";
     const server = new FakeServer((path) => {
-      if (path === "/notes/n1/recover") return json({ outcome: "conflict" });
+      if (path === "/notes/n1/recover") {
+        const { sourceHash } = server.notes[0]!;
+        const draft = { draftId: 4, noteId: "n1", baseRevision: 0, baseSourceHash: sourceHash, sourceHash, createdAtMs: 1 };
+        return json({ outcome: "conflict", current: { meta: server.notes[0], content: text }, draft });
+      }
       if (path !== "/notes/contents") return undefined;
       return json({ documents: [{ meta: server.notes[0], content: text }], unavailable: [] });
     });
@@ -242,6 +246,7 @@ describe("the sync engine", () => {
     await running(server, async (engine) => {
       await until(() => engine.epoch === "epoch-2" && engine.unsettled().length === 0);
       await expect(engine.text("n1")).resolves.toBe("restored");
+      expect(engine.note("n1")).toMatchObject({ conflictDrafts: [4], base: { revision: 2 }, local: null });
     }, soon, store);
   });
 
