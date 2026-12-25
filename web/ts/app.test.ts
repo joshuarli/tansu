@@ -248,6 +248,18 @@ describe("v2 desktop shell", () => {
       await expect(storedWorkspace()).resolves.toMatchObject({ closedTabs: [], recentNoteIds: [] });
     });
 
+    it("asks again for a picture that did not load", async () => {
+      const { client, root, type } = await openScreen();
+      const pictured = { ...candidate(lamp), image: { ...passage, text: "z-images/lamp.webp" } };
+      client.findClues.mockResolvedValue({ candidates: [pictured], words: [], probablyAbsent: false, offline: false });
+      client.loadAsset.mockRejectedValueOnce(new Error("offline"));
+      await type("lamp");
+      await until(() => client.loadAsset.mock.calls.length === 1);
+      await type("lamp light");
+      await until(() => root.querySelector<HTMLImageElement>(".recall-picture img")?.src.startsWith("blob:") === true);
+      expect(client.loadAsset).toHaveBeenCalledTimes(2);
+    });
+
     it("opens a note once it is touched and keeps the way back to the wall", async () => {
       const { client, root, type, step, look, goBack } = await openScreen();
       const hunts: Measurement[] = [];
@@ -1143,6 +1155,28 @@ describe("v2 desktop shell", () => {
 
     expect(login).toHaveBeenCalledTimes(1);
     expect(root.querySelector(".auth-gate")).toBeNull();
+  });
+
+  it("shows why the vault did not open after a sign-in, and opens it on the next try", async () => {
+    vi.stubGlobal("navigator", { ...navigator, credentials: {} });
+    vi.stubGlobal("isSecureContext", true);
+    configureVault([noteMeta("note-1", "one.md", "One")]);
+    api.bootstrap
+      .mockRejectedValueOnce(new V2ApiError("Authentication required", 401, { code: "auth_required" }))
+      .mockRejectedValueOnce(new Error("The vault is broken"));
+    const { app, root } = mountApp();
+    await app.boot();
+    root.querySelector<HTMLButtonElement>('[title="Sign in with passkey"]')!.click();
+    await until(() => root.querySelector(".cannot-start") !== null);
+    expect(root.querySelector(".cannot-start")?.textContent).toContain("Something went wrong: The vault is broken");
+    root.querySelector<HTMLButtonElement>(".cannot-start-retry")!.click();
+    await until(() => root.querySelector(".main") !== null);
+  });
+
+  it("starts in the light theme when the saved theme is unknown", () => {
+    window.localStorage.setItem("tansu.theme.v1", "sepia");
+    mountApp();
+    expect(document.documentElement.dataset["theme"]).toBe("light");
   });
 
   it("enrolls the first passkey with the one-time capability", async () => {

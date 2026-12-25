@@ -405,6 +405,7 @@ export class RecallScreen {
       ? Promise.reject(new Error("The picture is outside the vault's image folder"))
       : this.host.loadAsset(name, this.pictures.signal).then(URL.createObjectURL);
     this.pictureUrls.set(embedded, url);
+    url.catch(() => this.pictureUrls.delete(embedded));
     return url;
   }
 }

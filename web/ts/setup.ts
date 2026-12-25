@@ -1,9 +1,9 @@
-import type { AppSettings, AppVaultSettings, V2AppSettingsResponse } from "./types.generated.ts";
+import { csrfToken } from "./csrf.ts";
+import type { AppSettings, AppVaultSettings, V2ApiErrorResponse, V2AppSettingsResponse } from "./types.generated.ts";
 
 export const PARTIAL_AUTH_MESSAGE = "Fill in all authentication fields or leave them blank.";
 export const SAVED_MESSAGE = "Settings saved. Restart Tansu to open your vaults.";
 const SAVING_MESSAGE = "Saving…";
-const CSRF_COOKIE = "__Host-tansu_csrf=";
 
 export type VaultDraft = { name: string; path: string };
 export type AuthDraft = { externalOrigin: string; rpId: string; rpName: string };
@@ -26,14 +26,6 @@ export function authSettings(auth: AuthDraft): AppSettings["auth"] {
 
 export function buildSettings(vaults: VaultDraft[], auth: AuthDraft): AppSettings {
   return { vaults: vaults.map(trimVault), auth: authSettings(auth) };
-}
-
-export function csrfToken(cookieHeader: string): string | undefined {
-  const match = cookieHeader
-    .split(";")
-    .map((part) => part.trim())
-    .find((part) => part.startsWith(CSRF_COOKIE));
-  return match === undefined ? undefined : decodeURIComponent(match.slice(CSRF_COOKIE.length));
 }
 
 export type SetupElements = {
@@ -83,6 +75,14 @@ export function fillSetupForm(elements: SetupElements, settings: AppSettings | n
   }
 }
 
+async function failureOf(response: Response): Promise<string> {
+  const body = await response.json().catch(() => null) as Partial<V2ApiErrorResponse> | null;
+  const error = body?.error;
+  if (error?.code === "bad_request") return error.message;
+  if (error?.code === "internal") return `Tansu could not read or write its settings (request ${error.requestId}).`;
+  return `The server answered with HTTP ${response.status}${error === undefined ? "" : ` (${error.code})`}.`;
+}
+
 export async function saveSetup(
   elements: SetupElements,
   fetchImpl: typeof fetch = fetch,
@@ -99,7 +99,7 @@ export async function saveSetup(
   try {
     const headers = new Headers({ "Content-Type": "application/json" });
     const token = csrfToken(cookieHeader);
-    if (token !== undefined) {
+    if (token !== null) {
       headers.set("X-Tansu-CSRF", token);
     }
     const response = await fetchImpl("/api/v2/app/settings", {
@@ -107,7 +107,7 @@ export async function saveSetup(
       headers,
       body: JSON.stringify(settings),
     });
-    if (!response.ok) throw new Error(await response.text());
+    if (!response.ok) throw new Error(await failureOf(response));
     elements.status.textContent = SAVED_MESSAGE;
   } catch (error) {
     elements.status.textContent = error instanceof Error ? error.message : String(error);
@@ -119,10 +119,15 @@ export async function bootSetup(
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
   document.querySelector("#add-vault")?.addEventListener("click", () => addVaultRow(elements.vaults));
-  const initial = await fetchImpl("/api/v2/app/settings").then(async (response) => {
-    if (!response.ok) throw new Error(await response.text());
-    return response.json() as Promise<V2AppSettingsResponse>;
-  });
+  let initial: V2AppSettingsResponse;
+  try {
+    const response = await fetchImpl("/api/v2/app/settings");
+    if (!response.ok) throw new Error(await failureOf(response));
+    initial = await response.json() as V2AppSettingsResponse;
+  } catch (error) {
+    elements.status.textContent = error instanceof Error ? error.message : String(error);
+    return;
+  }
   fillSetupForm(elements, initial.settings);
   elements.form.addEventListener("submit", (event) => {
     event.preventDefault();
