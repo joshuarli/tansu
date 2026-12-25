@@ -1,17 +1,24 @@
 import { encodeImageDataAsWebp } from "./image-encoder.js";
 import type { EditorImageUploadResult } from "./tansu-extensions.js";
 
-export async function convertImageToWebp(file: Blob, quality: number): Promise<Blob> {
-  if (file.type === "image/webp") return file;
+/** Shrinks the image so that neither side is longer than `longestSide` pixels. A WebP image that needs no change stays as it is. */
+export async function convertImageToWebp(file: Blob, quality: number, longestSide = Infinity): Promise<Blob> {
+  const isWebp = file.type === "image/webp";
+  if (isWebp && longestSide === Infinity) return file;
   const bitmap = await createImageBitmap(file);
+  if (isWebp && Math.max(bitmap.width, bitmap.height) <= longestSide) {
+    bitmap.close();
+    return file;
+  }
   const canvas = document.createElement("canvas");
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
+  const scale = Math.min(1, longestSide / Math.max(bitmap.width, bitmap.height));
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
   try {
     const context = canvas.getContext("2d");
     if (context === null) throw new Error("Could not create an image conversion context");
-    context.drawImage(bitmap, 0, 0);
-    const image = await encodeImageDataAsWebp(context.getImageData(0, 0, bitmap.width, bitmap.height), quality);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const image = await encodeImageDataAsWebp(context.getImageData(0, 0, canvas.width, canvas.height), quality);
     if (image.type !== "image/webp") throw new Error("Browser did not convert the image to WebP");
     return image;
   } finally {

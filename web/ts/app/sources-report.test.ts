@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { SourceStatus } from "../types.generated.ts";
-import { cornerLine, needsOf, oneTimeRows, scheduledRows, type Trouble } from "./sources-report.ts";
+import type { ShownPhoto } from "./photo-queue.ts";
+import {
+  cornerLine,
+  needsOf,
+  oneTimeRows,
+  photoProblemLines,
+  photosSay,
+  photosTitle,
+  scheduledRows,
+  type Trouble,
+} from "./sources-report.ts";
 
 const NOW = new Date(2026, 11, 24, 12, 0).getTime();
 const MINUTE = 60_000;
@@ -19,7 +29,7 @@ function source(change: Partial<SourceStatus> = {}): SourceStatus {
 }
 
 function trouble(change: Partial<Trouble> = {}): Trouble {
-  return { list: { sources: [source()], collections: [] }, unreadable: [], doubled: [], ...change };
+  return { list: { sources: [source()], collections: [] }, unreadable: [], doubled: [], photos: [], ...change };
 }
 
 const FAILING = { kind: "failing", error: "HTTP 401", action: "Sign in to X.", failedAtMs: NOW } as const;
@@ -44,6 +54,41 @@ describe("what needs the owner", () => {
       ["2 files can’t be read", "a.md"],
     ]);
     expect(cornerLine(all).text).toBe("3 things need you");
+  });
+});
+
+describe("how adding photos reports", () => {
+  const photos = (...states: ShownPhoto["state"][]) => states.map((state, index): ShownPhoto => ({
+    id: String(index), name: `${index + 1}.jpg`, url: "", state,
+  }));
+
+  it.each<[string, string, ShownPhoto["state"][]]>([
+    ["Adding 2 photos", "Keep Tansu open for a moment.", ["waiting", "copying"]],
+    ["Adding 3 photos", "1 saved. You can leave this screen.", ["saved", "waiting", "refused"]],
+    ["1 photo added", "It’s a note of its own.", ["saved"]],
+    ["2 photos added", "Each one is its own note.", ["saved", "saved", "unreadable"]],
+    ["1 photo wasn’t added", "", ["unreadable"]],
+  ])("%s", (title, says, states) => {
+    expect(photosTitle(photos(...states))).toBe(title);
+    expect(photosSay(photos(...states), false)).toBe(says);
+  });
+
+  it("says that the rest wait for the server", () => {
+    expect(photosSay(photos("saved", "waiting"), true)).toBe("1 saved. The rest follow when the server answers.");
+    expect(photosSay(photos("waiting"), true)).toBe("Waiting for the server to answer.");
+  });
+
+  it("names the photos that stay out, and asks for the owner", () => {
+    const some = photos("unreadable", "saved", "unreadable", "refused");
+    expect(photoProblemLines(some)).toStrictEqual([
+      "This browser can’t open 1.jpg and 3.jpg.",
+      "Tansu’s server didn’t take 4.jpg.",
+    ]);
+    expect(needsOf(trouble({ photos: some }))).toStrictEqual([
+      { kind: "photos", line: "3 photos weren’t added", detail: "1.jpg, 3.jpg and 4.jpg" },
+    ]);
+    const [need] = needsOf(trouble({ photos: photos("refused", "refused", "refused", "refused", "refused") }));
+    expect(need?.detail).toBe("1.jpg, 2.jpg, 3.jpg and 2 more");
   });
 });
 

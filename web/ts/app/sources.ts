@@ -1,16 +1,33 @@
 import { button, el, span } from "../dom.ts";
 import { updateAppView } from "../view.ts";
 import { followSidewaysDrags } from "./sideways-drag.ts";
-import { type Need, needsOf, oneTimeRows, scheduledRows, type SourceRow, type Trouble, unreadableTitle } from "./sources-report.ts";
+import type { PhotoQueue } from "./photo-queue.ts";
+import {
+  type Need,
+  needsOf,
+  oneTimeRows,
+  photoProblemLines,
+  photosSay,
+  photosTitle,
+  scheduledRows,
+  type SourceRow,
+  type Trouble,
+  unreadableTitle,
+} from "./sources-report.ts";
 
 const SWIPE_PX = 80;
 const RUNNING_REFRESH_MS = 5_000;
 const IDLE_REFRESH_MS = 60_000;
 
-type Page = "needs" | "sources" | "files";
+type Page = "needs" | "sources" | "files" | "photos";
 
 export type SourcesHost = {
   trouble: () => Trouble;
+  /** Null while no vault is open. */
+  photos: () => PhotoQueue | null;
+  addPhotos: (files: File[]) => void;
+  retryPhotos: () => void;
+  leavePhotosOut: () => void;
   /** Asks the server again, then calls `update`. Never rejects. */
   refresh: () => Promise<void>;
   /** Called once for each page that the way back must close. */
@@ -22,12 +39,25 @@ export type SourcesHost = {
 /** Where notes come from, and whatever needs the owner. Pages stack, and the way back closes them one at a time. */
 export class SourcesScreen {
   readonly element = el("section", "sources");
+  private readonly picker = el("input", "");
   private readonly pages: Page[] = [];
   private openedRow: string | null = null;
   private refreshing: number | undefined;
 
   constructor(private readonly host: SourcesHost) {
     this.element.setAttribute("aria-label", "Sources");
+    this.picker.type = "file";
+    this.picker.accept = "image/*";
+    this.picker.multiple = true;
+    this.picker.hidden = true;
+    this.picker.addEventListener("change", () => {
+      const files = [...this.picker.files ?? []];
+      this.picker.value = "";
+      if (files.length === 0) return;
+      this.host.addPhotos(files);
+      this.show("photos");
+    });
+    this.element.append(this.picker);
     followSidewaysDrags(this.element, {
       enough: SWIPE_PX,
       accepts: (event) => event.pointerType !== "mouse",
@@ -44,6 +74,7 @@ export class SourcesScreen {
 
   /** A single need opens its own fix, several open a list, and none opens the sources. */
   open(): void {
+    this.host.photos()?.forgetSaved();
     const needs = needsOf(this.host.trouble());
     const [only] = needs;
     if (only === undefined) this.show("sources");
@@ -72,7 +103,12 @@ export class SourcesScreen {
   update(): void {
     const page = this.pages.at(-1);
     if (page === undefined) return;
-    const content = page === "needs" ? this.needs() : page === "files" ? this.files() : this.sources();
+    const content = {
+      needs: () => this.needs(),
+      sources: () => this.sources(),
+      files: () => this.files(),
+      photos: () => this.photos(),
+    }[page]();
     const close = button("×", this.pages.length === 1 ? "Close" : "Back", () => this.host.goBack(), "sources-close");
     const view = el("div", "sources-page", el("div", "sources-top", close), el("div", "sources-body", ...content));
     view.dataset["viewRegion"] = page;
@@ -104,7 +140,7 @@ export class SourcesScreen {
       return;
     }
     if (need.kind === "source") this.openedRow = need.name;
-    this.show(need.kind === "files" ? "files" : "sources");
+    this.show(need.kind === "source" ? "sources" : need.kind);
   }
 
   private needs(): HTMLElement[] {
@@ -131,14 +167,47 @@ export class SourcesScreen {
 
   private sources(): HTMLElement[] {
     const { list } = this.host.trouble();
-    if (list === null) return [title("Sources"), el("p", "", "The server isn’t answering, so there’s nothing to show yet.")];
+    if (list === null) {
+      return [title("Sources"), el("p", "", "The server isn’t answering, so there’s nothing to show yet."), ...this.photoRows()];
+    }
     const now = Date.now();
     const scheduled = scheduledRows(list, now);
     const empty = scheduled.length > 0 ? [] : [
       el("p", "", "Nothing arrives by itself yet."),
       el("p", "sources-says", "Turn on X bookmarks or ChatGPT in the Tansu extension, in the browser on your computer. They show up here after they first run."),
     ];
-    return [title("Sources"), ...empty, ...[...scheduled, ...oneTimeRows(list, now)].flatMap((row) => this.row(row))];
+    return [title("Sources"), ...empty, ...[...scheduled, ...oneTimeRows(list, now)].flatMap((row) => this.row(row)), ...this.photoRows()];
+  }
+
+  private photoRows(): HTMLElement[] {
+    const { photos } = this.host.trouble();
+    const add = button("Add photos", "Add photos", () => this.picker.click(), "sources-link");
+    if (photos.length === 0) return [add];
+    const row = button("", "Photos", () => this.show("photos"), "sources-row");
+    row.append(span(photosTitle(photos)), span(photosSay(photos, this.host.photos()?.isStalled === true), "sources-says"));
+    return [row, add];
+  }
+
+  private photos(): HTMLElement[] {
+    const { photos } = this.host.trouble();
+    if (photos.length === 0) return [title("No photos are waiting")];
+    const grid = el("div", "photo-grid", ...photos.map(({ id, url, state }) => {
+      const tile = el("div", `photo-tile ${state}`);
+      if (url !== null) tile.style.backgroundImage = `url("${url}")`;
+      tile.dataset["key"] = `photo:${id}`;
+      return tile;
+    }));
+    const problems = photoProblemLines(photos);
+    return [
+      title(photosTitle(photos)),
+      grid,
+      el("p", "sources-says", photosSay(photos, this.host.photos()?.isStalled === true)),
+      ...problems.map((line) => el("p", "", line)),
+      ...problems.length === 0 ? [] : [el("div", "sources-links",
+        button("Try again", "Try again", () => this.host.retryPhotos(), "sources-link"),
+        button("Leave out", "Leave out", () => this.host.leavePhotosOut(), "sources-link"),
+      )],
+    ];
   }
 
   private row({ name, label, says, action, details }: SourceRow): HTMLElement[] {

@@ -251,7 +251,7 @@ Bring the rest of the owner's material in, in this order:
 2. **X bookmarks**, on a schedule.
 3. **ChatGPT conversations**, on a schedule.
 4. **Photos**, compressed on import. The web app compresses each image you add to a
-   note. Choosing many photos at once needs a screen, so it belongs to phase 8.
+   note, and the Sources screen adds many photos at once, each as its own note.
 
 X and ChatGPT run in the extension's worker with the parsers from the `extensions`
 repository. `x-archive-cli` and the bctl appliance stay as the owner's backfill path.
@@ -420,6 +420,8 @@ needs you.
 - The corner of the search screen says "Sources", or names the one thing that needs the owner,
   or counts several. A single need leads straight to its fix.
 - The Sources screen says when each source was last read, what stopped, and what to do.
+- "Add photos" makes each chosen photo a note of its own. The photos fill in as they are
+  saved, and the rest go on after the screen or the browser was closed.
 - Search that is behind says so next to its results. An unreadable file is named with its
   error.
 - When two edits of a note disagree, the note shows both versions of just those lines, in
@@ -466,7 +468,6 @@ links.
 
 Not built:
 
-- Adding many photos at once, each as its own note.
 - Faces for people and dates.
 
 ### What the owner's vault implies
