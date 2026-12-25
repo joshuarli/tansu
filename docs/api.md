@@ -325,6 +325,8 @@ variant, so a normal event cannot serialize with `resyncRequired: true`.
 reconciliation; removed notes arrive as `noteDeleted`. Clients merge the
 changed metadata and remove only the IDs named by `noteDeleted`. If an event
 cannot fit the bounded stream payload, the server sends `resyncRequired`.
+`searchChanged` is sent when the state of the search index changes, and once after a
+settings write.
 
 ### Browser measurements
 

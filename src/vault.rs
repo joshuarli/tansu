@@ -6,7 +6,7 @@ mod sources;
 
 use std::fs::{self, File};
 use std::collections::{HashMap, VecDeque};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -37,7 +37,7 @@ use crate::history;
 use crate::links;
 use crate::logging::{LogHub, LogLevel, fields};
 use crate::paths::{
-    checked_visible_path, normalize_note_path, path_key, read_visible_bytes,
+    checked_visible_path, normalize_asset_path, normalize_note_path, path_key, read_visible_bytes,
     read_vault_asset, remove_visible_note_file, write_vault_asset_new,
     sync_visible_note_parent, write_visible_note_bytes_atomic, write_visible_note_bytes_new,
 };
@@ -45,7 +45,7 @@ use crate::reconcile::{
     RESTORE_MARKER, ReconcileReport, reconcile_note_before_write, reconcile_vault, require_vault_directory,
     require_vault_files,
 };
-use crate::search::{SearchIndex, dirty_note_snapshot};
+use crate::search::{SearchIndex, UnreadableNote, dirty_note_snapshot};
 use crate::tags::parse_markdown;
 use crate::{Error, Result};
 use tansu_note_core::{
@@ -58,6 +58,8 @@ const EVENT_REPLAY_LIMIT: usize = 512;
 const EVENT_SUBSCRIBER_CAPACITY: usize = 64;
 const SEARCH_QUEUE_CAPACITY: usize = 128;
 const MAX_NAME_ATTEMPTS: u32 = 1000;
+const MIN_REBUILD_RETRY_DELAY: Duration = Duration::from_secs(1);
+const MAX_REBUILD_RETRY_DELAY: Duration = Duration::from_secs(300);
 const READ_NOTES_MAX: usize = 100;
 const READ_NOTES_BYTES: usize = 8 * 1024 * 1024;
 
@@ -112,6 +114,7 @@ pub struct VaultRuntime {
     workers: Mutex<VaultWorkers>,
     search_tx: SyncSender<SearchCommand>,
     search_needs_reconciliation: AtomicBool,
+    announced_search: Mutex<AnnouncedSearch>,
     logs: LogHub,
     _owner_lock: VaultOwnerLock,
 }
@@ -126,40 +129,8 @@ enum SearchWorkerSlot {
     Stopped,
 }
 
-struct StopSignal {
-    stopped: Mutex<bool>,
-    changed: Condvar,
-}
-
-impl StopSignal {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            stopped: Mutex::new(false),
-            changed: Condvar::new(),
-        })
-    }
-
-    fn stop(&self) {
-        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.changed.notify_all();
-    }
-
-    fn is_stopped(&self) -> bool {
-        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn sleep(&self, duration: Duration) -> bool {
-        let guard = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
-        *self
-            .changed
-            .wait_timeout_while(guard, duration, |stopped| !*stopped)
-            .unwrap_or_else(PoisonError::into_inner)
-            .0
-    }
-}
-
 struct SearchWorker {
-    stop: Arc<StopSignal>,
+    stop: Arc<AtomicBool>,
     handle: thread::JoinHandle<()>,
 }
 
@@ -914,6 +885,43 @@ impl Drop for V2EventSubscription {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AnnouncedSearch {
+    dirty: bool,
+    degraded: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchAnnouncement {
+    Always,
+    WhenChanged,
+}
+
+/// When the search worker may try a failed rebuild again.
+struct RebuildSchedule {
+    not_before: Instant,
+    retry_delay: Duration,
+}
+
+impl RebuildSchedule {
+    fn new(now: Instant) -> Self {
+        Self { not_before: now, retry_delay: MIN_REBUILD_RETRY_DELAY }
+    }
+
+    fn is_due(&self, now: Instant) -> bool {
+        now >= self.not_before
+    }
+
+    fn record_success(&mut self) {
+        self.retry_delay = MIN_REBUILD_RETRY_DELAY;
+    }
+
+    fn record_failure(&mut self, now: Instant) {
+        self.not_before = now + self.retry_delay;
+        self.retry_delay = (self.retry_delay * 2).min(MAX_REBUILD_RETRY_DELAY);
+    }
+}
+
 enum SearchJob {
     Upsert(NoteMeta, String),
     Remove(String, i64),
@@ -933,24 +941,26 @@ enum SearchOverlayIdentityKind {
 fn run_search_worker(
     runtime: Weak<VaultRuntime>,
     receiver: Receiver<SearchCommand>,
-    stop: Arc<StopSignal>,
+    stop: Arc<AtomicBool>,
 ) {
+    let mut schedule = RebuildSchedule::new(Instant::now());
     loop {
-        if stop.is_stopped() {
+        if stop.load(Ordering::Acquire) {
             return;
         }
-        let rebuild_failed = match runtime.upgrade() {
-            Some(runtime) => {
-                runtime
-                    .search_needs_reconciliation
-                    .swap(false, Ordering::AcqRel)
-                    && !runtime.run_search_job(SearchJob::Rebuild)
-            }
-            None => return,
+        let Some(rebuilding) = runtime.upgrade() else {
+            return;
         };
-        if rebuild_failed && stop.sleep(Duration::from_secs(1)) {
-            return;
+        if schedule.is_due(Instant::now())
+            && rebuilding.search_needs_reconciliation.swap(false, Ordering::AcqRel)
+        {
+            if rebuilding.run_search_job(SearchJob::Rebuild) {
+                schedule.record_success();
+            } else {
+                schedule.record_failure(Instant::now());
+            }
         }
+        drop(rebuilding);
         let mut job = match receiver.recv_timeout(Duration::from_secs(1)) {
             Ok(SearchCommand::Run(job)) => job,
             Ok(SearchCommand::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -961,7 +971,7 @@ fn run_search_worker(
         };
         loop {
             runtime.run_search_job(job);
-            if stop.is_stopped() {
+            if stop.load(Ordering::Acquire) {
                 return;
             }
             match receiver.try_recv() {
@@ -1007,6 +1017,12 @@ fn log_search_failure(logs: &LogHub, index: usize, action: &str, detail: &str) {
             ("vault", deser_value::value!(index)),
         ]),
     );
+}
+
+fn log_unreadable_notes(logs: &LogHub, index: usize, notes: &[UnreadableNote]) {
+    for note in notes {
+        log_search_failure(logs, index, "index note", &format!("{}: {}", note.path, note.error));
+    }
 }
 
 fn log_skipped_entries(logs: &LogHub, index: usize, report: &ReconcileReport) {
@@ -1121,6 +1137,7 @@ impl VaultRuntime {
             search.mark_needs_reconciliation(true);
             log_search_failure(&logs, index, "rebuild search index at startup", &error.to_string());
         }
+        log_unreadable_notes(&logs, index, search.skipped_unreadable());
         let search_status = search.search_status();
         let unindexed_oversize = search.skipped_oversize().len();
         catalog.set_search_dirty(search_status.dirty, search_status.degraded)?;
@@ -1171,6 +1188,10 @@ impl VaultRuntime {
             }),
             search_tx,
             search_needs_reconciliation: AtomicBool::new(search_needs_reconciliation),
+            announced_search: Mutex::new(AnnouncedSearch {
+                dirty: search_status.dirty,
+                degraded: search_status.degraded,
+            }),
             logs,
             _owner_lock: owner_lock,
         })
@@ -1214,7 +1235,7 @@ impl VaultRuntime {
                 ));
             }
         };
-        let stop = StopSignal::new();
+        let stop = Arc::new(AtomicBool::new(false));
         let runtime = Arc::downgrade(self);
         let worker_stop = Arc::clone(&stop);
         let handle = thread::Builder::new()
@@ -1231,7 +1252,7 @@ impl VaultRuntime {
             std::mem::replace(&mut workers.search, SearchWorkerSlot::Stopped)
         };
         if let SearchWorkerSlot::Running(worker) = search {
-            worker.stop.stop();
+            worker.stop.store(true, Ordering::Release);
             let _ = self.search_tx.try_send(SearchCommand::Stop);
             join_worker(self, "search", worker.handle);
         }
@@ -1289,7 +1310,6 @@ impl VaultRuntime {
     }
 
     pub fn v2_vault_bootstrap(&self) -> Result<V2VaultBootstrapResponse> {
-        let _op = self.lock_op();
         let unindexed_oversize_notes = self
             .search
             .lock()
@@ -1298,6 +1318,7 @@ impl VaultRuntime {
             .len()
             .try_into()
             .unwrap_or(u32::MAX);
+        let _op = self.lock_op();
         let catalog = self.lock_catalog();
         let notes = catalog
             .live_rows()?
@@ -1442,11 +1463,7 @@ impl VaultRuntime {
             self.reconcile_with_op_lock_held()?;
         }
         self.enqueue_search(SearchJob::Rebuild);
-        let status = self.search.lock().expect("search mutex poisoned").search_status();
-        self.record_v2_event(V2ServerEventUpdate::SearchChanged {
-            dirty: status.dirty,
-            degraded: status.degraded,
-        })?;
+        self.announce_search_status(SearchAnnouncement::Always)?;
         Ok(response)
     }
 
@@ -2600,7 +2617,6 @@ impl VaultRuntime {
     }
 
     pub fn v2_search(&self, request: V2SearchRequest) -> V2Result<V2SearchResponse> {
-        let _op = self.lock_op();
         validate_v2_search_limit(request.limit)?;
         let mut snapshots = Vec::new();
         let mut overlay_kinds = HashMap::new();
@@ -2704,9 +2720,9 @@ impl VaultRuntime {
             V2SearchMode::TypoOnly => SearchMode::TypoOnly,
         };
         let results = {
+            let mut search = self.search.lock().expect("search mutex poisoned");
             let catalog = self.lock_catalog();
             let settings = catalog.settings()?;
-            let mut search = self.search.lock().expect("search mutex poisoned");
             search.try_search_with_overlay(
                 &request.query,
                 &catalog,
@@ -2814,13 +2830,7 @@ impl VaultRuntime {
     }
 
     fn enqueue_search_with_catalog(&self, catalog: &mut Catalog, job: SearchJob) {
-        let degraded = self
-            .search
-            .lock()
-            .expect("search mutex poisoned")
-            .search_status()
-            .degraded;
-        if let Err(error) = catalog.set_search_dirty(true, degraded) {
+        if let Err(error) = catalog.mark_search_dirty() {
             self.log_search_failure("persist queued search status", &error.to_string());
         }
         match self.search_tx.try_send(SearchCommand::Run(job)) {
@@ -2863,14 +2873,12 @@ impl VaultRuntime {
                     Ok(catalog) => catalog.live_notes(),
                     Err(_) => Err(Error::Internal("catalog mutex poisoned".to_string())),
                 };
-                match notes {
-                    Ok(notes) => self
-                        .search
-                        .lock()
-                        .expect("search mutex poisoned")
-                        .rebuild(&self.root, &notes),
-                    Err(error) => Err(error),
-                }
+                notes.and_then(|notes| {
+                    let mut search = self.search.lock().expect("search mutex poisoned");
+                    search.rebuild(&self.root, &notes)?;
+                    log_unreadable_notes(&self.logs, self.index, search.skipped_unreadable());
+                    Ok(())
+                })
             }
         };
         let mut search = self.search.lock().expect("search mutex poisoned");
@@ -2891,7 +2899,25 @@ impl VaultRuntime {
                 self.log_search_failure("persist search status", &error.to_string());
             }
         }
+        if let Err(error) = self.announce_search_status(SearchAnnouncement::WhenChanged) {
+            self.log_search_failure("announce search status", &error.to_string());
+        }
         result.is_ok()
+    }
+
+    /// Tells the connected clients the status of search.
+    fn announce_search_status(&self, announcement: SearchAnnouncement) -> Result<()> {
+        let mut announced = self.announced_search.lock().expect("search announcement mutex poisoned");
+        let status = self.lock_catalog().search_status()?;
+        let status = AnnouncedSearch { dirty: status.dirty, degraded: status.degraded };
+        if announcement == SearchAnnouncement::Always || *announced != status {
+            self.record_v2_event(V2ServerEventUpdate::SearchChanged {
+                dirty: status.dirty,
+                degraded: status.degraded,
+            })?;
+            *announced = status;
+        }
+        Ok(())
     }
 
     fn persist_search_status(&self) {
@@ -3052,27 +3078,6 @@ pub fn asset_media_type(name: &str) -> &'static str {
         "md" => "text/markdown",
         _ => "application/octet-stream",
     }
-}
-
-fn normalize_asset_path(path: &str) -> Result<PathBuf> {
-    let raw = Path::new(path);
-    if raw.is_absolute() {
-        return Err(Error::BadRequest("asset path must be relative".to_string()));
-    }
-    let mut normalized = PathBuf::new();
-    for component in raw.components() {
-        match component {
-            Component::Normal(part) => normalized.push(part),
-            _ => return Err(Error::BadRequest("invalid asset path".to_string())),
-        }
-    }
-    if normalized
-        .components()
-        .any(|part| part.as_os_str() == ".tansu")
-    {
-        return Err(Error::BadRequest("invalid asset path".to_string()));
-    }
-    Ok(normalized)
 }
 
 fn is_unique_violation(error: &rusqlite::Error) -> bool {
@@ -3274,6 +3279,104 @@ pub(crate) mod tests {
         crate::failure_point::inject(crate::failure_point::FailurePoint::BeforeEventPublish);
         let opened = vault.v2_open_note(&note_id).unwrap();
         assert_eq!(opened.content, "# Beans\n\nnebula\n");
+    }
+
+    #[test]
+    fn an_unreadable_note_does_not_hide_the_outside_edits_of_the_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let (config, vault) = reopenable_vault(&[("edited.md", b"# Edited\n"), ("locked.md", b"# Locked\n")]);
+        drop(vault);
+        fs::write(config.path.join("edited.md"), "# Edited\n\nquasar\n").unwrap();
+        let locked = config.path.join("locked.md");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&locked).is_ok() {
+            return;
+        }
+        let vault = VaultRuntime::open(0, &config, LogHub::new(crate::logging::LogMode::Off)).unwrap();
+        let found = vault
+            .v2_search(V2SearchRequest {
+                query: "quasar".to_string(),
+                mode: V2SearchMode::Default,
+                limit: 10,
+                overlays: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(found.hits.iter().map(|hit| hit.path.as_str()).collect::<Vec<_>>(), ["edited.md"]);
+        let bootstrap = vault.v2_vault_bootstrap().unwrap();
+        assert!(!bootstrap.search_status.degraded);
+        assert_eq!(bootstrap.skipped_entries.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["locked.md"]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    #[test]
+    fn clients_hear_once_that_search_fell_behind_and_once_that_it_caught_up() {
+        let vault = test_vault_with_note("beans.md", "# Beans\n");
+        let announced = || {
+            vault
+                .subscribe_v2_events(Some(0))
+                .unwrap()
+                .replay
+                .iter()
+                .map(|event| (event.payload["update"]["kind"].clone(), event.payload["update"]["degraded"].clone()))
+                .collect::<Vec<_>>()
+        };
+        let changed = |degraded: bool| (deser_value::value!("searchChanged"), deser_value::value!(degraded));
+        let blocker = vault.state_root.join("search.rebuild");
+        fs::write(&blocker, "not a directory").unwrap();
+        vault.search.lock().unwrap().mark_needs_reconciliation(false);
+        assert!(!vault.run_search_job(SearchJob::Rebuild));
+        assert!(!vault.run_search_job(SearchJob::Rebuild));
+        assert_eq!(announced(), [changed(true)]);
+        fs::remove_file(&blocker).unwrap();
+        assert!(vault.run_search_job(SearchJob::Rebuild));
+        assert!(vault.run_search_job(SearchJob::Rebuild));
+        assert_eq!(announced(), [changed(true), changed(false)]);
+    }
+
+    #[test]
+    fn a_failing_rebuild_waits_longer_each_time_until_one_succeeds() {
+        let start = Instant::now();
+        let mut schedule = RebuildSchedule::new(start);
+        assert!(schedule.is_due(start));
+        let mut waits = Vec::new();
+        for _ in 0..11 {
+            schedule.record_failure(start);
+            let wait = schedule.not_before - start;
+            assert!(!schedule.is_due(start + wait - Duration::from_millis(1)));
+            assert!(schedule.is_due(start + wait));
+            waits.push(wait.as_secs());
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
+        schedule.record_success();
+        schedule.record_failure(start);
+        assert_eq!(schedule.not_before - start, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_search_that_waits_for_the_index_does_not_hold_up_the_vault() {
+        let vault = Arc::new(test_vault_with_note("beans.md", "# Beans\n"));
+        let rebuilding = vault.search.lock().unwrap();
+        let searching = Arc::clone(&vault);
+        let search = std::thread::spawn(move || {
+            searching.v2_search(V2SearchRequest {
+                query: "beans".to_string(),
+                mode: V2SearchMode::Default,
+                limit: 10,
+                overlays: Vec::new(),
+            })
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let (sender, receiver) = mpsc::channel();
+        let listing = Arc::clone(&vault);
+        let lister = std::thread::spawn(move || {
+            listing.enqueue_search(SearchJob::Rebuild);
+            let _ = sender.send(listing.v2_notes().unwrap().len());
+        });
+        let listed = receiver.recv_timeout(Duration::from_secs(5));
+        drop(rebuilding);
+        lister.join().unwrap();
+        assert_eq!(listed, Ok(1));
+        assert_eq!(search.join().unwrap().unwrap().hits.len(), 1);
     }
 
     #[test]

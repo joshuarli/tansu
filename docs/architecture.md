@@ -234,6 +234,10 @@ these rules to the remaining notes:
   whose file or folder is skipped is left unchanged, never tombstoned, and the
   next pass reads it again. An unreadable vault root still fails the vault.
 
+The search index leaves out a note whose snapshot and file cannot be read, and logs it. When
+a rebuild fails, the worker tries again after 1 second, and doubles the wait up to 5 minutes.
+A running rebuild does not hold up writes to the vault, nor does a search that waits for it.
+
 Title, mtime, filename similarity, and fuzzy content matching do not preserve
 identity.
 
