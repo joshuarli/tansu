@@ -65,12 +65,13 @@ describe("v2 API client", () => {
         calls.push({ path: String(input), init: init ?? {} });
         return jsonResponse(calls.length === 1
           ? { ceremonyId: "enrollment-1", expiresAt: 10, publicKey: {} }
-          : { ok: true });
+          : { ok: true, csrfToken: null });
       }) as typeof fetch,
     });
 
     try {
       await api.auth.beginEnrollment();
+      await api.auth.finishEnrollment("enrollment-1", { id: "registration" });
       await api.auth.logout();
     } finally {
       if (previous === undefined) delete (globalThis as { document?: unknown }).document;
@@ -79,10 +80,11 @@ describe("v2 API client", () => {
 
     expect(calls.map(({ path }) => path)).toStrictEqual([
       "/api/v2/auth/enrollment/options",
+      "/api/v2/auth/enrollment/finish",
       "/api/v2/auth/logout",
     ]);
-    expect(new Headers(at(calls, 0).init.headers).get("X-Tansu-CSRF")).toBe("csrf-token");
-    expect(new Headers(at(calls, 1).init.headers).get("X-Tansu-CSRF")).toBe("csrf-token");
+    expect(calls.map(({ init }) => new Headers(init.headers).get("X-Tansu-CSRF")))
+      .toStrictEqual(["csrf-token", "csrf-token", "csrf-token"]);
     expect(JSON.parse(String(at(calls, 0).init.body))).toStrictEqual({});
   });
 
