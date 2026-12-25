@@ -8,7 +8,7 @@ rejected permanently. Tansu is for personal notes.
 Generated summaries, vault chat, and synthesized answers are rejected. Models
 may only enrich saved items and interpret queries, and every clue or result
 they produce shows its source material. Tansu ships no model yet. The
-[roadmap](roadmap.md) plans enrichment in phase 3.
+[roadmap](roadmap.md#phase-3-vague-search) plans enrichment.
 
 Automatic related-note recommendations are rejected, even if implemented
 without AI. These features make the app infer what matters to the user through

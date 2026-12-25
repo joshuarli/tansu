@@ -23,8 +23,8 @@ live in the tenant blob store; the vault `z-images/` file is the materialized mi
 
 One server process owns a vault root at a time. Startup locks each opened root
 through reconciliation and runtime shutdown. A vault that fails to open remains
-listed as degraded while other vaults stay available. Previews are derived from
-live notes and files in `src/links.rs`.
+listed as degraded while other vaults stay available. A note
+preview is derived from the note's canonical snapshot.
 
 ## Server runtime
 
@@ -112,6 +112,11 @@ copy from another client is superseded. See
 writes notes through it. An edit is stored locally first, and the engine sends it when
 it can reach the server.
 
+The server gives every change its order, and there is no CRDT. A CRDT would merge
+overlapping edits silently and often interleave their text, and its strengths, merging
+without a server and live multiplayer, do not apply to one person. Edits to different
+text merge, and overlapping edits become a conflict draft.
+
 - `note.ts` holds the rules as a pure function from a note and an event to its next
   state. It does no I/O, so the model check runs the same code as the browser.
 - `store.ts` names the durable state. Notes and the texts they refer to change in one
@@ -123,7 +128,8 @@ it can reach the server.
   The tabs of a browser share it. Stored records are not validated when read, so a change
   to their shape needs a new database version.
 - `local-vault.ts` answers the app's note requests from the copy and reports what sync
-  finds as events. Search, revisions, assets, and settings still go to the server. When
+  finds as events. Search asks the server first and falls back to the copy. Revisions,
+  assets, and settings always go to the server. When
   the browser's storage fails, notes do too, until the vault is opened again.
 
 A request is stored with its mutation ID before it is sent, and repeated unchanged
@@ -168,9 +174,13 @@ development builds do not register it.
 `known-vaults.ts` remembers the server's vault list in `localStorage`, so the page knows
 which local copy to open. It forgets the list when the server refuses the session and at
 sign-out. A browser with no remembered list needs the server to open notes. Image files
-and search always need it.
+always need it.
 
-## Imports from clients
+## Items and imports
+
+Every note row has an item kind and provenance: source, external ID, capture time, and
+original URL. `note` is the only kind in use. Raw content is stored apart from any distilled
+form.
 
 The server fetches no web pages. A saved link waits in the vault catalog until the
 browser extension claims it, fetches it, and uploads one item, as the
@@ -181,6 +191,14 @@ The catalog keeps the hash of the last imported content on each imported note. A
 repeated import overwrites the note only while its content still has that hash.
 Provenance stays on a deleted note, so a repeated import finds the tombstone and
 leaves it deleted.
+
+## Transfers
+
+`tansu transfer canonical-export` writes a tenant as a deterministic manifest plus blobs:
+items, revisions, conflict drafts, assets, and settings. Exporting, importing into an empty
+tenant, and exporting again gives identical bytes, so a backup is checked by comparing two
+exports. `markdown-export` writes Markdown files with a manifest beside them that keeps
+identity.
 
 ## Import reconciliation
 
@@ -200,7 +218,8 @@ these rules to the remaining notes:
   becomes a tombstone when its snapshot is valid. The snapshot stays. A
   completed create, save, rename, or import does not recreate the file.
   Unfinished materialization is recovered from pending mutation state before
-  reconciliation.
+  reconciliation. An empty or missing vault root counts as every file missing, so
+  opening one deletes every note in the vault.
 - A moved-and-edited file becomes a delete plus a new note.
 - Invalid UTF-8, case collisions, corrupt or missing snapshots, and catalog/file
   mismatches become unresolved state.

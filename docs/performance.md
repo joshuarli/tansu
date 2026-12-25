@@ -2,8 +2,7 @@
 
 The server owns durable vault state and search. Browser caches are disposable;
 editor snapshots and recovery checkpoints are described in
-[Architecture](architecture.md) and [Editor](editor.md). Benchmark targets and
-the recorded result are below.
+[Architecture](architecture.md) and [Editor](editor.md).
 
 The vault calls the search service directly while holding its search mutex.
 A rebuild reads the canonical notes one at a time into a new index beside the
@@ -109,43 +108,10 @@ Instruments Allocations template (`xctrace`) on macOS. These tools are not
 run by the repository's checks. Profile a release build, and record the profiler
 output with the run context above.
 
-## Recorded results
+## Search latency
 
-On 2026-10-14, the corrected search-to-painted benchmark measured the original
-Rust path at 743.4 ms median and 769.2 ms p95. The optimized path measured
-44.9 ms median and 51.7 ms p95. The earlier `chromium.search` result measured
-the API request, not painted results. API p95 fell from 781 ms to 31.02 ms.
-The idle-host `make bench` gate passed its 100 ms search-to-painted target.
-
-On 2026-10-23, five interleaved pairs of release server binaries on macOS and
-Chromium measured `searchPainted` at 46.5 ms median (46.2–47.1) with the inner
-worker and 46.3 ms (46.2–46.5) with direct calls. Each side had one measured
-run after two warmups per pair, and every run passed both load gates. The
-end-to-end latency difference is within the observed spread. `/search` measured
-1.16 ms median (1.07–1.69) and 1.01 ms (0.93–1.11), respectively; those ranges
-overlap. Median server RSS fell from 59,146,240 bytes (56,918,016–61,227,008)
-to 52,068,352 bytes (51,281,920–53,264,384). The release server binary fell
-from 8,771,904 to 8,704,800 bytes.
-
-On 2026-12-23, the release build ran the startup, editor, save and search
-workloads with 21,000 added notes, and again without them, ten runs each. The
-host was busy (1-minute load 27–54), so the 100 ms gate is deferred. The slowest
-runs were over 100 ms at both sizes in Chromium, and only without the added
-notes in WebKit.
-
-| Median | 21,000 added notes | Fixture only |
-| --- | ---: | ---: |
-| `chromium.searchPainted` | 97 ms | 77 ms |
-| `webkit.searchPainted` | 66 ms | 59 ms |
-| `webkit.searchApi` | 2.6 ms | 1.1 ms |
-| `webkit.editSave` | 105 ms | 99 ms |
-
-On the same day, one run each of the server alone with 21,000 notes compared the
-code before and after these changes. A search fell from 39–43 ms to 2–6 ms, the
-vault bootstrap from 434 ms to 52–59 ms, server CPU time for 30 small saves from
-36 s to 0.6 s, and the index directory from 501 MB to 69 MB.
-
-On 2026-10-23, five baseline reloads with 96 cold wiki images and four
-concurrent requests first requested a restored-viewport image in round 21 or 22.
-Five reloads with visible-image priority requested one in round 1. This compares
-request order, not full image-load time.
+`make bench` fails when the 95th percentile of search-to-painted time reaches 100 ms
+(`bench/budgets.json`). The time from a key
+press to painted results includes the browser's work, so an API-only measurement
+understates it. On a vault with 21,000 added notes the server answered a search in a few
+milliseconds, and most of the painted time was the browser's.

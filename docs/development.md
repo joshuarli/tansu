@@ -82,8 +82,7 @@ Run `make clean` to remove this checkout’s Cargo and frontend build output (`.
 `pnpm run build` creates fingerprinted frontend assets and a manifest under
 `web/dist/`. Cargo embeds those assets; run the frontend build before invoking
 Cargo directly. `make types` generates `web/ts/types.generated.ts` from
-`crates/tansu-api-types/src/lib.rs`; do not edit the generated file. The dev setup also
-generates ignored bindings under `bindings/`.
+`crates/tansu-api-types/src/lib.rs`; do not edit the generated file.
 
 Build Linux musl binaries with Docker:
 

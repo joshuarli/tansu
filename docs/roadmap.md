@@ -7,14 +7,14 @@ recover the right item from whatever fragments you remember.
 Tansu becomes useful to its owner first, then opens to other people. The rest of
 the work runs in this order, which differs from the phase numbers:
 
-1. Phase 5, the sync engine.
-2. The parts of phase 7 that serve the owner's own notes: restore drills, and
+1. The parts of phase 7 that serve the owner's own notes: restore drills, and
    search speed at ten times the vault's size.
-3. Phase 8, the recall UI, with the owner at a screen.
-4. Phase 6 and the rest of phase 7, which open Tansu to other people.
+2. Phase 8, the recall UI, with the owner at a screen.
+3. Phase 6 and the rest of phase 7, which open Tansu to other people.
 
 Only phase 8 needs visual review. Bounded follow-ups are in [TODO.md](../TODO.md).
-Add a **Status** section here when a phase starts.
+Add a **Status** section here when a phase starts. The storage engine and the sync engine
+are built; [Architecture](architecture.md) describes them.
 
 Native mobile clients, packaged desktop apps, and voice input are out of scope.
 Tansu is a web app.
@@ -42,9 +42,8 @@ decision lands, except the single-person rule, which holds now.
    and overlapping edits become a visible conflict draft. A CRDT would merge
    overlapping edits silently and often interleave the text. Its strengths,
    serverless merging and live multiplayer, do not apply to one person.
-5. **Item model in phase 1.** The new storage engine is designed with item kinds
-   and provenance from the start, because migrating to them later costs more.
-   Phase 1 adds the schema and identity only, with no connectors.
+5. **Item model.** The storage engine has item kinds and provenance from the
+   start, because migrating to them later costs more.
 6. **Privacy.** The server can read tenant data. Each tenant's data is encrypted
    at rest with keys the service holds, so search and enrichment run on the
    server. Operator access to tenant content is restricted and audited.
@@ -62,51 +61,6 @@ decision lands, except the single-person rule, which holds now.
     all importing from websites. The server runs no connectors.
 11. **Imports are their own notes.** Each imported item becomes one new note. An
     import never edits or merges into an existing note.
-
-## Phase 1: Hosted storage and item model
-
-Build one storage engine that serves many tenants and many kinds of item.
-
-### Status
-
-Landed 2026-12-14 as a hard cutover; pre-Phase-1 state is not read:
-
-- One tenant directory (`tenants/<tenantId>/`) holds per-vault catalogs,
-  snapshots, and search indexes under `vaults/<vaultId>/`, shared
-  content-addressed `blobs/`, and `auth/`. Self-hosting runs the one tenant;
-  per-vault catalog files live inside the directory, and a single tenant
-  catalog file arrives with the Phase 6 registry.
-- The notes table carries item kind, provenance (source, external ID, capture
-  time, original URL), and a distilled-form reference. Kinds beyond `note`
-  are schema and identity only in this phase, with no connectors.
-- Image bytes live in tenant blobs keyed by BLAKE3 hash; `z-images/` files
-  are materialized mirrors.
-- There is no watcher. Startup import and per-note boundary checks import
-  external files; note reads serve catalog snapshots.
-- `tansu transfer canonical-export|canonical-import` writes a deterministic
-  manifest plus blobs (items, revisions, conflict drafts, assets, settings);
-  `markdown-export|markdown-import` writes Markdown with a sidecar manifest.
-  Transfer tests prove byte-identical canonical re-export after restore and
-  Markdown round trips preserving identity, tags, wikilinks, and images.
-
-- Give each tenant one directory with its own SQLite catalog, snapshots,
-  history, auth state, and search index. The directory is the unit of isolation
-  and backup.
-- Make a note one item kind among several: clipped article, saved post,
-  conversation, transcript, and image. Every item has a durable ID, provenance
-  (source, external ID, capture time, original URL), and raw content stored apart
-  from any distilled form.
-- Move assets from vault-local `z-images/` to tenant-scoped, content-addressed
-  blobs.
-- Import existing vaults and export a tenant to Markdown.
-- Define a canonical state export for a tenant: items, history, assets, and
-  settings in one deterministic form. Backups and restore drills compare these
-  exports.
-
-Exit: the owner's vault imports with identity, tags, wikilinks, and images
-intact. Export followed by import is lossless. Exporting, restoring into an
-empty tenant, and exporting again produce identical canonical exports. The
-write, snapshot, and conflict contracts in [API](api.md) hold, with tests.
 
 ## Phase 2: Ingestion, end to end
 
@@ -285,47 +239,12 @@ arrive while a desktop browser is open, without duplicates, and resume after a
 restart. A ChatGPT archive imports. A link shared from an iPhone becomes a note
 the next time the desktop browser opens.
 
-## Phase 5: Sync engine
-
-Make offline use and multi-device edits trustworthy.
-
-### Status
-
-Landed 2026-12-23. The [sync engine](architecture.md#sync-engine) keeps every note in the
-browser, queues changes, and merges edits to different text. The page
-[loads offline](architecture.md#loading-the-page-offline). CI checks the merge proof
-and runs the simulation seeds, and a real-browser test edits and reloads with the server
-stopped. After a restore, the web app sends back the writes it still holds. The app shows
-when it is offline and how many notes have changes that the server does not have.
-
-- Treat each tenant as a single writer that assigns each operation a server
-  sequence number. This keeps per-vault mutations serialized. Keep mutation IDs
-  as the idempotency key.
-- Queue create, save, rename, and delete in IndexedDB while offline, cache all
-  note content, and replay on reconnect.
-- Merge concurrent edits to one note three ways at word and character
-  granularity. Overlapping edits produce a conflict draft.
-- Model the protocol (client queue, server log, merge, crash recovery) and
-  check its invariants: no accepted write is lost, replicas converge once
-  traffic stops, and every accepted write has a recoverable snapshot. Use a model
-  checker for the protocol, and prove the merge function's properties in Lean:
-  it never drops either side's non-overlapping edits, and it reports every
-  overlap as a conflict.
-- Start a new epoch when a tenant is restored from backup. A client that sees
-  a new epoch uploads its accepted writes newer than the restored log instead of
-  discarding them, so devices act as a recovery source. Build on the existing
-  `serverInstanceId` and `resyncRequired` events.
-- Add seeded deterministic simulation tests with partitions, crashes at the
-  existing failure points (`src/failure_point.rs`), and clock skew.
-
-Exit: the model checks clean, and the simulation seed corpus passes in CI. Two
-devices that edit offline and reconnect converge without losing an accepted
-write. After a restore, writes held only by a client return to the server.
-
 ## Phase 6: Tenants, accounts, and identity
 
 Serve many users safely.
 
+- Replace the per-vault catalog files in a tenant's directory with one tenant
+  catalog file.
 - Keep tenants in a registry database, because signup creates them at run
   time. Tenant creation rejects a duplicate host and a storage path that
   resolves to another tenant's directory, including through symlinks and hard

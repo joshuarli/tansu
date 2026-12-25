@@ -37,10 +37,9 @@ do not replace Tansu passkey authentication.
 ## Deploy to a remote host
 
 Deploy through IaC from the `iac` checkout. This repository builds the static
-release binary (`make build-linux-musl-x86_64`) and owns the portable app
-contract shipped inside the artifact: `tansu`, `deploy/http-redirect.py`, and
-the OpenRC templates in `deploy/openrc/`. IaC owns the desired state, the
-release selection, and every lifecycle operation:
+release binary (`make build-linux-musl-x86_64`). The artifact holds `tansu` and
+`deploy/http-redirect.py`. IaC owns the desired state, the OpenRC service files,
+the release selection, and every lifecycle operation:
 
 ```sh
 make release
@@ -77,10 +76,6 @@ schema.
 
 ### Host layout
 
-There are no `make deploy` targets and no host or Stats knobs in this
-repository's Makefile. The old `deploy/deploy.sh`, `deploy/deploy-state.sh`,
-`deploy/install.sh`, and their check harnesses are deleted.
-
 The target host must run Alpine with OpenRC (`/sbin/openrc`, `rc-service`,
 `rc-update`), Tailscale, and Python 3. The deployment uses OpenRC only; it
 does not write systemd units.
@@ -90,8 +85,8 @@ The layout is:
 - `/opt/tansu/releases/<release>/tansu` and `http-redirect.py` are immutable.
 - `/opt/tansu/current` is a symlink to the active release.
 - `/etc/init.d/tansu`, `/etc/init.d/tansu-http-redirect`, `/etc/conf.d/tansu`,
-  and `/etc/conf.d/tansu-http-redirect` are the OpenRC service files from
-  `deploy/openrc/`. Both run under `supervise-daemon` as `tansu:tansu`.
+  and `/etc/conf.d/tansu-http-redirect` are the OpenRC service files from the iac
+  workload record. Both services run under `supervise-daemon` as `tansu:tansu`.
 - `/var/lib/tansu` keeps the config, data, and vault.
 
 The app listens on 3001 and the redirect on 3002. By default Tailscale Serve
@@ -101,8 +96,7 @@ the redirect origin is committed IaC config (`TANSU_REDIRECT_ORIGIN`).
 The shared tailnet ingress in `stuff/deploy/openorange` serves
 `tansu.17166969.xyz` from a DNS-only record to the Tailscale address, with
 ACME certificates, and proxies to `127.0.0.1:3001` with the Host unchanged;
-only tailnet devices reach it. The Cloudflare Tunnel that served it publicly
-was retired on 2026-11-14.
+only tailnet devices reach it.
 The RP ID must be exactly the public hostname, so changing it clears existing
 passkeys; back up the auth database first.
 
@@ -179,15 +173,17 @@ file and source it from the unit rather than putting it in that file.
 ### When Stats is unavailable
 
 A note save, search, or health check still succeeds when Stats is down. The
-producer drops events once its bounded queue is full; the drop count is exposed
-through the Tansu telemetry state and is not an application failure. A deploy
+producer drops events once its bounded queue is full; this is not an
+application failure, and the number of dropped events is not reported. A deploy
 whose marker POST fails exits nonzero with the marker still pending:
 `bin/iac status` shows it, and the next deploy retries the same marker id
 after Stats returns. Do not invent a new marker id for a retry. If telemetry is
 not configured, the producer is a no-op and no network request is made.
 
-The deployment initializes SQLite settings for an empty `Personal` vault. Enroll
-the first passkey before editing notes. Stop the service, issue a one-time
+### Enroll the first passkey on the host
+
+On a new host, run `tansu config init` with the authenticated origin before the first
+start; the production workload does not do it. Then enroll the first passkey. Stop the service, issue a one-time
 capability, then start the service again:
 
 ```sh
@@ -245,10 +241,6 @@ backs up the restored database, and confirms that restore rejects a corrupt
 backup. The binary must run on the host, so run the drill on Linux for the musl
 artifact.
 
-On 2026-10-23, `make test-sqlite-static` passed all 33 auth tests on macOS
-arm64 with the downloaded SQLite 3.54.0 archive. `make build-linux-musl-x86_64`
-produced the static release binary. The recovery drill passed against that
-binary in an x86_64 Linux Alpine container, including corrupt-backup rejection.
 Run the drill in a container on macOS:
 
 ```sh
@@ -323,10 +315,11 @@ together from one quiescent point:
 
 The tenant directory is canonical: it holds catalogs, revision snapshots,
 conflict drafts, content-addressed blobs, auth state, and search indexes.
-Vault Markdown and `z-images/` files are materialized mirrors that Tansu can
-rewrite from the catalog. Back up the full `tansu/` data directory and the
-settings database from the same quiescent point; vault mirrors are a
-convenience copy, not a second source of truth. Browser IndexedDB is separate
+Vault Markdown and `z-images/` files are mirrors of it, but a restore needs them too.
+Tansu reads a file missing at startup as a deletion, so **starting the server with an
+empty or missing vault root deletes every note in that vault**. The revisions stay in
+the catalog, but files put back later become new notes. Check that each vault root is
+mounted and filled before you start the server. Browser IndexedDB is separate
 from server state, is not encrypted by Tansu, and is not included in a server
 backup. Browser storage can be cleared or evicted, and a journal checkpoint may
 not include the most recent keystrokes.
@@ -340,7 +333,8 @@ identity and recovery state.
 `iac backup tansu` stops the services, copies the state, and starts them again. Before it
 accepts the copy, it restores the copy to a scratch directory, opens it with the running
 release, and compares its canonical export with one from the live state. A copy that
-differs is refused. The newest 14 backups are kept.
+differs is refused. So is every copy after a vault has held a
+file that is not UTF-8, because the [canonical export fails](migration.md#unresolved-files). The newest 14 backups are kept.
 
 ```sh
 ../iac/bin/iac backup tansu --yes

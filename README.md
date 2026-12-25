@@ -1,7 +1,7 @@
 # Tansu
 
-Tansu stores notes as ordinary Markdown files in configured vaults. It keeps
-the catalog, revision history, search index, and settings in app-managed data.
+Tansu is a local Markdown note app. It keeps notes and their history in its own
+catalog and mirrors each note as an ordinary Markdown file in a configured vault.
 See [Configuration](docs/configuration.md) for storage paths.
 
 ## Get Tansu
