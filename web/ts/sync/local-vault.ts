@@ -12,6 +12,7 @@ import {
   type V2VaultClient,
 } from "../app/v2-api.ts";
 import { readNoteTags } from "../editor/tags.ts";
+import { HASH_PREFIXES } from "../source-hash.ts";
 import type { ClueRequest, SearchHunt, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2NotePrecondition } from "../types.generated.ts";
 import { SyncEngine } from "./engine.ts";
 import type { VaultDetails } from "./indexeddb-store.ts";
@@ -714,7 +715,7 @@ function sameMeta(left: V2NoteMeta | undefined, right: V2NoteMeta): boolean {
 
 /** The disk hash the server gives a text with LF line ends, as every text from the editor has. */
 function predictedDiskHash(sourceHash: string): string {
-  return sourceHash.replace("blake3-v3:", "blake3-v2:");
+  return sourceHash.replace(HASH_PREFIXES.source, HASH_PREFIXES.disk);
 }
 
 /** The title that `extract_title` in `src/tags.rs` gives the note. */

@@ -1,10 +1,8 @@
 import type { HuntNote, HuntQuery, SearchHunt, V2SearchHit } from "../types.generated.ts";
 import { measure, measureCancelled } from "../telemetry/measure.ts";
 
-const MAX_QUERIES = 64;
-const MAX_SHOWN = 20;
-const MAX_JUDGED = 64;
-const MAX_LOOKED = 64;
+/** The most that the server accepts in one hunt. */
+export const HUNT_LIMITS = { queries: 64, shown: 20, judged: 64, looked: 64 } as const;
 
 /** What one search showed. */
 export type ShownNotes = {
@@ -39,19 +37,19 @@ export class SearchHunting {
     const next: HuntQuery = {
       query,
       atMs,
-      shown: noteIds.slice(0, MAX_SHOWN),
-      close: close.slice(-MAX_JUDGED),
-      dropped: dropped.slice(-MAX_JUDGED),
+      shown: noteIds.slice(0, HUNT_LIMITS.shown),
+      close: close.slice(-HUNT_LIMITS.judged),
+      dropped: dropped.slice(-HUNT_LIMITS.judged),
       offline,
     };
     const last = this.queries.at(-1);
     const earlier = last !== undefined && asksTheSame(last, next) ? this.queries.slice(0, -1) : this.queries;
-    this.queries = [...earlier, next].slice(-MAX_QUERIES);
+    this.queries = [...earlier, next].slice(-HUNT_LIMITS.queries);
     this.addedWords = addedWords;
   }
 
   look(noteId: string, atMs: number): void {
-    this.looked = [...this.looked, { noteId, atMs }].slice(-MAX_LOOKED);
+    this.looked = [...this.looked, { noteId, atMs }].slice(-HUNT_LIMITS.looked);
   }
 
   finish(opened: HuntNote | null): SearchHunt {

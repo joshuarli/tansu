@@ -9,7 +9,7 @@ import type { V2MutationOutcome, V2NoteMeta, V2ServerEvent } from "../types.gene
 import { FakeServer, json, meta, soon, until } from "./fake-server.ts";
 import { IndexedDbSyncStore } from "./indexeddb-store.ts";
 import { createLocalApi } from "./local-api.ts";
-import { LocalVault, type TabChannel, titleOf } from "./local-vault.ts";
+import { LocalVault, type TabChannel } from "./local-vault.ts";
 
 const VAULT = { serverInstanceId: serverInstanceId("server-1"), vaultId: vaultId("vault-1") };
 const MUTATION = "11111111-2222-4333-8444-555555555555";
@@ -458,16 +458,5 @@ describe("the offline copy of a vault", () => {
     await sender.close();
     await local.auth.logout();
     await expect(copies()).resolves.toHaveLength(0);
-  });
-});
-
-describe("the title of a note that the server has not seen", () => {
-  it.each([
-    ["a/b.md", "text\n  # First \n# Second", "First"],
-    ["a/b.md", "#not a heading\n# \n", "b"],
-    ["a/ .md", "", "Untitled"],
-    ["a/x.y.md", "", "x.y"],
-  ])("of %s with %j is %s", (path, content, title) => {
-    expect(titleOf(path, content)).toBe(title);
   });
 });

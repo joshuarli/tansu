@@ -1,3 +1,4 @@
+import { HASH_PREFIXES } from "../source-hash.ts";
 import type { V2NoteDocument, V2NoteMeta } from "../types.generated.ts";
 import { ClientStorageFailureError, requestResult, storageFailure, transactionDone } from "./browser-storage.ts";
 import { localDraftId, type DocumentIdentity, type LocalDraftId, type ServerIdentity, type WorkspaceId } from "./identity.ts";
@@ -1140,7 +1141,7 @@ function version(value: unknown, expected: number, name: string): void {
 
 function sourceHash(value: unknown, name: string, family: "source" | "disk"): string {
   const result = text(value, name);
-  const prefix = family === "source" ? "blake3-v3:" : "blake3-v2:";
+  const prefix = HASH_PREFIXES[family];
   if (!new RegExp(`^${prefix}[0-9a-f]{64}$`).test(result)) {
     throw corrupt(`${name} uses an unsupported hash format`);
   }
@@ -1150,7 +1151,7 @@ function sourceHash(value: unknown, name: string, family: "source" | "disk"): st
 function hashVersion(hash: string, value: unknown, family: "source" | "disk"): number {
   const result = safeInteger(value, `${family} hash format version`);
   const expected = family === "source" ? 3 : 2;
-  const prefix = family === "source" ? "blake3-v3:" : "blake3-v2:";
+  const prefix = HASH_PREFIXES[family];
   if (result !== expected || !hash.startsWith(prefix)) {
     throw corrupt(`${family} hash format version does not match its value`);
   }

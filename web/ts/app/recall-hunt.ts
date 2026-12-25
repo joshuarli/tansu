@@ -1,8 +1,7 @@
 import type { ClueCandidate, ClueRequest, ClueResponse, CluePassage } from "../types.generated.ts";
 
-const CANDIDATES = 10;
-const MAX_CLOSE = 8;
-const MAX_DROPPED = 512;
+/** The most that the server accepts in one request. */
+export const CLUE_LIMITS = { candidates: 10, close: 8, dropped: 512 } as const;
 const MAX_FACES = 3;
 const MAX_PICTURES = 4;
 const WORDS_AFTER_FIRST_FACE = 4;
@@ -37,9 +36,9 @@ export function clueRequest(hunt: Hunt): ClueRequest | null {
   if (words.length < 2 && !/\p{Script=Han}/u.test(words)) return null;
   return {
     fragments: [words],
-    close: hunt.close.slice(-MAX_CLOSE).map(({ noteId }) => noteId),
-    dropped: hunt.dropped.slice(-MAX_DROPPED),
-    limit: CANDIDATES,
+    close: hunt.close.slice(-CLUE_LIMITS.close).map(({ noteId }) => noteId),
+    dropped: hunt.dropped.slice(-CLUE_LIMITS.dropped),
+    limit: CLUE_LIMITS.candidates,
   };
 }
 

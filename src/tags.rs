@@ -107,6 +107,24 @@ pub fn extract_title(path: &str, content: &str) -> String {
 mod tests {
     use super::*;
 
+    #[derive(deser::Deserialize)]
+    struct DescriptionCase {
+        path: String,
+        content: String,
+        title: String,
+        tags: Vec<String>,
+    }
+
+    #[test]
+    fn describes_a_note_as_the_browser_does() {
+        let cases: Vec<DescriptionCase> =
+            deser_json::from_str(include_str!("../web/ts/note-description-cases.json")).unwrap();
+        for DescriptionCase { path, content, title, tags } in cases {
+            let parsed = parse_markdown(&path, &content);
+            assert_eq!((parsed.title, parsed.tags), (title, tags), "{path} {content:?}");
+        }
+    }
+
     #[test]
     fn parses_tags_only_frontmatter() {
         let parsed = parse_markdown("x.md", "---\ntags: [one, two]\n---\n# Title\n");

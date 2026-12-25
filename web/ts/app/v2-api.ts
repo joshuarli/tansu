@@ -46,6 +46,8 @@ import type {
   V2VaultBootstrapResponse,
   V2VaultMeta,
 } from "../types.generated.ts";
+import { csrfToken } from "../csrf.ts";
+import { HASH_PREFIXES } from "../source-hash.ts";
 import { TELEMETRY_PATH } from "../telemetry/requests.ts";
 import {
   noteId as toNoteId,
@@ -836,12 +838,8 @@ function csrfHeaders(): Headers {
 
 function readCsrfCookie(): string | null {
   if (typeof document === "undefined") return null;
-  const cookie = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("__Host-tansu_csrf="));
-  if (cookie === undefined) return null;
-  const raw = cookie.slice("__Host-tansu_csrf=".length);
-  if (raw === "") return null;
   try {
-    return decodeURIComponent(raw);
+    return csrfToken(document.cookie);
   } catch {
     throw new V2ProtocolError("CSRF cookie is not valid URL encoding");
   }
@@ -1355,7 +1353,7 @@ function assertMutationIdValue(value: string): void {
 
 function hash(value: unknown, name: string, family: "source" | "disk"): string {
   const result = string(value, name);
-  const prefix = family === "source" ? "blake3-v3:" : "blake3-v2:";
+  const prefix = HASH_PREFIXES[family];
   if (!new RegExp(`^${prefix}[0-9a-f]{64}$`).test(result)) {
     throw new V2ProtocolError(`${name} is not a supported hash`);
   }
@@ -1364,7 +1362,7 @@ function hash(value: unknown, name: string, family: "source" | "disk"): string {
 
 function hashVersion(hash: string, version: number, family: "source" | "disk"): number {
   const expected = family === "source" ? 3 : 2;
-  const prefix = family === "source" ? "blake3-v3:" : "blake3-v2:";
+  const prefix = HASH_PREFIXES[family];
   if (version !== expected || !hash.startsWith(prefix)) {
     throw new V2ProtocolError("Hash format version does not match its value");
   }

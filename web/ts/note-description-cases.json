@@ -1,0 +1,16 @@
+[
+  { "path": "a/b.md", "content": "text\n  # First \n# Second", "title": "First", "tags": [] },
+  { "path": "a/b.md", "content": "#not a heading\n# \n", "title": "b", "tags": [] },
+  { "path": "a/ .md", "content": "", "title": "Untitled", "tags": [] },
+  { "path": "a/x.y.md", "content": "", "title": "x.y", "tags": [] },
+  { "path": "a/b.md", "content": "\ufeff# After a byte order mark\r\n", "title": "After a byte order mark", "tags": [] },
+  { "path": "a/b.md", "content": "---\ntags: [one, \"two\", 'three', ]\n---\n# Title\n", "title": "Title", "tags": ["one","two","three"] },
+  { "path": "a/b.md", "content": "\ufeff---\ntags: one, two\n---\n", "title": "b", "tags": ["one","two"] },
+  { "path": "a/b.md", "content": "---\nauthor: Jane\ntags:\n  - one\n\n  # note\n  - 'two three'\n---\n", "title": "note", "tags": ["one","two three"] },
+  { "path": "a/b.md", "content": "---\r\ntags:\r\n- one\r\n---\r\n# Windows\r\n", "title": "Windows", "tags": [] },
+  { "path": "a/b.md", "content": "---\ntags: [one\n---\n", "title": "b", "tags": [] },
+  { "path": "a/b.md", "content": "---\ntags: one\ntags: two\n---\n", "title": "b", "tags": [] },
+  { "path": "a/b.md", "content": "---\ntags: one\n", "title": "b", "tags": [] },
+  { "path": "a/b.md", "content": " ---\ntags: one\n---\n", "title": "b", "tags": [] },
+  { "path": "a/b.md", "content": "---\ntags:\n  one\n---\n", "title": "b", "tags": [] }
+]
