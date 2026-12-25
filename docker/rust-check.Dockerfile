@@ -29,6 +29,7 @@ RUN case "$TARGETARCH" in \
     && echo "$sum  /tmp/llvm.tar.xz" | sha256sum -c - \
     && tar -xf /tmp/llvm.tar.xz -C /opt \
     && ln -s "/opt/${name}" /opt/llvm \
+    && ln -s /opt/llvm/bin/ld.lld /usr/bin/ld \
     && rm /tmp/llvm.tar.xz \
     && ln -s libgcc_s.so.1 /usr/lib/libgcc_s.so
 
