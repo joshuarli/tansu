@@ -1,11 +1,60 @@
 use stats_producer::ProducerConfig;
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 use tansu::api::handle_v2_api;
 use tansu::api_types::V2NotePrecondition;
 use tansu::app::App;
 use tansu::config::{Config, VaultConfig};
 use tansu::http::HttpRequest;
 use tansu::telemetry::{self, Telemetry};
+
+#[test]
+fn a_server_says_that_events_were_lost_and_how_many() {
+    let root = tempfile::tempdir().unwrap();
+    let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let mut server = Command::new(env!("CARGO_BIN_EXE_tansu"))
+        .args(["--port", &port.to_string()])
+        .env_clear()
+        .envs(["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"].map(|name| (name, root.path())))
+        .env("TANSU_STATS_ENDPOINT", "http://127.0.0.1:1")
+        .env("TANSU_STATS_TOKEN", "test-token")
+        .env("TANSU_STATS_RELEASE", "test-release")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(server.stderr.take().unwrap()).lines().map_while(Result::ok);
+    let (sender, first_line) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut lines = Vec::new();
+        for line in output.by_ref() {
+            let _ = sender.send(());
+            lines.push(line);
+        }
+        lines
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while first_line.recv_timeout(Duration::from_millis(100)).is_err() {
+        assert!(Instant::now() < deadline, "the server reports the first loss");
+        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = write!(stream, "GET /api/v2/app/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+            let _ = stream.read_to_string(&mut String::new());
+        }
+    }
+    let pid = server.id().to_string();
+    assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+    server.wait().unwrap();
+    let lines = reader.join().unwrap();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0], "telemetry: Stats is not receiving every event (timeout_or_network)");
+    let count = lines[1].strip_prefix("telemetry: Stats did not receive ").and_then(|rest| rest.strip_suffix(" events"));
+    assert!(count.unwrap().parse::<u64>().unwrap() > 0, "{lines:?}");
+}
 
 #[test]
 fn a_save_succeeds_when_stats_is_unreachable_and_drops_stay_bounded() {

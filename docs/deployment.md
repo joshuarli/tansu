@@ -174,8 +174,9 @@ file and source it from the unit rather than putting it in that file.
 ### When Stats is unavailable
 
 A note save, search, or health check still succeeds when Stats is down. The
-producer drops events once its bounded queue is full; this is not an
-application failure, and the number of dropped events is not reported. A deploy
+producer drops events once its bounded queue is full or its retries are used up;
+this is not an application failure. The server writes one line to standard error
+when it first loses an event, and one with the number of lost events when it stops. A deploy
 whose marker POST fails exits nonzero with the marker still pending:
 `bin/iac status` shows it, and the next deploy retries the same marker id
 after Stats returns. Do not invent a new marker id for a retry. If telemetry is
