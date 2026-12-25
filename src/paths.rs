@@ -472,7 +472,7 @@ pub fn write_vault_asset_new(root: &Path, name: &str, bytes: &[u8]) -> Result<()
     Ok(())
 }
 
-fn open_vault_file(root: &Path, relative: &Path) -> Result<File> {
+pub(crate) fn open_vault_file(root: &Path, relative: &Path) -> Result<File> {
     let root_fd = openat_path(
         current_directory(),
         root.as_os_str(),

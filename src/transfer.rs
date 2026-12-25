@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -11,7 +11,7 @@ use crate::catalog::{
     AssetRow, Catalog, ExportItemRow, InsertNote, NoteEventRow, ProvenanceRow,
 };
 use crate::config::{
-    ResolvedVault, VaultConfig, ensure_tenant_layout, initialize_state_layout,
+    ResolvedVault, VaultConfig, ensure_tenant_layout, initialize_state_layout, valid_opaque_id,
 };
 use crate::history;
 use crate::{Error, Result};
@@ -141,7 +141,7 @@ fn source_hash_hex(content_hash: &str) -> Result<String> {
     content_hash
         .strip_prefix("blake3-v3:")
         .map(str::to_string)
-        .ok_or_else(|| Error::Internal(format!("unsupported source hash {content_hash}")))
+        .ok_or_else(|| Error::BadRequest(format!("unsupported source hash {content_hash:?}")))
 }
 
 fn catalog_of(vault: &ResolvedVault) -> Result<Catalog> {
@@ -155,17 +155,34 @@ fn write_manifest<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 }
 
 fn read_export_blob(dir: &Path, hash: &str) -> Result<Vec<u8>> {
-    let bytes = fs::read(dir.join("blobs").join(hash))?;
+    let file = crate::paths::open_vault_file(&dir.join("blobs"), Path::new(hash))?;
+    let bytes = crate::paths::read_whole_file(file)?;
     if crate::blobs::hash_of(&bytes) != hash {
         return Err(Error::Internal(format!("export blob {hash} failed integrity check")));
     }
     Ok(bytes)
 }
 
-fn collect_blob(blobs: &mut BTreeMap<String, Vec<u8>>, bytes: Vec<u8>) -> String {
-    let hash = crate::blobs::hash_of(&bytes);
-    blobs.entry(hash.clone()).or_insert(bytes);
-    hash
+struct ExportedBlobs {
+    directory: PathBuf,
+    written: HashSet<String>,
+}
+
+impl ExportedBlobs {
+    fn create(out: &Path) -> Result<Self> {
+        let directory = out.join("blobs");
+        fs::create_dir_all(&directory)?;
+        Ok(Self { directory, written: HashSet::new() })
+    }
+
+    fn add(&mut self, bytes: &[u8]) -> Result<String> {
+        let hash = crate::blobs::hash_of(bytes);
+        if !self.written.contains(&hash) {
+            history::write_bytes_atomic(&self.directory.join(&hash), bytes)?;
+            self.written.insert(hash.clone());
+        }
+        Ok(hash)
+    }
 }
 
 const INVALID_UTF8_PREFIX: &str = "invalid-utf8:";
@@ -187,8 +204,7 @@ fn exported_content(vault: &ResolvedVault, item: &ExportItemRow, hash: &str) -> 
 }
 
 pub fn export_canonical(vaults: &[ResolvedVault], out: &Path) -> Result<()> {
-    fs::create_dir_all(out.join("blobs"))?;
-    let mut blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut blobs = ExportedBlobs::create(out)?;
     let mut exported_vaults = Vec::new();
     for vault in vaults {
         let catalog = catalog_of(vault)?;
@@ -200,7 +216,7 @@ pub fn export_canonical(vaults: &[ResolvedVault], out: &Path) -> Result<()> {
                 if let Some(content_hash) = &event.content_hash
                     && let Some(content) = exported_content(vault, &item, content_hash)?
                 {
-                    collect_blob(&mut blobs, content.into_bytes());
+                    blobs.add(content.as_bytes())?;
                 }
                 revisions.push(CanonicalRevision {
                     event_id: event.event_id,
@@ -213,7 +229,7 @@ pub fn export_canonical(vaults: &[ResolvedVault], out: &Path) -> Result<()> {
                 });
             }
             if let Some(content) = exported_content(vault, &item, &item.content_hash)? {
-                collect_blob(&mut blobs, content.into_bytes());
+                blobs.add(content.as_bytes())?;
             }
             let mut drafts = Vec::new();
             for draft in catalog.conflict_drafts_for(&item.note_id)? {
@@ -223,7 +239,7 @@ pub fn export_canonical(vaults: &[ResolvedVault], out: &Path) -> Result<()> {
                     draft.draft_id,
                     &draft.content_hash,
                 )?;
-                collect_blob(&mut blobs, content.into_bytes());
+                blobs.add(content.as_bytes())?;
                 drafts.push(CanonicalDraft {
                     draft_id: draft.draft_id,
                     base_seq: draft.base_seq,
@@ -234,7 +250,7 @@ pub fn export_canonical(vaults: &[ResolvedVault], out: &Path) -> Result<()> {
             }
             let visible_blob = match fs::read(crate::paths::visible_path(&vault.path, &item.path)) {
                 Ok(bytes) if tansu_note_core::disk_hash(&bytes) == item.visible_hash => {
-                    Some(collect_blob(&mut blobs, bytes))
+                    Some(blobs.add(&bytes)?)
                 }
                 _ => None,
             };
@@ -263,7 +279,7 @@ pub fn export_canonical(vaults: &[ResolvedVault], out: &Path) -> Result<()> {
         for asset in catalog.all_assets()? {
             let bytes = crate::blobs::get(&blob_root, &asset.blob_hash)
                 .or_else(|_| fs::read(crate::paths::visible_path(&vault.path, &asset.name)))?;
-            collect_blob(&mut blobs, bytes);
+            blobs.add(&bytes)?;
             assets.push(CanonicalAsset {
                 name: asset.name,
                 blob_hash: asset.blob_hash,
@@ -279,9 +295,6 @@ pub fn export_canonical(vaults: &[ResolvedVault], out: &Path) -> Result<()> {
             assets,
         });
     }
-    for (hash, bytes) in &blobs {
-        history::write_bytes_atomic(&out.join("blobs").join(hash), bytes)?;
-    }
     write_manifest(
         &out.join("manifest.json"),
         &CanonicalExport {
@@ -290,6 +303,41 @@ pub fn export_canonical(vaults: &[ResolvedVault], out: &Path) -> Result<()> {
             vaults: exported_vaults,
         },
     )
+}
+
+/// Refuses a vault that the import could not finish. Every name that becomes a file path must stay
+/// inside its directory.
+fn require_importable(vault: &CanonicalVault) -> Result<()> {
+    if !valid_opaque_id(&vault.vault_id) {
+        return Err(Error::BadRequest(format!("invalid vault ID in export: {:?}", vault.vault_id)));
+    }
+    ValidatedSettings::try_from(vault.settings.clone())
+        .map_err(|error| Error::BadRequest(error.to_string()))?;
+    let require_hash = |hash: &str| match crate::blobs::is_hash(hash) {
+        true => Ok(()),
+        false => Err(Error::BadRequest(format!("invalid content hash in export: {hash:?}"))),
+    };
+    for item in &vault.items {
+        history::validate_note_id(&item.note_id)?;
+        crate::paths::normalize_note_path(&item.path)
+            .map_err(|_| Error::BadRequest(format!("invalid note path in export: {:?}", item.path)))?;
+        let revisions = item.revisions.iter().filter_map(|revision| revision.content_hash.as_ref());
+        for content_hash in revisions.chain([&item.content_hash]) {
+            if !content_hash.starts_with(INVALID_UTF8_PREFIX) {
+                require_hash(&source_hash_hex(content_hash)?)?;
+            }
+        }
+        for draft in &item.conflict_drafts {
+            require_hash(&source_hash_hex(&draft.content_hash)?)?;
+        }
+        item.visible_blob.as_deref().map_or(Ok(()), require_hash)?;
+    }
+    for asset in &vault.assets {
+        require_hash(&asset.blob_hash)?;
+        crate::paths::normalize_asset_path(&asset.name)
+            .map_err(|_| Error::BadRequest(format!("invalid asset name in export: {:?}", asset.name)))?;
+    }
+    Ok(())
 }
 
 pub fn import_canonical(
@@ -302,6 +350,7 @@ pub fn import_canonical(
     if manifest.format != CANONICAL_FORMAT || manifest.version != FORMAT_VERSION {
         return Err(Error::BadRequest("unsupported canonical export format".to_string()));
     }
+    manifest.vaults.iter().try_for_each(require_importable)?;
     let tenant = ensure_tenant_layout(data_root)?;
     let mut mappings: HashMap<String, String> = HashMap::new();
     let mut configs = Vec::new();
@@ -450,7 +499,7 @@ fn import_canonical_vault(src: &Path, vault: &ResolvedVault, state: &CanonicalVa
         )?;
         if let Some(visible_blob) = &item.visible_blob {
             let bytes = read_export_blob(src, visible_blob)?;
-            let target = crate::paths::visible_path(&vault.path, &item.path);
+            let target = crate::paths::checked_visible_path(&vault.path, &item.path)?;
             history::write_bytes_atomic(&target, &bytes)?;
         } else if !item.tombstoned && item.unresolved_reason.is_none() {
             let content = history::read_snapshot(
@@ -458,7 +507,7 @@ fn import_canonical_vault(src: &Path, vault: &ResolvedVault, state: &CanonicalVa
                 &item.note_id,
                 &item.content_hash,
             )?;
-            let target = crate::paths::visible_path(&vault.path, &item.path);
+            let target = crate::paths::checked_visible_path(&vault.path, &item.path)?;
             history::write_bytes_atomic(&target, content.as_bytes())?;
         }
     }
@@ -926,6 +975,53 @@ mod tests {
         );
         assert_eq!(blob_names(&first), blob_names(&second));
         assert_eq!(fs::read(restored[0].path.join("latin.md")).unwrap(), b"caf\xe9\n");
+    }
+
+    #[test]
+    fn an_import_refuses_names_that_leave_the_vault_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        let vault = resolved_vault(&dir.path().join("data"), &root, "Main");
+        fs::create_dir_all(root.join("z-images")).unwrap();
+        fs::write(root.join("note.md"), "# Note\n").unwrap();
+        fs::write(root.join("z-images/pic.webp"), "image").unwrap();
+        let mut catalog = catalog_of(&vault).unwrap();
+        crate::reconcile::reconcile_vault(&root, &vault.state_path, &mut catalog, &[]).unwrap();
+        let blob = crate::blobs::put(&blob_root_of(&vault), b"image").unwrap();
+        catalog.put_asset("z-images/pic.webp", &blob, "image/webp").unwrap();
+        drop(catalog);
+        let export = dir.path().join("export");
+        export_canonical(&[vault], &export).unwrap();
+        let manifest: CanonicalExport =
+            deser_json::from_slice(&fs::read(export.join("manifest.json")).unwrap()).unwrap();
+        let edits: [fn(&mut CanonicalVault); 9] = [
+            |vault| vault.vault_id = "../escaped".to_string(),
+            |vault| vault.items[0].path = "../escaped.md".to_string(),
+            |vault| vault.assets[0].name = "../escaped.webp".to_string(),
+            |vault| vault.assets[0].name = "/escaped.webp".to_string(),
+            |vault| vault.assets[0].blob_hash = "/dev/zero".to_string(),
+            |vault| vault.items[0].note_id = "../escaped".to_string(),
+            |vault| vault.items[0].visible_blob = Some("/dev/zero".to_string()),
+            |vault| vault.items[0].content_hash = "blake3-v3:../../manifest.json".to_string(),
+            |vault| vault.items[0].revisions[0].content_hash = Some("unknown".to_string()),
+        ];
+        for (index, change) in edits.into_iter().enumerate() {
+            let mut edited = manifest.clone();
+            change(&mut edited.vaults[0]);
+            write_manifest(&export.join("manifest.json"), &edited).unwrap();
+            let target = dir.path().join(format!("target-{index}"));
+            let imported = import_canonical(&target.join("data"), &export, &target.join("vaults"));
+            assert!(matches!(imported, Err(Error::BadRequest(_))), "{index}");
+            assert!(!target.exists(), "{index}");
+        }
+        write_manifest(&export.join("manifest.json"), &manifest).unwrap();
+        let blob = export.join("blobs").join(&manifest.vaults[0].assets[0].blob_hash);
+        fs::rename(&blob, export.join("moved")).unwrap();
+        std::os::unix::fs::symlink(export.join("moved"), &blob).unwrap();
+        assert!(import_canonical(&dir.path().join("data3"), &export, &dir.path().join("vaults3")).is_err());
+        fs::rename(export.join("moved"), &blob).unwrap();
+        let restored = import_canonical(&dir.path().join("data2"), &export, &dir.path().join("vaults2")).unwrap();
+        assert_eq!(fs::read(restored[0].path.join("z-images/pic.webp")).unwrap(), b"image");
     }
 
     #[test]
