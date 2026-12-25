@@ -40,7 +40,7 @@ tagged `acceptance:`. Set `ACCEPTANCE_BROWSER=webkit` to use WebKit. Set
 The server runs from an isolated working directory with an empty `PATH` and
 isolated home directories. The integration suite uses fixtures under
 `.work/tmp/`. To exercise a release binary, build the frontend with
-`pnpm run build`, build the server with
+`TANSU_RELEASE=0000000e2e00 pnpm run build`, build the server with
 `cargo build --locked --release --bin tansu`, then run
 `make test-acceptance ACCEPTANCE_SERVER_BINARY=target/release/tansu`.
 

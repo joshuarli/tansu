@@ -127,7 +127,7 @@ jobs:
           TMPDIR: ${{ github.workspace }}/.work/tmp
 
       - name: Build the development frontend
-        run: pnpm run build:dev
+        run: pnpm run build:e2e
 
       - name: Build e2e and sync server binaries
         run: make build-e2e-server
