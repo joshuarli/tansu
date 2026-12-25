@@ -2,6 +2,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use deser_value::{Value, value};
@@ -25,6 +26,19 @@ fn tansu(root: &Path) -> Command {
     command
 }
 
+// An ephemeral port is free for the next bind or connect until the server takes it, so a
+// parallel test could receive the same one and talk to the wrong server.
+fn unused_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let first = 20_000 + (std::process::id() % 1_000) as u16 * 10;
+    loop {
+        let port = first + NEXT.fetch_add(1, Ordering::Relaxed);
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 fn stdout(output: Output) -> String {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8(output.stdout).unwrap()
@@ -37,7 +51,7 @@ impl Server {
         std::fs::create_dir(&notes).unwrap();
         std::fs::write(notes.join("butter.md"), "# Cultured Butter\n\nCream and time.\n").unwrap();
         stdout(tansu(root.path()).args(["config", "init", "--vault", "Notes"]).arg(&notes).output().unwrap());
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = unused_port();
         let child = tansu(root.path())
             .args(["--port", &port.to_string()])
             .stdout(Stdio::null())
@@ -291,7 +305,8 @@ fn mcp_answers_the_handshake_and_reports_protocol_errors() {
             "params": { "protocolVersion": asked, "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } },
         });
         let (status, body) = server.call(&agent, "POST", mcp, &hello);
-        assert_eq!((status, text(&body["result"]["protocolVersion"]).as_str()), (200, answered));
+        assert_eq!(status, 200, "{body:?}");
+        assert_eq!(text(&body["result"]["protocolVersion"]), answered);
         assert_eq!(text(&body["id"]), "a");
     }
     let ready = value!({ "jsonrpc": "2.0", "method": "notifications/initialized" });

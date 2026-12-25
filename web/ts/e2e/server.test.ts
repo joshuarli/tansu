@@ -491,7 +491,7 @@ describe("real server harness", () => {
     await openSearchNote(page, "One");
     await expect(page.locator(".workspace > .toolbar").count()).resolves.toBe(0);
     await expect(page.locator(".selection-toolbar").count()).resolves.toBe(1);
-    await expect(page.locator(".selection-toolbar").isVisible()).resolves.toBeTruthy();
+    await expect.poll(() => page.locator(".selection-toolbar").isVisible()).toBe(true);
     await expect(page.locator(".section-title", { hasText: "Notes" }).count()).resolves.toBe(0);
     await expect(page.locator(".sidebar").count()).resolves.toBe(0);
     await expect(
