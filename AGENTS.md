@@ -34,6 +34,7 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 - Loupe browser extension: [Loupe](docs/loupe.md)
 - Security and deployment: [security](docs/security.md), [deployment](docs/deployment.md)
 - Logging: [logging](docs/logging.md)
+- Measurements, targets and the daily report: [observability](docs/observability.md)
 - Product scope: [product scope](docs/product-backlog.md)
 
 ## Verification
@@ -50,6 +51,7 @@ The roadmap, [docs/roadmap.md](docs/roadmap.md), holds current and future work.
 - Search query and indexing: `crates/tansu-search/src/search.rs` tests; index failure isolation: `src/vault.rs` tests.
 - Editor behavior: `web/ts/editor/tests/`; Loupe reader: `extension-loupe/test/` and `make test-loupe-browser`; saving from the browser: `joshuarli/extensions`.
 - Configuration and history formats: `src/config.rs` and `src/history.rs` tests; complete format compatibility: none.
+- Telemetry and what it may never contain: `tests/telemetry.rs` and `web/ts/telemetry/` tests.
 - Performance: `make bench` runs the integrated Chromium workload with warmups and five runs.
 - Components: application and integration tests (`src/`, `tests/`); shared crates (`crates/`); editor (`web/ts/editor/` excluding vendor); web application (`web/ts/app/`, `app.ts` and its test); other web UI and e2e; Loupe; scripts, bench, deployment, containers and build configuration.
 - Vendored: Atomic Editor, https://github.com/kenforthewin/atomic-editor at `b6ed65f01bde4510031bc7a495520bc1a7688c66`; jSquash WebP, https://github.com/jamsinclair/jSquash, reference 1.5.0 (original import revision unknown); Tantivy, https://github.com/quickwit-oss/tantivy, 0.27.0. See each `UPSTREAM.md`.

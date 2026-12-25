@@ -11,6 +11,10 @@ export type Hunt = {
   words: string;
   close: { noteId: string; title: string }[];
   dropped: string[];
+  /** Null until something is typed. */
+  startedAtMs: number | null;
+  /** How many suggested words were tapped. */
+  addedWords: number;
 };
 
 export type Scrap = { note: ClueCandidate; picture: CluePassage | null };
@@ -24,7 +28,7 @@ export type Wall = {
 };
 
 export function newHunt(): Hunt {
-  return { words: "", close: [], dropped: [] };
+  return { words: "", close: [], dropped: [], startedAtMs: null, addedWords: 0 };
 }
 
 /** Null until enough is typed to look for: two characters, or one that is a word by itself. */

@@ -1,15 +1,27 @@
-import { serverInstanceId, vaultId } from "../app/identity.ts";
-import type { V2ApiClient } from "../app/v2-api.ts";
+import { type ServerIdentity, serverInstanceId, vaultId } from "../app/identity.ts";
+import { Outbox } from "../app/outbox.ts";
+import { type V2ApiClient, V2ApiError } from "../app/v2-api.ts";
 import { deleteSentCopies, IndexedDbSyncStore } from "./indexeddb-store.ts";
 import { forgetVaults, listVaults } from "./known-vaults.ts";
 import { LocalVault, type TabChannel } from "./local-vault.ts";
+import type { SearchHunt } from "../types.generated.ts";
+
+const MAX_WAITING_HUNTS = 200;
 
 /**
  * Puts the offline copies of this browser between the web app and the server. Logging out deletes
- * every copy whose changes have all reached the server.
+ * every copy whose changes have all reached the server, and the searches that wait for the journal.
  */
 export function createLocalApi(network: V2ApiClient): V2ApiClient {
   const vaults = new Map<string, LocalVault>();
+  const hunts = new Outbox<{ vault: ServerIdentity; hunt: SearchHunt }>({
+    name: "tansu-hunts",
+    limit: MAX_WAITING_HUNTS,
+    batch: 1,
+    deliver: async (items) => {
+      for (const { vault, hunt } of items) await sendHunt(network, vault, hunt);
+    },
+  });
   return {
     ...network,
     bootstrap: (signal) => listVaults(network.bootstrap, signal),
@@ -20,7 +32,7 @@ export function createLocalApi(network: V2ApiClient): V2ApiClient {
         forgetVaults();
         await Promise.all([...vaults.values()].map((vault) => vault.close()));
         vaults.clear();
-        await deleteSentCopies();
+        await Promise.all([deleteSentCopies(), hunts.clear()]);
       },
     },
     forVault: (server, vault) => {
@@ -36,11 +48,22 @@ export function createLocalApi(network: V2ApiClient): V2ApiClient {
         wait,
         newId: () => crypto.randomUUID().replaceAll("-", ""),
         now: Date.now,
+        keepHunt: (hunt) => hunts.add({ vault: identity, hunt }),
       });
       vaults.set(store.name, opened);
       return opened.client;
     },
   };
+}
+
+/** A hunt that the server can never take, because its vault is gone or its format is old, is let go. */
+async function sendHunt(network: V2ApiClient, { serverInstanceId: server, vaultId: vault }: ServerIdentity, hunt: SearchHunt): Promise<void> {
+  try {
+    await network.forVault(server, vault).recordHunt(hunt);
+  } catch (error) {
+    const code = error instanceof V2ApiError ? error.kind?.code : undefined;
+    if (code !== "bad_request" && code !== "vault_not_found" && code !== "server_instance_mismatch") throw error;
+  }
 }
 
 function tabChannel(name: string): TabChannel {

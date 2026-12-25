@@ -12,6 +12,7 @@ use tansu::config::{
     AuthConfig, Config, ConfigStore, ResolvedVault, VaultConfig, data_root_path,
     initialize_state_layout, prepare_auth_state_directory,
 };
+use tansu::gauges::Gauges;
 use tansu::http::{
     EventEnvelope, EventSource, EventSourceError, EventSubscription, EventSubscriptionStream,
     ServerServices, serve_setup, serve_with_services,
@@ -100,6 +101,7 @@ fn run_server(config: Config, store: ConfigStore, port: u16) -> tansu::Result<()
         })
         .transpose()?;
     let events: Arc<dyn EventSource> = Arc::new(AppEventSource(app.clone()));
+    let gauges = tansu::telemetry::is_reporting().then(|| Gauges::start(app.clone())).transpose()?;
     let result = serve_with_services(
         app,
         port,
@@ -108,6 +110,7 @@ fn run_server(config: Config, store: ConfigStore, port: u16) -> tansu::Result<()
             events: Some(events),
         },
     );
+    drop(gauges);
     tansu::telemetry::shutdown();
     result
 }

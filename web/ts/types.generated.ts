@@ -199,13 +199,77 @@ export type ClueCandidate = { noteId: string, title: string, path: string, updat
 
 export type ClueResponse = { candidates: Array<ClueCandidate>, words: Array<string>, probablyAbsent: boolean, };
 
-export type HuntQuery = { query: string, atMs: number, shown: Array<string>, };
+export type HuntQuery = { query: string, atMs: number, shown: Array<string>, 
+/**
+ * The notes this search asked for more of.
+ */
+close: Array<string>, 
+/**
+ * The notes this search left out.
+ */
+dropped: Array<string>, 
+/**
+ * The browser searched its own copy, which matches only exact words.
+ */
+offline: boolean, };
 
-export type HuntOpened = { noteId: string, atMs: number, };
+export type HuntNote = { noteId: string, atMs: number, };
 
-export type SearchHunt = { queries: Array<HuntQuery>, opened: HuntOpened | null, };
+export type SearchHunt = { startedAtMs: number, queries: Array<HuntQuery>, 
+/**
+ * The notes that were looked at without opening them.
+ */
+looked: Array<HuntNote>, opened: HuntNote | null, };
 
 export type SearchHuntResponse = { recorded: boolean, };
+
+export type BrowserOperation = "web.start" | "web.start.offline" | "web.search" | "web.search.offline" | "web.hunt" | "web.note.open" | "web.note.fetch" | "web.interaction" | "web.long_task" | "web.checkpoint" | "web.sync" | "web.sync.offline" | "web.sync.waiting" | "web.sync.conflict" | "web.sync.refused" | "web.reconnect" | "web.request" | "web.photo" | "web.storage" | "web.action" | "web.error";
+
+export type BrowserOutcome = "ok" | "cancelled" | "failed";
+
+export type BrowserErrorCode = "client.error" | "client.type_error" | "client.range_error" | "client.reference_error" | "client.syntax_error" | "client.dom_exception" | "client.aggregate_error" | "client.other" | "storage.unavailable" | "storage.quota" | "storage.transaction" | "storage.corrupt" | "api.unreachable" | "api.signed_out" | "api.refused" | "api.incompatible" | "sync.stalled" | "sync.conflict" | "sync.refused" | "note.unavailable" | "photo.unreadable" | "photo.refused";
+
+export type BrowserMeasure = "added" | "asset" | "busy_ms" | "candidates" | "column" | "delay_ms" | "dropped" | "kept" | "line" | "looks" | "notes" | "offline" | "persisted" | "quota_bytes" | "rank" | "searches" | "status" | "used_bytes" | "worker";
+
+export type BrowserKind = "web-chromium-phone" | "web-chromium-desktop" | "web-webkit-phone" | "web-webkit-desktop" | "web-gecko-phone" | "web-gecko-desktop" | "web-other";
+
+export type BrowserTrace = { traceId: string, spanId: string, };
+
+export type BrowserEvent = { 
+/**
+ * 32 lowercase hexadecimal digits. Sending an event again does not count it twice.
+ */
+id: string, 
+/**
+ * The time since the event by the browser's clock, which need not agree with the server's.
+ */
+ageMs: number, operation: BrowserOperation, outcome: BrowserOutcome, 
+/**
+ * Given exactly when the outcome is `failed`.
+ */
+code: BrowserErrorCode | null, durationMs: number, work: Array<[BrowserMeasure, number]>, trace: BrowserTrace | null, };
+
+export type BrowserLoss = { 
+/**
+ * 32 lowercase hexadecimal digits. Sending a loss again does not count it twice.
+ */
+id: string, count: number, };
+
+export type BrowserReport = { 
+/**
+ * The release of the running page, which the service worker can keep after a deployment.
+ */
+release: string, browser: BrowserKind, 
+/**
+ * The events that this browser lost since it last reported a loss.
+ */
+lost: BrowserLoss | null, events: Array<BrowserEvent>, };
+
+export type BrowserReportResponse = { 
+/**
+ * False when this server reports to no Stats service, so the browser can stop measuring.
+ */
+accepted: boolean, };
 
 export type V2ApiErrorResponse = { error: V2ApiErrorKind, };
 

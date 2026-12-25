@@ -7,6 +7,8 @@ import type {
   NoteEventKind,
   NoteEventSource,
   PathValidationReason,
+  BrowserReport,
+  BrowserReportResponse,
   ReadNotesResponse,
   RecoverNoteRequest,
   RecoverNoteResponse,
@@ -45,6 +47,7 @@ import type {
   V2VaultBootstrapResponse,
   V2VaultMeta,
 } from "../types.generated.ts";
+import { TELEMETRY_PATH } from "../telemetry/requests.ts";
 import {
   noteId as toNoteId,
   serverInstanceId as toServerInstanceId,
@@ -139,7 +142,8 @@ export type V2VaultClient = {
   saveSettings: (request: V2SettingsRequest, signal?: AbortSignal) => Promise<V2SettingsResponse>;
   search: (request: V2SearchRequest, signal?: AbortSignal) => Promise<V2SearchResponse>;
   findClues: (request: ClueRequest, signal?: AbortSignal) => Promise<FoundClues>;
-  recordHunt: (hunt: SearchHunt, signal?: AbortSignal) => Promise<SearchHuntResponse>;
+  /** Adds a finished hunt to the search journal, if the vault keeps one. */
+  recordHunt: (hunt: SearchHunt) => Promise<void>;
   uploadImage: (mutationId: string, image: Blob, signal?: AbortSignal) => Promise<V2ImageUploadResponse>;
   loadAsset: (name: string, signal?: AbortSignal) => Promise<Blob>;
   sources: (signal?: AbortSignal) => Promise<SourceList>;
@@ -389,7 +393,9 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
           ...await send("/search/clues", "POST", body, decodeClueResponse, signal),
           offline: false,
         }),
-        recordHunt: (hunt, signal) => send("/search/hunts", "POST", hunt, decodeSearchHuntResponse, signal),
+        recordHunt: async (hunt) => {
+          await send("/search/hunts", "POST", hunt, decodeSearchHuntResponse);
+        },
         uploadImage: async (mutationId, image, signal) => {
           assertMutationIdValue(mutationId);
           const csrf = readCsrfCookie();
@@ -435,6 +441,20 @@ export function createV2ApiClient(transport: Partial<V2Transport> = {}): V2ApiCl
       } satisfies V2VaultClient;
     },
   };
+}
+
+/** Sends what this browser measured to the server, which passes it on to Stats. */
+export function createReportSender(request: typeof fetch): (report: BrowserReport) => Promise<BrowserReportResponse> {
+  return (report) => {
+    const headers = new Headers();
+    const csrf = readCsrfCookie();
+    if (csrf !== null) headers.set("X-Tansu-CSRF", csrf);
+    return getJson(request, TELEMETRY_PATH, decodeReportResponse, headers, undefined, "POST", JSON.stringify(report));
+  };
+}
+
+function decodeReportResponse(value: unknown): BrowserReportResponse {
+  return { accepted: field(record(value, "telemetry response"), "accepted") === true };
 }
 
 export function decodeV2Bootstrap(value: unknown): V2BootstrapResponse {

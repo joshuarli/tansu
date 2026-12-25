@@ -20,6 +20,7 @@ mod cancellation;
 pub use cancellation::CancellationToken;
 pub mod config;
 mod failure_point;
+pub mod gauges;
 pub mod history;
 pub mod http;
 pub mod embedded_assets;

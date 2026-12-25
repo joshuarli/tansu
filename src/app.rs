@@ -154,6 +154,10 @@ impl App {
         }
     }
 
+    pub(crate) fn open_vaults(&self) -> Vec<Arc<VaultRuntime>> {
+        self.vaults.iter().filter_map(VaultEntry::runtime).cloned().collect()
+    }
+
     pub fn server_instance_id(&self) -> &str {
         self.server_instance_id.as_str()
     }

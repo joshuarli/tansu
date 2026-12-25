@@ -28,11 +28,12 @@ impl Catalog {
         Ok(settings)
     }
 
+    /// Records a hunt once, however often a browser that missed the answer sends it.
     pub fn record_hunt(&mut self, hunt: &SearchHunt) -> Result<()> {
         let hunt = deser_json::to_string(hunt)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("INSERT INTO search_hunts(hunt_json) VALUES(?1)", params![hunt])?;
-        tx.execute("DELETE FROM search_hunts WHERE hunt_id<=last_insert_rowid()-?1", params![MAX_HUNTS])?;
+        tx.execute("INSERT INTO search_hunts(hunt_json) SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM search_hunts WHERE hunt_json=?1)", params![hunt])?;
+        tx.execute("DELETE FROM search_hunts WHERE hunt_id<=(SELECT MAX(hunt_id) FROM search_hunts)-?1", params![MAX_HUNTS])?;
         tx.commit()?;
         Ok(())
     }
@@ -58,12 +59,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut catalog = Catalog::open(&dir.path().join("vault.db")).unwrap();
         let hunt = |query: &str| SearchHunt {
-            queries: vec![HuntQuery { query: query.to_string(), at_ms: 1, shown: Vec::new() }],
+            started_at_ms: 1,
+            queries: vec![HuntQuery {
+                query: query.to_string(),
+                at_ms: 1,
+                shown: Vec::new(),
+                close: Vec::new(),
+                dropped: Vec::new(),
+                offline: false,
+            }],
+            looked: Vec::new(),
             opened: None,
         };
         catalog.record_hunt(&hunt("oldest")).unwrap();
         catalog.record_hunt(&hunt("second")).unwrap();
         catalog.conn.execute("UPDATE search_hunts SET hunt_id=?1 WHERE hunt_id=2", params![MAX_HUNTS]).unwrap();
+        catalog.record_hunt(&hunt("newest")).unwrap();
+        catalog.conn.execute(
+            "INSERT INTO note_events(event_id,note_id,seq,kind,source,path,created_at_ms) VALUES(?1,'n',1,'save','user','n.md',1)",
+            params![MAX_HUNTS * 10],
+        ).unwrap();
         catalog.record_hunt(&hunt("newest")).unwrap();
         let kept = catalog.hunts().unwrap();
         assert_eq!(kept.len(), 2);

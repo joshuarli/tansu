@@ -21,7 +21,10 @@ import { IndexedDbPhotoStore, type PhotoStore } from "./photo-store.ts";
 import { convertImageToWebp } from "../editor/image-webp.ts";
 import { forgettingFetch } from "../sync/known-vaults.ts";
 import { createLocalApi } from "../sync/local-api.ts";
-import { createV2ApiClient, type V2ApiClient } from "./v2-api.ts";
+import { errorCode } from "../telemetry/error-code.ts";
+import { measure, measureFailure } from "../telemetry/measure.ts";
+import { measuredFetch } from "../telemetry/requests.ts";
+import { createReportSender, createV2ApiClient, type V2ApiClient } from "./v2-api.ts";
 
 export type AppServices = {
   api: V2ApiClient;
@@ -64,7 +67,29 @@ function gateWrite<Args extends unknown[]>(
   return (...args) => gate.run(() => write(...args), false);
 }
 
-const api = createLocalApi(createV2ApiClient({ fetch: forgettingFetch(globalThis.fetch.bind(globalThis)) }));
+const SLOW_CHECKPOINT_MS = 100;
+
+/** Typing makes several checkpoints a second, so only the slow and the failed ones are reported. */
+function measureCheckpoint<Args extends unknown[]>(
+  write: (...args: Args) => Promise<boolean>,
+): (...args: Args) => Promise<boolean> {
+  return async (...args) => {
+    const startedAt = performance.now();
+    try {
+      const isWritten = await write(...args);
+      const duration = performance.now() - startedAt;
+      if (duration >= SLOW_CHECKPOINT_MS) measure("web.checkpoint", duration);
+      return isWritten;
+    } catch (error) {
+      measureFailure("web.checkpoint", errorCode(error), performance.now() - startedAt);
+      throw error;
+    }
+  };
+}
+
+const request = measuredFetch(forgettingFetch(globalThis.fetch.bind(globalThis)));
+const api = createLocalApi(createV2ApiClient({ fetch: request }));
+export const sendReport = createReportSender(request);
 
 export const defaultServices: AppServices = {
   api,
@@ -79,9 +104,9 @@ export const defaultServices: AppServices = {
     createJournal: (onFailure, gate) => new DraftJournal(
       onFailure,
       200,
-      gateWrite(gate, writeDraftCheckpoint),
+      gateWrite(gate, measureCheckpoint(writeDraftCheckpoint)),
       gateWrite(gate, clearDraftCheckpoint),
-      gateWrite(gate, writeLocalDraftCheckpoint),
+      gateWrite(gate, measureCheckpoint(writeLocalDraftCheckpoint)),
       gateWrite(gate, clearTitleDraftCheckpoint),
     ),
     attachVisibilityFlush: (journal) => journal.attachVisibilityFlush(document, window),

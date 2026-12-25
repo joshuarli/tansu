@@ -32,6 +32,7 @@ use crate::api_types::{
 };
 use crate::catalog::{Catalog, InsertNote, MutationIntent, MutationRecord, NoteRow, ProvenanceRow, now_ms};
 use crate::config::ResolvedVault;
+use crate::gauges::bytes_under;
 use crate::history;
 use crate::links;
 use crate::logging::{LogHub, LogLevel, fields};
@@ -1120,6 +1121,17 @@ impl VaultRuntime {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// How many bytes each kind of stored data takes. The images belong to every vault of the server.
+    pub(crate) fn stored_bytes(&self) -> Result<[(&'static str, u64); 4]> {
+        let state = |name: &str| bytes_under(&self.state_root.join(name));
+        Ok([
+            ("catalog_bytes", state("vault.db")? + state("vault.db-wal")?),
+            ("history_bytes", state("history")?),
+            ("index_bytes", state("search")?),
+            ("image_bytes", bytes_under(&self.blob_root)?),
+        ])
     }
 
     pub fn start_search_worker(self: &Arc<Self>) -> Result<()> {
