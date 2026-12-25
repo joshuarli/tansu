@@ -36,7 +36,7 @@ jobs:
       - name: Check merge proofs
         run: make test-formal
 
-  check:
+  web:
     runs-on: ubuntu-26.04
     env:
       CARGO_HOME: ${{ github.workspace }}/.work/tmp/cargo-home
@@ -44,8 +44,6 @@ jobs:
       DEFUDDLE_RS_DIR: ${{ github.workspace }}/.work/defuddle-rs
       PNPM_CONFIG_STORE_DIR: ${{ github.workspace }}/.work/tmp/pnpm-store
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.work/tmp/playwright-browsers
-      TANSU_E2E_SERVER_BINARY: ${{ github.workspace }}/.work/tmp/cargo-target/x86_64-unknown-linux-musl/debug/tansu
-      TANSU_SYNC_SERVER_BINARY: ${{ github.workspace }}/.work/tmp/cargo-target/sync/x86_64-unknown-linux-musl/debug/tansu
       WASM_OPT: ${{ github.workspace }}/.work/tmp/binaryen/bin/wasm-opt
     steps:
       - uses: actions/checkout@v7.0.1
@@ -101,8 +99,45 @@ jobs:
         env:
           TMPDIR: ${{ github.workspace }}/.work/tmp
 
+      - name: Install browser dependencies
+        run: pnpm run playwright:install
+        env:
+          TMPDIR: ${{ github.workspace }}/.work/tmp
+
+      - name: Loupe browser tests
+        run: pnpm run loupe:browser
+        env:
+          TMPDIR: ${{ github.workspace }}/.work/tmp
+
+  # Keeps the name `check`: kache-restore keys its store by job name.
+  check:
+    runs-on: ubuntu-26.04
+    env:
+      PNPM_CONFIG_STORE_DIR: ${{ github.workspace }}/.work/tmp/pnpm-store
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create working directories
+        run: mkdir -p .work/tmp
+        env:
+          TMPDIR: ${{ github.workspace }}/.work/tmp
+
+      - uses: pnpm/setup@v3.2.0
+        with:
+          dest: ${{ github.workspace }}/.work/tmp/pnpm
+          install: false
+        env:
+          TMPDIR: ${{ github.workspace }}/.work/tmp
+
+      - name: Install locked packages
+        run: pnpm install --frozen-lockfile
+        env:
+          TMPDIR: ${{ github.workspace }}/.work/tmp
+
       - name: Build Rust check image
-        run: docker build --platform linux/amd64 -f docker/rust-check.Dockerfile -t tansu-rust-check .
+        run: docker build --platform linux/amd64 -f docker/rust-check.Dockerfile --output type=image,name=tansu-rust-check,compression=uncompressed .
 
       - name: Install pinned kache
         uses: laputa-systems/buildlib/setup@v0.16.1
@@ -121,11 +156,6 @@ jobs:
       - name: Rust check and tests
         run: make test-ci
 
-      - name: Install browser dependencies
-        run: pnpm run playwright:install
-        env:
-          TMPDIR: ${{ github.workspace }}/.work/tmp
-
       - name: Build the development frontend
         run: pnpm run build:e2e
 
@@ -138,10 +168,94 @@ jobs:
           cache-hit: ${{ steps.kache-store.outputs.cache-hit }}
           container: true
 
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: servers
+          path: |
+            .work/tmp/cargo-target/x86_64-unknown-linux-musl/debug/tansu
+            .work/tmp/cargo-target/sync/x86_64-unknown-linux-musl/debug/tansu
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  sync:
+    needs: check
+    runs-on: ubuntu-26.04
+    env:
+      PNPM_CONFIG_STORE_DIR: ${{ github.workspace }}/.work/tmp/pnpm-store
+      TANSU_SYNC_SERVER_BINARY: ${{ github.workspace }}/.work/tmp/cargo-target/sync/x86_64-unknown-linux-musl/debug/tansu
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create working directories
+        run: mkdir -p .work/tmp
+        env:
+          TMPDIR: ${{ github.workspace }}/.work/tmp
+
+      - uses: pnpm/setup@v3.2.0
+        with:
+          dest: ${{ github.workspace }}/.work/tmp/pnpm
+          install: false
+        env:
+          TMPDIR: ${{ github.workspace }}/.work/tmp
+
+      - name: Install locked packages
+        run: pnpm install --frozen-lockfile
+        env:
+          TMPDIR: ${{ github.workspace }}/.work/tmp
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: servers
+          path: .work/tmp/cargo-target
+
+      - run: chmod +x "$TANSU_SYNC_SERVER_BINARY"
+
       - name: Sync simulation
         run: pnpm run test:sync
         env:
           TMPDIR: ${{ github.workspace }}/.work/tmp
+
+  e2e:
+    needs: check
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    env:
+      PNPM_CONFIG_STORE_DIR: ${{ github.workspace }}/.work/tmp/pnpm-store
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create working directories
+        run: mkdir -p .work/tmp
+        env:
+          TMPDIR: ${{ github.workspace }}/.work/tmp
+
+      - uses: pnpm/setup@v3.2.0
+        with:
+          dest: ${{ github.workspace }}/.work/tmp/pnpm
+          install: false
+        env:
+          TMPDIR: ${{ github.workspace }}/.work/tmp
+
+      - name: Install locked packages
+        run: pnpm install --frozen-lockfile
+        env:
+          TMPDIR: ${{ github.workspace }}/.work/tmp
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: servers
+          path: .work/tmp/cargo-target
+
+      - run: chmod +x .work/tmp/cargo-target/x86_64-unknown-linux-musl/debug/tansu
 
       - name: Build e2e image
         run: |
@@ -151,33 +265,17 @@ jobs:
             -f docker/linux-e2e-baselines.Dockerfile \
             -t tansu-linux-e2e-baselines .
 
-      - name: Chromium end-to-end tests
-        run: |
-          docker run --rm --platform linux/amd64 \
-            --user "$(id -u):$(id -g)" \
-            --ipc=host --shm-size=1g \
-            -v "$PWD:/work" \
-            -w /work \
-            -e TANSU_E2E_SERVER_BINARY=/work/.work/tmp/cargo-target/x86_64-unknown-linux-musl/debug/tansu \
-            -e TMPDIR=/work/.work/tmp \
-            -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
-            tansu-linux-e2e-baselines \
-            pnpm run test:e2e:chromium
-
-      - name: WebKit end-to-end tests
-        run: |
-          docker run --rm --platform linux/amd64 \
-            --user "$(id -u):$(id -g)" \
-            --ipc=host --shm-size=1g \
-            -v "$PWD:/work" \
-            -w /work \
-            -e TANSU_E2E_SERVER_BINARY=/work/.work/tmp/cargo-target/x86_64-unknown-linux-musl/debug/tansu \
-            -e TMPDIR=/work/.work/tmp \
-            -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
-            tansu-linux-e2e-baselines \
-            pnpm run test:e2e:webkit
-
-      - name: Loupe browser tests
-        run: pnpm run loupe:browser
+      - name: End-to-end tests
         env:
-          TMPDIR: ${{ github.workspace }}/.work/tmp
+          BROWSER: ${{ matrix.browser }}
+        run: |
+          docker run --rm --platform linux/amd64 \
+            --user "$(id -u):$(id -g)" \
+            --ipc=host --shm-size=1g \
+            -v "$PWD:/work" \
+            -w /work \
+            -e TANSU_E2E_SERVER_BINARY=/work/.work/tmp/cargo-target/x86_64-unknown-linux-musl/debug/tansu \
+            -e TMPDIR=/work/.work/tmp \
+            -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+            tansu-linux-e2e-baselines \
+            pnpm run "test:e2e:$BROWSER"
