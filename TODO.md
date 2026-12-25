@@ -5,58 +5,6 @@ Next: 172
 
 No open tickets.
 
-### TNS-145 · P1 · Canonical export and every backup fail after a vault has held an invalid UTF-8 file
-
-- **Area:** Backup and transfer
-- **Where:** src/transfer.rs:171 (export_canonical reads a snapshot for every revision and current hash); src/reconcile.rs (record_from_bytes and insert_unresolved store content_hash "invalid-utf8:PATH")
-- **Problem:** One Latin-1 .md file in one vault makes tansu transfer canonical-export fail for the whole tenant with "invalid snapshot hash", and it still fails after the file is removed (proven with a probe test on 50b80fd). A missing or corrupt snapshot takes the same path by reading. The nightly iac backup accepts a copy only when this export succeeds, so every backup is refused from then on, and a failed run sends no alert.
-- **Recommendation:** Export an unresolved note as a record with its reason and no content, and import it the same way. Do not weaken the check for resolved notes.
-- **Acceptance:** A transfer test exports a tenant that holds an invalid UTF-8 file, a note with a missing snapshot and a tombstone of each, imports it into an empty tenant and gets an identical second export.
-- **Fix with:** durable-state
-- **Effort:** M
-
-### TNS-146 · P1 · Starting with an empty or missing vault root deletes every note in the vault
-
-- **Area:** Vault reconciliation
-- **Where:** src/config.rs:232 and src/vault.rs:1035 (create_dir_all on the root); src/reconcile.rs (unmatched rows become tombstones)
-- **Problem:** When a vault directory is not mounted, was moved or was not restored, startup creates it empty and reads every note as deleted. In a probe test 5 notes became 0, and after the files returned none kept its noteId and each had one revision. Clients receive the deletions and remove their copies. Links from history, provenance and imports to those notes are lost.
-- **Recommendation:** Do not create the root of a vault that already has a catalog. Open the vault as degraded when its catalog has live notes and the walk finds no Markdown file, until the owner confirms the deletion.
-- **Acceptance:** Vault tests: a missing root and an empty root with live catalog notes open degraded and change no row; the confirmed path tombstones them; a new vault still gets its directory.
-- **Fix with:** durable-state
-- **Effort:** M
-- **Design:** docs/rfc/TNS-146-missing-vault-root.md
-- **Blocked by:** owner: choose the guard scope and first way out in the RFC
-
-### TNS-147 · P1 · An expired session cookie makes the app answer 401 JSON instead of the sign-in page
-
-- **Area:** Authentication
-- **Where:** src/http.rs:809 (authorize_request rejects any non-API path with a stale cookie); src/auth.rs:330; src/auth.rs:629 (cookie has no Max-Age); src/main.rs:22 (8 hour session); web/ts/shell/shell-cache.ts:89 (only 5xx falls back to the kept page)
-- **Problem:** In authenticated mode GET / and every script return 401 {"error":{"code":"auth_required"}} when the browser still holds an expired or revoked session cookie, and the response does not clear it (proven against a running server: / is 200 without a cookie and 401 with a stale one). A browser that restores its session keeps the cookie, so 8 hours after signing in a reload shows JSON until the owner clears cookies. The service worker passes the 401 through too.
-- **Recommendation:** Ignore an invalid session on static routes and clear the cookies there. Keep 401 for API and event routes.
-- **Acceptance:** An http test: with an expired cookie, GET / and an asset return 200 and expire both cookies, while GET /api/v2/bootstrap returns 401.
-- **Fix with:** security
-- **Effort:** S
-
-### TNS-148 · P1 · Adding a second passkey from a signed-in session always fails
-
-- **Area:** Authentication
-- **Where:** web/ts/app/v2-api.ts:239 (finishEnrollment sends no X-Tansu-CSRF; beginEnrollment at 222 does); src/auth.rs:336; web/ts/view.ts:1029 (Add passkey button)
-- **Problem:** The Add passkey button creates the credential on the authenticator, then the server refuses it: options 200, finish 403 csrf_rejected (proven in Chromium with a virtual authenticator). The deployment guide relies on a second passkey as the way back in when an authenticator is lost, and an enrollment capability can add only the first one.
-- **Recommendation:** Send the CSRF header from finishEnrollment when a CSRF cookie exists, as beginEnrollment does.
-- **Acceptance:** web/ts/e2e/auth.test.ts adds a second passkey from the signed-in settings screen with a second virtual authenticator and signs in with it.
-- **Fix with:** none
-- **Effort:** S
-
-### TNS-164 · P1 · Typing is lost when a change from another device arrives in the same moment
-
-- **Area:** Web app
-- **Where:** web/ts/app.ts:984 (reconcileTab does not capture the editor first); web/ts/app.ts:1159 (150 ms capture timer restarts with each key); web/ts/app.ts:1461 (markSaved); web/ts/app/document-session.ts:433 (clean branch)
-- **Problem:** Until the timer fires, the document session still counts as clean while the editor holds new text. If a noteChanged event arrives then, the session takes the remote text, the nested render marks the editor saved, and the editor reloads. In a probe test in app.test.ts the typed text was gone, only the remote text was saved, and no conflict appeared. Steady typing keeps the window open for the whole burst. The editor in that test is the fake one, whose dirty and reload rules match the real adapter.
-- **Recommendation:** Call captureActiveEditor before session.reconcile in reconcileTab, so the typing becomes a draft on the old base and the save merges it.
-- **Acceptance:** An app test edits, delivers noteChanged before 150 ms pass, and sees the typed text in the editor and saved with the old base revision.
-- **Fix with:** none
-- **Effort:** S
-
 ### TNS-149 · P2 · A conflict found while recovering from a restore creates a draft that the app never shows
 
 - **Area:** Sync engine

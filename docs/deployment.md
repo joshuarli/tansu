@@ -316,10 +316,18 @@ together from one quiescent point:
 The tenant directory is canonical: it holds catalogs, revision snapshots,
 conflict drafts, content-addressed blobs, auth state, and search indexes.
 Vault Markdown and `z-images/` files are mirrors of it, but a restore needs them too.
-Tansu reads a file missing at startup as a deletion, so **starting the server with an
-empty or missing vault root deletes every note in that vault**. The revisions stay in
-the catalog, but files put back later become new notes. Check that each vault root is
-mounted and filled before you start the server. Browser IndexedDB is separate
+Tansu reads a file missing at startup as a deletion of that note. A vault root that is
+missing, or holds no Markdown file although the vault has notes, opens as degraded and
+deletes nothing. Mount or restore the directory and restart. If the files are gone, stop
+the server and write them again from the catalog:
+
+```sh
+tansu vault restore-files
+```
+
+With several vaults, add `--in-vault NAME`. Files that exist are left as they are. A
+partly restored directory still reads as deletions, so run this before you start the
+server on one. Browser IndexedDB is separate
 from server state, is not encrypted by Tansu, and is not included in a server
 backup. Browser storage can be cleared or evicted, and a journal checkpoint may
 not include the most recent keystrokes.
@@ -333,8 +341,7 @@ identity and recovery state.
 `iac backup tansu` stops the services, copies the state, and starts them again. Before it
 accepts the copy, it restores the copy to a scratch directory, opens it with the running
 release, and compares its canonical export with one from the live state. A copy that
-differs is refused. So is every copy after a vault has held a
-file that is not UTF-8, because the [canonical export fails](migration.md#unresolved-files). The newest 14 backups are kept.
+differs is refused. The newest 14 backups are kept.
 
 ```sh
 ../iac/bin/iac backup tansu --yes

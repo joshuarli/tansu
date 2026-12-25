@@ -218,8 +218,8 @@ these rules to the remaining notes:
   becomes a tombstone when its snapshot is valid. The snapshot stays. A
   completed create, save, rename, or import does not recreate the file.
   Unfinished materialization is recovered from pending mutation state before
-  reconciliation. An empty or missing vault root counts as every file missing, so
-  opening one deletes every note in the vault.
+  reconciliation. When the vault root is missing, or holds no Markdown file although
+  the vault has notes, reconciliation changes nothing and the vault opens as degraded.
 - A moved-and-edited file becomes a delete plus a new note.
 - Invalid UTF-8, case collisions, corrupt or missing snapshots, and catalog/file
   mismatches become unresolved state.
