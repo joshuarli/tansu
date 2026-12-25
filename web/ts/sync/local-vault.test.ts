@@ -154,6 +154,7 @@ function openVault(server: FakeServer, tabs = NO_TABS, store = IndexedDbSyncStor
     wait,
     newId: () => crypto.randomUUID().replaceAll("-", ""),
     now: () => 5,
+    keepHunt: () => undefined,
   });
 }
 
@@ -423,11 +424,12 @@ describe("the offline copy of a vault", () => {
     const local = createLocalApi({ ...logout, auth: { ...logout.auth, logout: () => Promise.resolve() } });
     await visit(server);
     server.online = false;
+    const copies = async () => (await indexedDB.databases()).filter(({ name }) => name === IndexedDbSyncStore.of(VAULT).name);
     const client = local.forVault("server-1", "vault-1");
     await client.bootstrap();
     await client.saveNote("n1", await saving(one, "unsent"));
     await local.auth.logout();
-    await expect(indexedDB.databases()).resolves.toHaveLength(1);
+    await expect(copies()).resolves.toHaveLength(1);
 
     server.online = true;
     const sender = openVault(server);
@@ -437,7 +439,7 @@ describe("the offline copy of a vault", () => {
     await soon();
     await sender.close();
     await local.auth.logout();
-    await expect(indexedDB.databases()).resolves.toHaveLength(0);
+    await expect(copies()).resolves.toHaveLength(0);
   });
 });
 

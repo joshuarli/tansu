@@ -22,6 +22,7 @@ import { canonicalSourceHash } from "./source-hash.ts";
 import { type FoundClues, V2ApiError, type V2VaultBootstrap, type V2VaultClient, type V2VaultSnapshot } from "./app/v2-api.ts";
 import { localDraftId, serverInstanceId, vaultId, workspaceId } from "./app/identity.ts";
 import { SharedLockManager } from "./app/workspace-ownership.ts";
+import { type Measurement, sendMeasurementsTo } from "./telemetry/measure.ts";
 import type { EditorConfig } from "./editor/tansu-extensions.ts";
 import { createCodeMirrorEditor, type EditorHandle, type EditorSession, type EditorSnapshot } from "./editor/codemirror-adapter.ts";
 import type {
@@ -114,6 +115,7 @@ describe("v2 desktop shell", () => {
 
   afterEach(async () => {
     await Promise.all(apps.splice(0).map((app) => app.dispose()));
+    sendMeasurementsTo(null);
     vi.useRealTimers();
     vi.unstubAllGlobals();
     document.body.replaceChildren();
@@ -155,11 +157,11 @@ describe("v2 desktop shell", () => {
       root.querySelector<HTMLButtonElement>(".palette-note-row")!.click();
       await until(() => client.recordHunt.mock.calls.length === 1);
       const shown = ["butter"];
+      const asked = { atMs: expect.any(Number), shown, close: [], dropped: [], offline: false };
       expect(client.recordHunt.mock.calls[0]![0]).toStrictEqual({
-        queries: [
-          { query: "buttr", atMs: expect.any(Number), shown },
-          { query: "butter", atMs: expect.any(Number), shown },
-        ],
+        startedAtMs: expect.any(Number),
+        queries: [{ query: "buttr", ...asked }, { query: "butter", ...asked }],
+        looked: [],
         opened: { noteId: "butter", atMs: expect.any(Number) },
       });
       await until(() => root.querySelector(".command-panel") === null);
@@ -171,11 +173,17 @@ describe("v2 desktop shell", () => {
     });
 
     it("sends nothing while the journal is off", async () => {
+      const measured: Measurement[] = [];
+      sendMeasurementsTo((measurement) => measured.push(measurement));
       const { client, root, search } = await seedSearch(false);
       await search("butter");
       root.querySelector<HTMLButtonElement>(".palette-note-row")!.click();
       await until(() => root.querySelector(".command-panel") === null);
       expect(client.recordHunt).not.toHaveBeenCalled();
+      expect(measured.filter(({ operation }) => operation === "web.hunt")).toMatchObject([
+        { outcome: "ok", work: { searches: 1, rank: 1, looks: 0 } },
+      ]);
+      expect(JSON.stringify(measured)).not.toMatch(/butter/i);
     });
   });
 
@@ -242,6 +250,10 @@ describe("v2 desktop shell", () => {
 
     it("opens a note once it is touched and keeps the way back to the wall", async () => {
       const { client, root, type, step, look, goBack } = await openScreen();
+      const hunts: Measurement[] = [];
+      sendMeasurementsTo((measurement) => {
+        if (measurement.operation === "web.hunt") hunts.push(measurement);
+      });
       await type("spout");
       await look("Oil Lamp");
       root.querySelector<HTMLElement>(".workspace")!.click();
@@ -259,6 +271,7 @@ describe("v2 desktop shell", () => {
       await vi.advanceTimersByTimeAsync(300);
       await step("opened");
       expect(client.recordHunt.mock.calls[1]![0]).toMatchObject({ queries: [{ query: "spout" }], opened: { noteId: "bread" } });
+      expect(hunts).toHaveLength(1);
     });
 
     it("does not open a note that was left right after a touch", async () => {
@@ -3582,7 +3595,7 @@ function createTestClient() {
     saveSettings: vi.fn(async (request: V2SettingsRequest) => ({ mutationId: request.mutationId, settings: request.settings })),
     search: vi.fn(async (_request: V2SearchRequest, _signal?: AbortSignal) => searchResponse([])),
     findClues: vi.fn(async (_request: ClueRequest, _signal?: AbortSignal): Promise<FoundClues> => ({ candidates: [], words: [], probablyAbsent: false, offline: false })),
-    recordHunt: vi.fn(async (_hunt: SearchHunt) => ({ recorded: true })),
+    recordHunt: vi.fn(async (_hunt: SearchHunt) => undefined),
     uploadImage: vi.fn(async (mutationId: string) => ({ mutationId, name: "z-images/a.webp", markdown: "![[a.webp]]" })),
     loadAsset: vi.fn(async () => new Blob(["image"], { type: "image/webp" })),
     eventHandlers: null as Parameters<V2VaultClient["connectEvents"]>[1] | null,

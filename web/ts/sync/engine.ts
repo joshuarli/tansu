@@ -19,6 +19,7 @@ import {
 } from "./note.js";
 import { type Answer, deliver, failureOf, rejectionOf, SessionReplacedError, versionOf } from "./requests.js";
 import { type Commit, Draft, type SyncStore } from "./store.js";
+import { measureFailure } from "../telemetry/measure.ts";
 
 const MAX_SENDS = 4;
 const READ_BATCH = 100;
@@ -95,6 +96,11 @@ export class SyncEngine {
   /** The notes with a local change that waits for the server or a server change to read. */
   unsettled(): Note[] {
     return [...this.notes.values()].filter((note) => this.waiting.has(note.noteId) || this.busy.has(note.noteId));
+  }
+
+  /** Every note of the local copy, deleted notes that the server has not confirmed included. */
+  storedNotes(): Iterable<Note> {
+    return this.notes.values();
   }
 
   /** The number of notes with a change that the server has not confirmed, deleted notes included. */
@@ -399,7 +405,11 @@ export class SyncEngine {
         draft.apply(note, event, ...texts);
       }
     });
-    for (const [noteId] of answers) this.attempts.delete(noteId);
+    for (const [noteId, { event }] of answers) {
+      this.attempts.delete(noteId);
+      if (event.kind === "conflicted") measureFailure("web.sync.conflict", "sync.conflict");
+      else if (event.kind === "blocked") measureFailure("web.sync.refused", "sync.refused");
+    }
   }
 
   private async changeLocally(

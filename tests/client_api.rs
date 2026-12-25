@@ -317,7 +317,12 @@ fn the_search_journal_records_hunts_only_while_it_is_on() {
     let instance = text(&bootstrap["serverInstanceId"]);
     let path = format!("/api/v2/vaults/{}/search/hunts", text(&bootstrap["vaults"][0]["vaultId"]));
     let hunt = value!({
-        "queries": [{ "query": "buttr", "atMs": 1, "shown": [] }, { "query": "butter", "atMs": 2, "shown": ["n1", "n2"] }],
+        "startedAtMs": 1,
+        "queries": [
+            { "query": "buttr", "atMs": 1, "shown": [], "close": [], "dropped": [], "offline": false },
+            { "query": "butter", "atMs": 2, "shown": ["n1", "n2"], "close": ["n4"], "dropped": ["n3"], "offline": true },
+        ],
+        "looked": [{ "noteId": "n1", "atMs": 2 }],
         "opened": { "noteId": "n2", "atMs": 3 },
     });
     let record = |hunt: &Value| web("POST", &path, &instance, hunt);
@@ -325,7 +330,9 @@ fn the_search_journal_records_hunts_only_while_it_is_on() {
 
     assert_eq!(record(&hunt), (200, value!({ "recorded": false })));
     journal("on");
-    assert_eq!(record(&hunt), (200, value!({ "recorded": true })));
+    for _ in 0..2 {
+        assert_eq!(record(&hunt), (200, value!({ "recorded": true })), "a repeated hunt is recorded once");
+    }
     let vault = path.strip_suffix("/search/hunts").unwrap();
     let (_, opened) = web("GET", &format!("{vault}/bootstrap"), &instance, &value!({}));
     let mut stale = opened["settings"].clone();
@@ -333,24 +340,37 @@ fn the_search_journal_records_hunts_only_while_it_is_on() {
     let save = value!({ "mutationId": "stale-tab", "settings": stale });
     let (status, saved) = web("PUT", &format!("{vault}/settings"), &instance, &save);
     assert_eq!((status, saved["settings"]["searchJournal"].as_bool()), (200, Some(true)), "{saved:?}");
-    let query = |text: &str| value!({ "query": text, "atMs": 1, "shown": [] });
+    let query = |text: &str| value!({ "query": text, "atMs": 1, "shown": [], "close": [], "dropped": [], "offline": false });
+    assert_eq!(record(&value!({ "startedAtMs": 1, "queries": [query("a")], "looked": [], "opened": null })).0, 200);
+    let judged = |list: &str| {
+        let mut judged = query("a");
+        judged[list] = value!(vec!["n"; 65]);
+        value!({ "queries": [judged], "opened": null })
+    };
+    let refuse = |mut hunt: Value| {
+        hunt["startedAtMs"] = value!(1);
+        hunt["looked"] = value!([]);
+        assert_eq!(record(&hunt).0, 400, "{hunt:?}");
+    };
     for refused in [
         value!({ "queries": [], "opened": null }),
         value!({ "queries": [query("")], "opened": null }),
         value!({ "queries": [query(&"a".repeat(1025))], "opened": null }),
         value!({ "queries": vec![query("a"); 65], "opened": null }),
-        value!({ "queries": [{ "query": "a", "atMs": 1, "shown": vec!["n"; 21] }], "opened": null }),
+        judged("shown"),
+        judged("close"),
+        judged("dropped"),
         value!({ "queries": [query("a")], "opened": { "noteId": "n".repeat(65), "atMs": 1 } }),
         value!({ "queries": [query("a")], "opened": null, "content": "x" }),
     ] {
-        assert_eq!(record(&refused).0, 400, "{refused:?}");
+        refuse(refused);
     }
     journal("off");
     assert_eq!(record(&hunt), (200, value!({ "recorded": false })));
 
     let exported = journal("export");
-    assert_eq!(exported.lines().count(), 1, "{exported}");
-    assert_eq!(deser_json::from_str::<Value>(&exported).unwrap(), hunt);
-    assert!(journal("clear").contains("1"));
+    assert_eq!(exported.lines().count(), 2, "{exported}");
+    assert_eq!(deser_json::from_str::<Value>(exported.lines().next().unwrap()).unwrap(), hunt);
+    assert!(journal("clear").contains("2"));
     assert_eq!(journal("export"), "");
 }

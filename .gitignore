@@ -6,6 +6,7 @@ dist/
 extension-loupe/.generated/
 web/static/app.js
 web/static/app.js.map
+web/source-maps/
 web/dist/
 bindings
 .env

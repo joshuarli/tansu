@@ -2,7 +2,7 @@ import { commandItems, paletteEntries, paletteRawQuery, parsePaletteQuery } from
 import type * as TagFeature from "./app/tag-feature.ts";
 import { keyboardShortcutFor } from "./app/keyboard-shortcuts.ts";
 import type { CommandId, SettingsFormValue, ViewEvent } from "./app/events.ts";
-import { savedNoteIds, withShownResults } from "./app/search-hunt.ts";
+import { savedNoteIds, SearchHunting, type ShownNotes } from "./app/search-hunt.ts";
 import { assetName, decodedPath, embeddedAssetNames } from "./app/asset-names.ts";
 import { BackLevels } from "./app/back-levels.ts";
 import { growFrom, shrinkInto } from "./app/recall-motion.ts";
@@ -28,6 +28,8 @@ import { defaultServices, type AppServices } from "./app/services.ts";
 import { localDraftId, noteId, serverInstanceId, vaultId, type DocumentIdentity, type LocalDraftId, type NoteId, type ServerIdentity, type WorkspaceId } from "./app/identity.ts";
 import { sameTabIdentity, toTabKey, type TabIdentity } from "./app/tab-identity.ts";
 import { logClientEvent } from "./dev-log.ts";
+import { errorCode, errorPlace } from "./telemetry/error-code.ts";
+import { measureFailure, measurePainted } from "./telemetry/measure.ts";
 import { isRetryableV2Error, isUnreachable, V2ApiError, type V2VaultClient } from "./app/v2-api.ts";
 import { titleFromSource } from "./app/note-title.ts";
 import { createNotePreviewCache } from "./app/note-previews.ts";
@@ -59,7 +61,7 @@ import {
   type Tab,
 } from "./state.ts";
 import { disposeAppView, renderApp, renderAuthGate, renderCannotStart, renderLoading, renderNoVaultConfigured, syncNoteOutlineFade, updateAppView, updateStatusBar, updateSyncStatus, type ViewActions } from "./view.ts";
-import type { HuntOpened, HuntQuery, V2BootstrapResponse, V2MutationOutcome, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2RevisionDocument, V2RevisionMeta, V2SearchHit, V2SearchOverlay, V2ServerEvent, SourceList } from "./types.generated.ts";
+import type { HuntNote, V2BootstrapResponse, V2MutationOutcome, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2RevisionDocument, V2RevisionMeta, V2SearchHit, V2SearchOverlay, V2ServerEvent, SourceList } from "./types.generated.ts";
 import type { DraftJournalRecord, WorkspaceState } from "./app/workspace-store.ts";
 import type { OutlineHeading } from "./editor/source-navigation.js";
 
@@ -145,7 +147,11 @@ export class TansuApp {
   private workspaceTimer: number | undefined;
   private noticeTimer: number | undefined;
   private disposeTask: Promise<void> | null = null;
-  private hunt: { client: VaultClient; queries: HuntQuery[] } | null = null;
+  private hunt: { client: VaultClient; hunting: SearchHunting } | null = null;
+  /** When the last measured hunt began. One that goes on after its note was opened is not measured again. */
+  private measuredHuntMs: number | null = null;
+  private commandSearchStartedAtMs: number | null = null;
+  private hasStarted = false;
   private readonly backLevels = new BackLevels(() => this.stepBack());
   private readonly pointerPress = new PointerPress();
   private readonly recallScreen = new RecallScreen({
@@ -162,9 +168,9 @@ export class TansuApp {
       this.dispatch({ type: "command.open" });
       this.dispatch({ type: "command.filter", query: paletteRawQuery("actions", "") });
     },
-    onShown: (query, noteIds) => {
-      this.recallShown = { query, noteIds };
-      if (this.vaultClient !== null) this.continueHunt(this.vaultClient, query, noteIds);
+    onShown: (shown) => {
+      this.recallShown = shown;
+      if (this.vaultClient !== null) this.continueHunt(this.vaultClient, shown);
     },
     onStartOver: () => this.finishHunt(null),
     unsearchableNotes: () => this.state.boot?.searchStatus.unindexedOversizeNotes ?? 0,
@@ -196,7 +202,7 @@ export class TansuApp {
       this.runAsync(this.openNote(toNoteId(id)), "Open failed");
     },
   });
-  private recallShown: { query: string; noteIds: string[] } | null = null;
+  private recallShown: ShownNotes | null = null;
   private look: Look | null = null;
   /** True until the reader moves the note, so that pictures loading above it do not push the passage away. */
   private keepsPassageInView = false;
@@ -382,9 +388,11 @@ export class TansuApp {
     }
     try {
       await this.boot();
+      this.measureStart();
     } catch (error) {
       logClientEvent("error", "client.error", { error: errorSummary(error), message: "Load failed" });
       if (this.disposed) return;
+      if (this.state.startProblem === null) measureFailure("web.start", errorCode(error), performance.now());
       if (this.state.boot !== null) {
         this.notify("Load failed");
         return;
@@ -396,6 +404,15 @@ export class TansuApp {
       this.render();
       this.startTimer = window.setTimeout(() => void this.start(), START_RETRY_MS);
     }
+  }
+
+  private measureStart(): void {
+    if (this.hasStarted || this.state.boot === null) return;
+    this.hasStarted = true;
+    measurePainted(navigator.onLine ? "web.start" : "web.start.offline", 0, {
+      notes: this.state.notes.size,
+      worker: navigator.serviceWorker?.controller ? 1 : 0,
+    });
   }
 
   private async flushOutgoingWorkspace(identity: ServerIdentity): Promise<void> {
@@ -1464,6 +1481,7 @@ export class TansuApp {
   }
 
   private async activateTab(identity: TabIdentity): Promise<void> {
+    const startedAt = performance.now();
     const outgoingTab = this.attachedEditor?.tab;
     this.captureActiveEditor();
     if (outgoingTab?.kind === "saved" && tabIsDirty(outgoingTab)) this.scheduleAutoSave(outgoingTab);
@@ -1471,7 +1489,12 @@ export class TansuApp {
     this.abortAssetLoads();
     this.render();
     const tab = activeTab(this.state);
-    if (tab !== undefined) await this.ensureTabLoaded(tab);
+    if (tab === undefined) return;
+    const wasLoaded = tab.kind !== "saved" || tab.doc !== null;
+    await this.ensureTabLoaded(tab);
+    if (wasLoaded || tab.kind !== "saved") return;
+    if (tab.doc !== null) measurePainted("web.note.open", startedAt);
+    else if (tab.session?.state.status === "unavailable") measureFailure("web.note.open", "note.unavailable", performance.now() - startedAt);
   }
 
   private async openNote(id: ReturnType<typeof toNoteId>): Promise<void> {
@@ -1752,14 +1775,16 @@ export class TansuApp {
       this.state.commandHits = null;
       return;
     }
+    this.commandSearchStartedAtMs ??= Date.now();
+    const startedAt = performance.now();
     const request = this.commandSearchSeq;
     this.commandSearchTimer = window.setTimeout(() => {
       this.commandSearchTimer = undefined;
-      this.runAsync(this.runCommandSearch(request, query), "Search failed");
+      this.runAsync(this.runCommandSearch(request, query, startedAt), "Search failed");
     }, SEARCH_DEBOUNCE_MS);
   }
 
-  private async runCommandSearch(request: number, query: string): Promise<void> {
+  private async runCommandSearch(request: number, query: string, startedAt: number): Promise<void> {
     const client = this.vaultClient;
     const serverIdentity = this.identity;
     if (client === null || serverIdentity === null) return;
@@ -1774,8 +1799,17 @@ export class TansuApp {
       if (request !== this.commandSearchSeq || this.state.activeOverlay !== "command" ||
         !this.isCurrentVault(serverIdentity, client)) return;
       this.state.commandHits = response.hits;
-      this.continueHunt(client, query, savedNoteIds(response.hits));
+      this.continueHunt(client, {
+        startedAtMs: this.commandSearchStartedAtMs ?? Date.now(),
+        query,
+        noteIds: savedNoteIds(response.hits),
+        close: [],
+        dropped: [],
+        offline: false,
+        addedWords: 0,
+      });
       this.render();
+      measurePainted("web.search", startedAt, { candidates: response.hits.length });
     } catch (error) {
       if (abort.signal.aborted) return;
       if (!isUnreachable(error)) throw error;
@@ -1786,17 +1820,20 @@ export class TansuApp {
     }
   }
 
-  private continueHunt(client: VaultClient, query: string, noteIds: string[]): void {
-    if (this.state.boot?.settings.searchJournal !== true) return;
-    const queries = this.hunt?.client === client ? this.hunt.queries : [];
-    this.hunt = { client, queries: withShownResults(queries, query, noteIds, Date.now()) };
+  private continueHunt(client: VaultClient, shown: ShownNotes): void {
+    if (this.hunt?.client !== client) this.hunt = { client, hunting: new SearchHunting(shown) };
+    this.hunt.hunting.show(shown, Date.now());
   }
 
-  private finishHunt(opened: HuntOpened | null): void {
+  private finishHunt(opened: HuntNote | null): void {
     const hunt = this.hunt;
     this.hunt = null;
+    this.commandSearchStartedAtMs = null;
     if (hunt === null) return;
-    void hunt.client.recordHunt({ queries: hunt.queries, opened })
+    if (hunt.hunting.startedAtMs !== this.measuredHuntMs) hunt.hunting.measure(opened);
+    this.measuredHuntMs = hunt.hunting.startedAtMs;
+    if (this.state.boot?.settings.searchJournal !== true) return;
+    void hunt.client.recordHunt(hunt.hunting.finish(opened))
       .catch((error) => logClientEvent("warn", "client.search_journal", { error: errorSummary(error) }));
   }
 
@@ -1957,6 +1994,7 @@ export class TansuApp {
     }
     if (!sameTabIdentity(this.state.activeTab, looking.tab)) return;
     this.look = look;
+    this.hunt?.hunting.look(look.noteId, Date.now());
     this.keepsPassageInView = true;
     this.state.recall = looking;
     this.backLevels.push();
@@ -1993,7 +2031,7 @@ export class TansuApp {
     this.clearFindHighlights();
     this.touchRecent(look.noteId);
     if (this.hunt === null && this.recallShown !== null && this.vaultClient !== null) {
-      this.continueHunt(this.vaultClient, this.recallShown.query, this.recallShown.noteIds);
+      this.continueHunt(this.vaultClient, this.recallShown);
     }
     this.finishHunt({ noteId: look.noteId, atMs: Date.now() });
     this.render();
@@ -3166,6 +3204,7 @@ export class TansuApp {
 
   private notifyStorageFailure(error: unknown): void {
     logClientEvent("error", "client.storage", { error: errorSummary(error) });
+    measureFailure("web.storage", errorCode(error));
     this.notify("Local recovery storage failed. Export your draft before closing this tab.");
   }
 
@@ -3225,6 +3264,7 @@ export class TansuApp {
         return;
       }
       logClientEvent("error", "client.error", { error: errorSummary(error), message });
+      measureFailure("web.action", errorCode(error), 0, errorPlace(error));
       this.notify(message);
     });
     if (track) this.trackAction(handled);

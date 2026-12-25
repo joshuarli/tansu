@@ -130,6 +130,9 @@ export class SharedLockManager implements WorkspaceLockManager {
     if (options.mode !== undefined && options.mode !== "exclusive") {
       return Promise.reject(new Error("Workspace locks are exclusive"));
     }
+    if (options.ifAvailable === true && options.signal !== undefined) {
+      return Promise.reject(new DOMException("ifAvailable and signal cannot be used together", "NotSupportedError"));
+    }
     if (options.signal?.aborted) return Promise.reject(aborted(options.signal));
     const unavailable = options.ifAvailable === true && (this.holders.has(name) || this.queued(name));
     if (unavailable) return Promise.resolve(callback(null)).then(() => undefined);

@@ -2,17 +2,19 @@ pub(crate) mod client;
 mod mcp;
 
 use crate::api_types::{
-    ClueRequest, ReadNotesRequest, RecoverNoteRequest, RecoverNoteResponse, SaveLinkRequest, SearchHunt, V2ApiErrorKind, V2ApiErrorResponse,
+    BrowserReport, BrowserReportResponse, ClueRequest, ReadNotesRequest, RecoverNoteRequest, RecoverNoteResponse, SaveLinkRequest, SearchHunt, V2ApiErrorKind, V2ApiErrorResponse,
     V2CreateNoteRequest, V2DeleteNoteRequest, V2RenameNoteRequest, V2RestoreConflictRequest,
     V2RestoreRevisionRequest, V2SaveNoteDeltaRequest, V2SaveNoteRequest, V2SearchRequest,
     V2SettingsRequest,
 };
 use crate::app::App;
 use crate::http::{HttpRequest, HttpResponse};
-use crate::telemetry;
+use crate::telemetry::{self, BrowserReportError};
 use crate::vault::V2VaultError;
 use crate::{Error, Result};
 use std::time::Instant;
+
+const TELEMETRY_PATH: &str = "/api/v2/telemetry";
 
 #[derive(deser::Serialize)]
 struct HealthResponse {
@@ -34,6 +36,9 @@ pub(crate) fn http_operation(method: &str, path: &str) -> &'static str {
     }
     if path == "/api/v2/bootstrap" {
         return "http.bootstrap";
+    }
+    if path == TELEMETRY_PATH {
+        return "http.telemetry";
     }
     if path.starts_with("/api/v2/auth/") {
         return "http.auth";
@@ -222,6 +227,16 @@ fn dispatch_v2_api(app: &App, request: &HttpRequest) -> std::result::Result<Http
     }
     if path == "/api/v2/bootstrap" {
         return v2_json(200, &app.v2_bootstrap(), "bootstrap");
+    }
+    if path == TELEMETRY_PATH && request.method == "POST" {
+        let report = parse_v2_body::<BrowserReport>(&request.body)?;
+        let accepted = telemetry::record_browser(report).map_err(|error| {
+            V2VaultError::Api(match error {
+                BrowserReportError::Invalid(message) => V2ApiErrorKind::BadRequest { message: message.to_string() },
+                BrowserReportError::Full { retry_after_ms } => V2ApiErrorKind::RateLimited { retry_after_ms },
+            })
+        })?;
+        return v2_json(200, &BrowserReportResponse { accepted }, "telemetry");
     }
     validate_v2_server_instance(app, &request.headers).map_err(V2VaultError::Api)?;
     let rest = path.strip_prefix("/api/v2/vaults/").ok_or_else(|| {

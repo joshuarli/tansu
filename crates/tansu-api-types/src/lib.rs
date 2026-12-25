@@ -3,6 +3,7 @@ mod epoch;
 mod hunt;
 mod ingest;
 mod source;
+mod telemetry;
 
 use deser::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
@@ -10,7 +11,7 @@ use ts_rs::TS;
 
 pub use clue::{ClueCandidate, CluePassage, ClueRequest, ClueResponse, ClueSource};
 pub use epoch::{RecoverNoteRequest, RecoverNoteResponse, RecoverOutcome, RecoveredState};
-pub use hunt::{HuntOpened, HuntQuery, SearchHunt, SearchHuntResponse};
+pub use hunt::{HuntNote, HuntQuery, SearchHunt, SearchHuntResponse};
 pub use ingest::{
     ClaimImportRequest, ClaimImportResponse, ClientInfo, ClientScope, CompleteImportRequest,
     FailImportRequest, ImportClaim, ImportRecord, ImportState, IngestItem, IngestOutcome,
@@ -19,6 +20,10 @@ pub use ingest::{
 pub use source::{
     CheckpointSourceRequest, ClaimSourceRequest, ClaimSourceResponse, FailSourceRequest,
     FinishSourceRequest, SourceClaim, SourceCollection, SourceHealth, SourceLease, SourceList, SourceStatus,
+};
+pub use telemetry::{
+    BrowserErrorCode, BrowserEvent, BrowserKind, BrowserLoss, BrowserMeasure, BrowserOperation, BrowserOutcome,
+    BrowserReport, BrowserReportResponse, BrowserTrace,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

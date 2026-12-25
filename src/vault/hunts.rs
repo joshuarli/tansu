@@ -4,6 +4,8 @@ use crate::api_types::{SearchHunt, SearchHuntResponse, V2ApiErrorKind};
 const MAX_QUERIES: usize = 64;
 const MAX_QUERY_BYTES: usize = 1024;
 const MAX_SHOWN: usize = 20;
+const MAX_JUDGED: usize = 64;
+const MAX_LOOKED: usize = 64;
 const MAX_NOTE_ID_BYTES: usize = 64;
 
 impl VaultRuntime {
@@ -30,9 +32,16 @@ fn validate_hunt(hunt: &SearchHunt) -> Result<(), &'static str> {
         if query.shown.len() > MAX_SHOWN {
             return Err("a hunt query lists at most 20 shown notes");
         }
+        if query.close.len() > MAX_JUDGED || query.dropped.len() > MAX_JUDGED {
+            return Err("a hunt query lists at most 64 close and 64 dropped notes");
+        }
     }
-    let shown = hunt.queries.iter().flat_map(|query| &query.shown);
-    if shown.chain(hunt.opened.iter().map(|opened| &opened.note_id)).any(|id| id.is_empty() || id.len() > MAX_NOTE_ID_BYTES) {
+    if hunt.looked.len() > MAX_LOOKED {
+        return Err("a hunt lists at most 64 looks");
+    }
+    let listed = hunt.queries.iter().flat_map(|query| query.shown.iter().chain(&query.close).chain(&query.dropped));
+    let visited = hunt.looked.iter().chain(&hunt.opened).map(|note| &note.note_id);
+    if listed.chain(visited).any(|id| id.is_empty() || id.len() > MAX_NOTE_ID_BYTES) {
         return Err("a hunt names notes by their identifier");
     }
     Ok(())

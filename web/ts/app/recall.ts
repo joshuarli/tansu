@@ -5,7 +5,10 @@ import { parsePaletteQuery } from "./commands.ts";
 import type { FoundClues } from "./v2-api.ts";
 import { arrangeWall, clueRequest, markTyped, newHunt, type Hunt, type Wall } from "./recall-hunt.ts";
 import { glide, prefersStillness } from "./recall-motion.ts";
+import type { ShownNotes } from "./search-hunt.ts";
 import { followSidewaysDrags } from "./sideways-drag.ts";
+import { errorCode } from "../telemetry/error-code.ts";
+import { measureFailure, measurePainted } from "../telemetry/measure.ts";
 
 const TYPING_PAUSE_MS = 60;
 const SWIPE_PX = 80;
@@ -36,7 +39,7 @@ export type RecallHost = {
   look: (look: Look) => void;
   leave: () => void;
   openActions: () => void;
-  onShown: (query: string, noteIds: string[]) => void;
+  onShown: (shown: ShownNotes) => void;
   onStartOver: () => void;
   /** Notes that are too large to index. */
   unsearchableNotes: () => number;
@@ -63,6 +66,8 @@ export class RecallScreen {
   private hunt = newHunt();
   private request: AbortController | null = null;
   private pause: number | undefined;
+  /** When the person last changed the hunt, on the clock of `performance.now()`. */
+  private changedAt = 0;
   private pictures = new AbortController();
   private readonly pictureUrls = new Map<string, Promise<string>>();
   private readonly chips = el("div", "recall-chips");
@@ -86,6 +91,8 @@ export class RecallScreen {
         this.host.openActions();
         return;
       }
+      this.changedAt = performance.now();
+      this.hunt.startedAtMs ??= Date.now();
       this.hunt.words = this.input.value;
       window.clearTimeout(this.pause);
       this.pause = window.setTimeout(() => void this.update(false), TYPING_PAUSE_MS);
@@ -158,6 +165,7 @@ export class RecallScreen {
   }
 
   private change(next: Partial<Hunt>): void {
+    this.changedAt = performance.now();
     Object.assign(this.hunt, next);
     this.input.value = this.hunt.words;
     void this.update(true);
@@ -179,17 +187,28 @@ export class RecallScreen {
     }
     const abort = new AbortController();
     this.request = abort;
+    const { changedAt } = this;
     try {
       const found = await this.host.findClues(request, abort.signal);
       if (abort.signal.aborted) return false;
-      this.host.onShown(request.fragments.join(" "), found.candidates.map(({ noteId }) => noteId));
+      this.host.onShown({
+        startedAtMs: this.hunt.startedAtMs ?? Date.now(),
+        query: request.fragments.join(" "),
+        noteIds: found.candidates.map(({ noteId }) => noteId),
+        close: request.close,
+        dropped: request.dropped,
+        offline: found.offline,
+        addedWords: this.hunt.addedWords,
+      });
       const caveat = found.offline ? FOUND_OFFLINE : this.host.searchIsBehind() ? SEARCH_IS_BEHIND : null;
       const show = () => this.showWall(arrangeWall(this.hunt, found, isWide()), caveat);
       if (gliding) glide(show);
       else show();
+      measurePainted(found.offline ? "web.search.offline" : "web.search", changedAt, { candidates: found.candidates.length });
       return true;
     } catch (error) {
       if (abort.signal.aborted) return false;
+      measureFailure("web.search", errorCode(error), performance.now() - changedAt);
       this.host.onFailure(error);
       this.showMessage("Search needs the server, and it did not answer. Check your connection, then change a word to try again.", null);
       return false;
@@ -285,7 +304,10 @@ export class RecallScreen {
   }
 
   private word(word: string): HTMLElement {
-    return button(word, `Add ${word}`, () => this.change({ words: `${this.hunt.words.trim()} ${word}` }), "recall-word");
+    return button(word, `Add ${word}`, () => this.change({
+      words: `${this.hunt.words.trim()} ${word}`,
+      addedWords: this.hunt.addedWords + 1,
+    }), "recall-word");
   }
 
   private face(note: ClueCandidate): HTMLElement {

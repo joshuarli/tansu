@@ -1,4 +1,4 @@
-use stats_producer::{Producer, ProducerConfig};
+use stats_producer::ProducerConfig;
 use std::fs;
 use tansu::api::handle_v2_api;
 use tansu::api_types::V2NotePrecondition;
@@ -9,8 +9,8 @@ use tansu::telemetry::{self, Telemetry};
 
 #[test]
 fn a_save_succeeds_when_stats_is_unreachable_and_drops_stay_bounded() {
-    let producer = Producer::new(ProducerConfig::new("http://127.0.0.1:1", "tansu", "test-token", "test-release")).unwrap();
-    assert!(telemetry::init_with(Telemetry::new(producer)));
+    let telemetry = Telemetry::new(ProducerConfig::new("http://127.0.0.1:1", "tansu", "test-token", "test-release")).unwrap();
+    assert!(telemetry::init_with(telemetry));
 
     let root = tempfile::tempdir().unwrap();
     let vault_root = root.path().join("vault");

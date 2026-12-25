@@ -165,6 +165,7 @@ build-linux-musl-x86_64:
 
 IAC_ROOT ?= $(CURDIR)/../iac
 
+release: export TANSU_RELEASE = $(shell git rev-parse HEAD | cut -c1-12)
 release: build-linux-musl-x86_64
 	@test -z "$$(git status --porcelain --untracked-files=no)" || { echo 'release packages a committed tree; commit first' >&2; exit 1; }
 	rm -rf "$(CURDIR)/.work/release"
