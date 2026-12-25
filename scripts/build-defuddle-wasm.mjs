@@ -88,6 +88,20 @@ function cachedCargoInstallWasmBindgen(version, target) {
   return resolve(cargoInstallWasmBindgenRoot(version, target), "bin", "wasm-bindgen");
 }
 
+function reportDefuddleRevision() {
+  let revision;
+  try {
+    const git = (...args) => execFileSync("git", args, { cwd: defuddleRepositoryRoot, encoding: "utf8" }).trim();
+    revision = git("rev-parse", "HEAD") + (git("status", "--porcelain", "--untracked-files=no") === "" ? "" : " with local changes");
+  } catch {
+    revision = "an unknown revision";
+  }
+  console.log(`Building defuddle-rs at ${revision} from ${defuddleRepositoryRoot}.`);
+  if (revision !== defuddleRepositoryCommit) {
+    console.warn(`warning: this repository pins defuddle-rs at ${defuddleRepositoryCommit}.`);
+  }
+}
+
 function ensureDefuddleRepository() {
   const managed = defuddleRepositoryRoot === managedDefuddleRepositoryRoot && !process.env.DEFUDDLE_RS_DIR;
   if (existsSync(defuddleRepositoryRoot)) {
@@ -154,6 +168,7 @@ function ensureDefuddleRepository() {
 }
 
 ensureDefuddleRepository();
+reportDefuddleRevision();
 
 function readWasmBindgenCrateVersion() {
   try {
