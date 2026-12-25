@@ -398,9 +398,8 @@ and deletes nothing. Build it when a vault's history passes 1 GB or tenants get 
   fixture and on a vault ten times the size of the owner's. Runs on a busy host
   gave similar medians for both sizes.
 - Write a multi-tenant threat model and review it.
-- Carry one trace ID from each user action through client and server log
-  events. Log completion durations for note opens, saves, and ingest jobs,
-  normalized error fields, and dropped-event counts.
+- Group the requests of one user action in one trace. Each request already joins
+  its client and server events; [Observability](observability.md) lists what is measured.
 
 Exit: a restore drill produces a canonical export identical to the backed-up
 tenant's, and the objectives are reported.
