@@ -50,6 +50,11 @@ const prebuiltWasmBindgenReleases = {
     "aarch64-unknown-linux-musl": "2ed4351c35dd9440308bbb02767d47ea278efe851a52465300f3c94f5b6c2a87",
     "x86_64-unknown-linux-musl": "82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e",
   },
+  "0.2.130": {
+    "aarch64-apple-darwin": "b90ddb9357f584b1af897d58ad77e4cce2b48fc17e2a967bc249a87f72809444",
+    "aarch64-unknown-linux-musl": "99ffc93ce80081b91632e2b539b782821a8f3439ab0fddc645287462b2f55d3d",
+    "x86_64-unknown-linux-musl": "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f",
+  },
 };
 
 function prebuiltWasmBindgenTarget() {
