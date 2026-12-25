@@ -24,6 +24,18 @@ impl SnapshotReadError {
     }
 }
 
+const MAX_LZ4_EXPANSION: usize = 255;
+
+/// The length in front of the data is allocated before the data is read, so a damaged one must
+/// not ask for more than LZ4 can produce.
+fn decompress(compressed: &[u8]) -> Option<Vec<u8>> {
+    let length = usize::try_from(u32::from_le_bytes(*compressed.first_chunk()?)).ok()?;
+    if length > compressed.len().saturating_mul(MAX_LZ4_EXPANSION) {
+        return None;
+    }
+    decompress_size_prepended(compressed).ok()
+}
+
 pub fn canonical_markdown_string(content: &str) -> String {
     normalize_lf(content)
 }
@@ -118,8 +130,7 @@ pub(crate) fn read_snapshot_bytes_for_reconciliation(
             SnapshotReadError::Other(Error::Io(error))
         }
     })?;
-    let bytes = decompress_size_prepended(&compressed)
-        .map_err(|_| SnapshotReadError::Corrupt(hash.to_string()))?;
+    let bytes = decompress(&compressed).ok_or_else(|| SnapshotReadError::Corrupt(hash.to_string()))?;
     #[cfg(test)]
     crate::paths::whole_reads::record(bytes.len());
     let document = SourceDocument::from_disk(&bytes)
@@ -182,8 +193,7 @@ pub fn read_conflict_draft(
         .join(note_id)
         .join(format!("{draft_id}.lz4"));
     let compressed = fs::read(path)?;
-    let bytes = decompress_size_prepended(&compressed)
-        .map_err(|_| Error::Internal("corrupt conflict draft".to_string()))?;
+    let bytes = decompress(&compressed).ok_or_else(|| Error::Internal("corrupt conflict draft".to_string()))?;
     let content = validate_and_canonicalize(&bytes)?;
     if source_hash(&content) != expected_hash {
         return Err(Error::Internal("conflict draft hash mismatch".to_string()));
@@ -316,6 +326,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(read_snapshot_bytes(dir.path(), "note", "../../../../etc/passwd").is_err());
         assert!(read_snapshot_bytes(dir.path(), "../../note", &source_hash("safe")).is_err());
+    }
+
+    #[test]
+    fn a_damaged_length_is_corrupt_without_a_large_allocation() {
+        let compressed = compress_prepend_size(b"# Note\n");
+        assert_eq!(decompress(&compressed).unwrap(), b"# Note\n");
+        let repetitive = vec![b'a'; 1 << 20];
+        assert_eq!(decompress(&compress_prepend_size(&repetitive)).unwrap(), repetitive);
+        let mut damaged = compressed;
+        damaged[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(u32::MAX as usize > damaged.len() * MAX_LZ4_EXPANSION);
+        assert!(decompress(&damaged).is_none());
+        assert!(decompress(&[1, 2]).is_none());
     }
 
     #[test]
