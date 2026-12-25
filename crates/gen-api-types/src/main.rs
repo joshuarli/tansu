@@ -89,7 +89,6 @@ fn main() {
     push::<ReadNotesResponse>(&mut output);
     push::<RecoveredState>(&mut output);
     push::<RecoverNoteRequest>(&mut output);
-    push::<RecoverOutcome>(&mut output);
     push::<RecoverNoteResponse>(&mut output);
     push::<ClueRequest>(&mut output);
     push::<ClueSource>(&mut output);

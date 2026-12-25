@@ -1,5 +1,4 @@
 use super::{V2Result, V2VaultError, VaultRuntime, v2_search_error};
-use crate::Error;
 use crate::api_types::{
     ClueCandidate, CluePassage, ClueRequest, ClueResponse, ClueSource, V2ApiErrorKind, V2SourceRange,
 };
@@ -13,11 +12,11 @@ impl VaultRuntime {
     pub fn clues(&self, request: &ClueRequest) -> V2Result<ClueResponse> {
         validate(request)
             .map_err(|message| V2VaultError::Api(V2ApiErrorKind::BadRequest { message: message.to_string() }))?;
-        let _op = self.lock_op();
         let found = {
+            let mut search = self.search.lock().expect("search mutex poisoned");
             let catalog = self.lock_catalog();
             let settings = catalog.settings()?;
-            self.search.lock().expect("search mutex poisoned").clues(
+            search.clues(
                 &request.fragments.join(" "),
                 &request.close,
                 &request.dropped,
@@ -31,9 +30,9 @@ impl VaultRuntime {
         let catalog = self.lock_catalog();
         let mut candidates = Vec::with_capacity(found.candidates.len());
         for clue in found.candidates {
-            let note = catalog
-                .note_by_id(&clue.note_id)?
-                .ok_or_else(|| Error::NotFound(clue.note_id.clone()))?;
+            let Some(note) = catalog.note_by_id(&clue.note_id)? else {
+                continue;
+            };
             let provenance = catalog.provenance(&clue.note_id)?;
             candidates.push(ClueCandidate {
                 revision: note.seq,

@@ -121,7 +121,11 @@ class Simulation {
     const note = this.pickNote(device);
     const text = note === null ? null : await device.text(note);
     if (note === null || text === null || device.engine.note(note.noteId) !== note) return;
-    if (!await this.change(device, note.noteId, () => device.engine.remove(note.noteId))) return;
+    let removedNote = false;
+    const changed = await this.change(device, note.noteId, async () => {
+      removedNote = await device.engine.remove(note.noteId, visibleText(note)!);
+    });
+    if (!changed || !removedNote) return;
     const removed = markersIn([text]);
     this.required = this.required.difference(removed);
     this.log(`${device.name} deletes ${note.noteId} with ${[...removed].join(" ")}`);
@@ -181,13 +185,18 @@ class Simulation {
   }
 
   private async markersOnServer(): Promise<Set<string>> {
+    const drafts = await this.draftsOnServer();
+    const files = await this.server.files();
+    return markersIn([...files.values(), ...drafts.map(({ content }) => content)]);
+  }
+
+  private async draftsOnServer() {
     await this.server.failAt(null);
     await this.server.kill();
     await this.server.start();
     const drafts = await this.server.drafts(this.vault);
     await this.server.kill();
-    const files = await this.server.files();
-    return markersIn([...files.values(), ...drafts]);
+    return drafts;
   }
 
   private async converged() {
@@ -232,7 +241,7 @@ class Simulation {
     return null;
   }
 
-  /** What each device shows, what the files hold, and the markers that nothing kept. */
+  /** What each device shows, what the files hold, and the markers in neither a file nor a draft that a device knows. */
   async outcome() {
     const shown = await Promise.all(this.devices.map(async (device) => {
       const notes = device.engine.visibleNotes();
@@ -241,7 +250,10 @@ class Simulation {
       ));
     }));
     const files = await this.server.files();
-    const kept = await this.markersOnServer();
+    const offered = new Set(this.devices.flatMap((device) =>
+      [...device.engine.storedNotes()].flatMap((note) => note.conflictDrafts.map((draftId) => `${note.noteId} ${draftId}`))));
+    const drafts = (await this.draftsOnServer()).filter(({ noteId, draftId }) => offered.has(`${noteId} ${draftId}`));
+    const kept = markersIn([...files.values(), ...drafts.map(({ content }) => content)]);
     return { shown, files, lost: [...this.required.difference(kept)] };
   }
 

@@ -472,7 +472,7 @@ pub fn write_vault_asset_new(root: &Path, name: &str, bytes: &[u8]) -> Result<()
     Ok(())
 }
 
-fn open_vault_file(root: &Path, relative: &Path) -> Result<File> {
+pub(crate) fn open_vault_file(root: &Path, relative: &Path) -> Result<File> {
     let root_fd = openat_path(
         current_directory(),
         root.as_os_str(),
@@ -583,6 +583,27 @@ pub fn create_visible_parent(root: &Path, note_path: &str) -> Result<PathBuf> {
         }
     }
     checked_visible_path(&root, &normalized)
+}
+
+pub(crate) fn normalize_asset_path(path: &str) -> Result<PathBuf> {
+    let raw = Path::new(path);
+    if raw.is_absolute() {
+        return Err(Error::BadRequest("asset path must be relative".to_string()));
+    }
+    let mut normalized = PathBuf::new();
+    for component in raw.components() {
+        match component {
+            Component::Normal(part) => normalized.push(part),
+            _ => return Err(Error::BadRequest("invalid asset path".to_string())),
+        }
+    }
+    if normalized
+        .components()
+        .any(|part| part.as_os_str() == ".tansu")
+    {
+        return Err(Error::BadRequest("invalid asset path".to_string()));
+    }
+    Ok(normalized)
 }
 
 pub fn title_from_path(path: &str) -> String {

@@ -53,7 +53,8 @@ App settings use a separate SQLite database from each vault's catalog settings.
 The first-run server serves setup until app settings are saved.
 `PUT /api/v2/app/settings` responds with `restartRequired: true`; restart the
 server to apply changed vaults or auth policy. In authenticated mode, the write
-requires a session and CSRF token.
+requires a session and CSRF token. Settings that cannot be used return `400 bad_request`
+with the reason, and a settings store that fails returns `500 internal`.
 
 Vault routes are matched in [API dispatch](../src/api.rs), client routes in
 [client dispatch](../src/api/client.rs), and the rest in [HTTP dispatch](../src/http.rs). Request
@@ -209,7 +210,8 @@ recover the same notes in any order and repeat a request safely. The response is
   restore, the two edits were merged. A note the backup does not have returns with
   its own ID. A note deleted after the restore returns as a new note.
 - `conflict`: the edits clash, so the note is unchanged and the client's text is a
-  conflict draft.
+  conflict draft. The response also holds the canonical document as `current` and the
+  `draft` metadata, as a save conflict does. A repeated request returns the same draft.
 - `deleted`: the note is deleted. A note edited after the restore is kept, with the
   outcome `superseded`.
 
@@ -325,6 +327,8 @@ variant, so a normal event cannot serialize with `resyncRequired: true`.
 reconciliation; removed notes arrive as `noteDeleted`. Clients merge the
 changed metadata and remove only the IDs named by `noteDeleted`. If an event
 cannot fit the bounded stream payload, the server sends `resyncRequired`.
+`searchChanged` is sent when the state of the search index changes, and once after a
+settings write.
 
 ### Browser measurements
 
@@ -369,7 +373,8 @@ import, and agents use it to save links and search. A client sends
 `Authorization: Bearer TOKEN`. The token names its vault, so client routes take no
 `vaultId` and no `X-Tansu-Server-Instance`. They ignore cookies, and no other route
 accepts a bearer token. A missing, wrong, or revoked token gets `auth_required`.
-A token without the route's scope gets `forbidden`. A [tool](#mcp) outside the token's
+A token without the route's scope gets `forbidden`. A token whose vault failed to open
+gets `503 vault_unavailable`. A [tool](#mcp) outside the token's
 scopes is answered as an unknown tool.
 [Deployment](deployment.md#connect-an-extension-or-an-agent) shows how to create
 one.
@@ -395,7 +400,8 @@ one.
 #### Items
 
 Every item becomes its own note at `imports/<title>.md`, with a number added when
-that path is taken. `source` and `externalId` together identify the item, so the same
+that path is taken. When the numbered paths are taken too, a short hash of the item's
+identity replaces the number. `source` and `externalId` together identify the item, so the same
 video reached through two links is one item. `markdown` is at most 8 MiB and is
 stored as sent. Each item gets its own result, and one rejected item does not stop
 the others. A request that does not decode is refused as a whole. After an

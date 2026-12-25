@@ -100,10 +100,7 @@ export function nextTheme(theme: Theme): Theme {
 }
 
 export function parseTheme(value: string | null): Theme {
-  if (value === null) return "light";
-  const theme = THEMES.find((candidate) => candidate === value);
-  if (theme === undefined) throw new TypeError(`Unsupported saved theme: ${value}`);
-  return theme;
+  return THEMES.find((candidate) => candidate === value) ?? "light";
 }
 
 export type State = {

@@ -8,8 +8,12 @@ pub fn hash_of(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+pub fn is_hash(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub fn blob_path(root: &Path, hash: &str) -> Result<PathBuf> {
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !is_hash(hash) {
         return Err(Error::BadRequest("invalid blob hash".to_string()));
     }
     Ok(root.join(&hash[..2]).join(hash))

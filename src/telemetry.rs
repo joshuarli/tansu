@@ -1,6 +1,7 @@
 use crate::api_types::{BrowserEvent, BrowserKind, BrowserOutcome, BrowserReport};
 use stats_producer::{OperationEvent, Producer, ProducerConfig, ProducerError, Trace};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,6 +19,7 @@ pub struct Telemetry {
 }
 
 struct Service {
+    has_reported_loss: AtomicBool,
     config: ProducerConfig,
     server: Producer,
     /// One producer for each release that a browser runs, because a producer reports one release.
@@ -42,14 +44,14 @@ impl Telemetry {
 
     pub fn record(&self, operation: &str, outcome: &str, duration_ms: u64, work: impl IntoIterator<Item = (&'static str, u64)>) {
         let Some(service) = &self.service else { return };
-        service.server.record(event(operation, outcome, duration_ms, work));
+        service.record(event(operation, outcome, duration_ms, work));
     }
 
     fn record_failure(&self, operation: &str, error_code: &'static str, duration_ms: u64, work: impl IntoIterator<Item = (&'static str, u64)>) {
         let Some(service) = &self.service else { return };
         let mut event = event(operation, "failed", duration_ms, work);
         event.error_code = Some(error_code.to_owned());
-        service.server.record(event);
+        service.record(event);
     }
 
     pub fn record_response(&self, operation: &str, error_code: Option<&str>, duration_ms: u64, bytes: [u64; 2], trace: Option<Trace>) {
@@ -59,7 +61,7 @@ impl Telemetry {
         let mut event = event(operation, outcome, duration_ms, [("request_bytes", request_bytes), ("response_bytes", response_bytes)]);
         event.error_code = error_code.map(str::to_owned);
         event.trace = trace;
-        service.server.record(event);
+        service.record(event);
     }
 
     /// Passes on what a browser measured. False when this server reports to no Stats service.
@@ -95,6 +97,7 @@ impl Telemetry {
         if let Some(first) = expired.first() {
             producer.record(loss_event(&first.id, expired.len() as u64, report.browser));
         }
+        service.report_first_loss(producer);
         Ok(true)
     }
 
@@ -108,6 +111,10 @@ impl Telemetry {
         self.each_producer(|producer| {
             let _ = producer.shutdown();
         });
+        let dropped = self.dropped();
+        if dropped > 0 {
+            eprintln!("telemetry: Stats did not receive {dropped} events");
+        }
     }
 
     fn each_producer(&self, act: impl Fn(&Producer)) {
@@ -117,8 +124,13 @@ impl Telemetry {
         browsers.iter().for_each(|producer| act(producer));
     }
 
+    /// The events of the server and of browsers that Stats did not receive.
     pub fn dropped(&self) -> u64 {
-        self.service.as_ref().map_or(0, |service| service.server.stats().dropped)
+        let dropped = AtomicU64::new(0);
+        self.each_producer(|producer| {
+            dropped.fetch_add(producer.stats().dropped, Ordering::Relaxed);
+        });
+        dropped.into_inner()
     }
 
     pub fn last_error(&self) -> Option<String> {
@@ -129,7 +141,28 @@ impl Telemetry {
 impl Service {
     fn new(config: ProducerConfig) -> Result<Self, ProducerError> {
         let config = ProducerConfig { queue_limit: QUEUE_LIMIT, ..config };
-        Ok(Self { server: Producer::new(config.clone())?, config, browsers: Mutex::default() })
+        Ok(Self {
+            has_reported_loss: AtomicBool::new(false),
+            server: Producer::new(config.clone())?,
+            config,
+            browsers: Mutex::default(),
+        })
+    }
+
+    fn record(&self, event: OperationEvent) {
+        self.server.record(event);
+        self.report_first_loss(&self.server);
+    }
+
+    fn report_first_loss(&self, producer: &Producer) {
+        if self.has_reported_loss.load(Ordering::Relaxed) {
+            return;
+        }
+        let stats = producer.stats();
+        if stats.dropped > 0 && !self.has_reported_loss.swap(true, Ordering::Relaxed) {
+            let reason = stats.last_error.as_deref().unwrap_or("the queue is full");
+            eprintln!("telemetry: Stats is not receiving every event ({reason})");
+        }
     }
 }
 

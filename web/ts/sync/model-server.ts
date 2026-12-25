@@ -1,8 +1,16 @@
-import type { NoteEvent, Sending, ServerVersion } from "./note.js";
+import type { RecoverNoteResponse } from "../types.generated.ts";
+import type { NoteEvent, Precondition, Sending, ServerVersion } from "./note.js";
 
 /**
- * A model of the server's per-note rules for the exhaustive check. A text is a list of regions,
- * so two edits merge exactly when they change different regions, and a text is its own hash.
+ * A model of the server's per-note rules for the exhaustive check. `save-rules.json` holds the
+ * cases that this model and the server both answer. The model differs from the server in these ways:
+ * - A text is a list of regions and its own source and disk hash, so two edits merge exactly when
+ *   they change different regions.
+ * - The server remembers every epoch. A test removes one from `epochBases` to make it unknown.
+ * - Draft IDs count up for the server and not for each note.
+ * - No request waits for its file to be written. Only `interruptedCreate` and `interruptedSave`
+ *   stand for crashes, and only `interruptedCreate` stands for a program that changes files.
+ * - Titles, tags and times are empty, and limits on sizes and paths are missing.
  */
 export type ModelServer = {
   epoch: number;
@@ -13,6 +21,7 @@ export type ModelServer = {
   /** The texts that were once a note's current version. */
   accepted: string[];
   drafts: string[];
+  /** The answers to accepted and conflicting writes, by `requestKey`. */
   outcomes: Record<string, NoteEvent>;
   epochBases: Record<string, Record<string, EpochBase>>;
   events: ServerEvent[];
@@ -62,14 +71,22 @@ export function read(server: ModelServer, noteId: string): NoteEvent {
 /** Applies a request to `server` and returns the event that its response gives the client. */
 export function handle(server: ModelServer, noteId: string, request: Sending): NoteEvent {
   if (request.kind === "recover") {
-    recover(server, noteId, request);
-    return { kind: "recovered" };
+    const outcome = recover(server, noteId, request);
+    return typeof outcome === "string" ? { kind: "recovered" } : outcome;
   }
-  const repeated = server.outcomes[request.mutationId];
+  const key = requestKey(noteId, request);
+  const repeated = server.outcomes[key];
   if (repeated !== undefined) return repeated;
   const outcome = write(server, noteId, request);
-  if (outcome.kind !== "rejected") server.outcomes[request.mutationId] = outcome;
+  if (outcome.kind !== "rejected") server.outcomes[key] = outcome;
   return outcome;
+}
+
+/** What the server recognizes a repeated request by. */
+export function requestKey(noteId: string, request: Sending): string {
+  if (request.kind !== "recover") return request.mutationId;
+  const { epoch, live, revision } = request;
+  return JSON.stringify([noteId, epoch, revision, live?.path, live?.sourceHash]);
 }
 
 /** A create that ends in a crash, after which another program replaces the file with `found`. */
@@ -109,12 +126,9 @@ function write(
   const current = versionOf(server, noteId);
   if (current === null) return { kind: "rejected", reason: "notFound" };
   if (request.kind === "save") {
-    return save(server, noteId, current, request.precondition.baseSourceHash, request.sourceHash);
+    return save(server, noteId, current, request.precondition, request.sourceHash, true);
   }
-  const { baseRevision, baseSourceHash } = request.precondition;
-  if (baseRevision !== current.revision || baseSourceHash !== current.sourceHash) {
-    return { kind: "rejected", reason: "stale" };
-  }
+  if (!isCurrent(current, request.precondition)) return { kind: "rejected", reason: "stale" };
   if (request.kind === "delete") {
     remove(server, noteId);
     return { kind: "accepted", version: null };
@@ -128,12 +142,16 @@ function save(
   server: ModelServer,
   noteId: string,
   current: ServerVersion,
-  base: string | null,
+  precondition: Precondition,
   submitted: string,
+  mayMerge: boolean,
 ): NoteEvent {
-  if (submitted === current.sourceHash) return { kind: "accepted", version: current };
-  const known = base !== null && base !== submitted && server.snapshots.includes(snapshot(noteId, base));
-  const merged = known ? merge(base, submitted, current.sourceHash) : null;
+  const base = precondition.baseSourceHash;
+  let merged: string | null = null;
+  if (isCurrent(current, precondition)) merged = submitted;
+  else if (mayMerge && base !== submitted && server.snapshots.includes(snapshot(noteId, base))) {
+    merged = merge(base, submitted, current.sourceHash);
+  }
   if (merged === null) {
     server.drafts.push(submitted);
     return { kind: "conflicted", current, draftId: server.drafts.length };
@@ -143,36 +161,85 @@ function save(
   return { kind: "accepted", version: put(server, noteId, current.path, merged) };
 }
 
-function recover(server: ModelServer, noteId: string, request: Extract<Sending, { kind: "recover" }>) {
+type RecoverRequest = Extract<Sending, { kind: "recover" }>;
+type Conflicted = Extract<NoteEvent, { kind: "conflicted" }>;
+
+/** Answers with the server's outcome, or with the conflict that names the draft. */
+export function recover(
+  server: ModelServer,
+  noteId: string,
+  request: RecoverRequest,
+): Exclude<RecoverNoteResponse["outcome"], "conflict"> | Conflicted {
   const bases = server.epochBases[request.epoch];
-  if (bases === undefined && request.live !== null) {
-    if (server.accepted.includes(snapshot(noteId, request.live.sourceHash))) return;
+  const base = bases?.[noteId];
+  if (request.live === null) {
+    if (base !== undefined && base.revision > request.revision) return "superseded";
+    const row = server.notes[noteId];
+    if (row !== undefined && !row.deleted) {
+      if (base === undefined || base.text !== row.text) return "superseded";
+      remove(server, noteId);
+    }
+    if (bases !== undefined && base !== undefined) bases[noteId] = { ...base, revision: request.revision };
+    return "deleted";
   }
+  const earlier = server.outcomes[requestKey(noteId, request)];
+  if (base !== undefined && base.revision >= request.revision) {
+    return earlier?.kind === "conflicted" ? earlier : "superseded";
+  }
+  const { outcome, path } = recoverLive(server, noteId, request, request.live, earlier);
+  if (bases !== undefined) bases[noteId] = { revision: request.revision, text: request.live.sourceHash, path };
+  return outcome;
+}
+
+/** Also returns the path that a later copy's path is compared with. */
+function recoverLive(
+  server: ModelServer,
+  noteId: string,
+  request: RecoverRequest,
+  { path, sourceHash }: NonNullable<RecoverRequest["live"]>,
+  earlier: NoteEvent | undefined,
+): { outcome: "superseded" | "recovered" | Conflicted; path: string } {
+  const bases = server.epochBases[request.epoch];
   const base = bases?.[noteId];
   const row = server.notes[noteId];
-  if (request.live === null) {
-    if (bases === undefined || base === undefined || base.revision > request.revision) return;
-    if (row === undefined || row.deleted || row.text !== base.text) return;
-    remove(server, noteId);
-    bases[noteId] = { ...base, revision: request.revision };
-    return;
-  }
-  if (base !== undefined && base.revision >= request.revision) return;
-  const { sourceHash, path } = request.live;
-  let seenPath = path;
-  if (row === undefined || row.deleted) {
-    const free = freePath(server, path);
-    put(server, row === undefined ? noteId : `${noteId}-again-${server.revision}`, free, sourceHash);
-    if (row === undefined) seenPath = free;
-  } else {
-    save(server, noteId, versionOf(server, noteId) as ServerVersion, base?.text ?? null, sourceHash);
-    const now = versionOf(server, noteId) as ServerVersion;
-    if (base !== undefined && base.path !== path && now.path === base.path) {
-      if (pathTaken(server, path)) seenPath = base.path;
-      else put(server, noteId, path, now.sourceHash);
+  let answer = earlier;
+  if (answer === undefined) {
+    if (bases === undefined && server.accepted.includes(snapshot(noteId, sourceHash))) {
+      return { outcome: "superseded", path };
     }
+    if (row === undefined || row.deleted) {
+      const hasTwin = Object.values(server.notes).some((note) =>
+        !note.deleted && note.path === path && note.text === sourceHash);
+      if (row === undefined && hasTwin) return { outcome: "superseded", path };
+      const newId = row === undefined ? noteId : `${noteId}-again-${server.revision}`;
+      answer = { kind: "accepted", version: put(server, newId, freePath(server, path), sourceHash) };
+    } else if (row.text === sourceHash) answer = { kind: "accepted", version: null };
+    else {
+      const precondition = {
+        baseRevision: base?.revision ?? 0,
+        baseSourceHash: base?.text ?? row.text,
+        baseDiskHash: row.text,
+      };
+      const current = versionOf(server, noteId) as ServerVersion;
+      answer = save(server, noteId, current, precondition, sourceHash, base !== undefined);
+    }
+    if (row === undefined || row.text !== sourceHash) server.outcomes[requestKey(noteId, request)] = answer;
   }
-  if (bases !== undefined) bases[noteId] = { revision: request.revision, text: sourceHash, path: seenPath };
+  const outcome = answer.kind === "conflicted" ? answer : "recovered";
+  if (base !== undefined) return { outcome, path: recoverRename(server, noteId, base, path) };
+  return { outcome, path: answer.kind === "accepted" ? answer.version?.path ?? path : path };
+}
+
+function recoverRename(server: ModelServer, noteId: string, base: EpochBase, path: string): string {
+  const note = server.notes[noteId];
+  if (base.path === path || note === undefined || note.deleted || note.path !== base.path) return path;
+  if (pathTaken(server, path)) return base.path;
+  put(server, noteId, path, note.text);
+  return path;
+}
+
+function isCurrent(current: ServerVersion, { baseRevision, baseSourceHash, baseDiskHash }: Precondition): boolean {
+  return baseRevision === current.revision && baseSourceHash === current.sourceHash && baseDiskHash === current.diskHash;
 }
 
 export function merge(base: string, ours: string, theirs: string): string | null {
@@ -219,7 +286,8 @@ function pathTaken(server: ModelServer, path: string): boolean {
 }
 
 function freePath(server: ModelServer, wanted: string): string {
+  const [, stem = wanted, extension = ""] = /^(.*)(\.[^.]+)$/u.exec(wanted) ?? [];
   let path = wanted;
-  for (let number = 2; pathTaken(server, path); number += 1) path = `${wanted} ${number}`;
+  for (let number = 2; pathTaken(server, path); number += 1) path = `${stem} ${number}${extension}`;
   return path;
 }

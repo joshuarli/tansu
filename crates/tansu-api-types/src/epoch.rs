@@ -1,6 +1,8 @@
 use deser::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::{V2ConflictDraftMeta, V2NoteDocument};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[deser(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
@@ -23,23 +25,16 @@ pub enum RecoveredState {
     Deleted,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[deser(rename_all = "camelCase")]
-#[ts(rename_all = "camelCase")]
-pub enum RecoverOutcome {
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[deser(tag = "outcome", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[ts(tag = "outcome", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RecoverNoteResponse {
     /// The server keeps its own version, which already includes this copy or replaces it.
     Superseded,
     /// The copy is in the note, merged with later edits where they touch different text.
     Recovered,
     /// The copy and the server's version touch the same text; the copy is a conflict draft.
-    Conflict,
+    Conflict { current: Box<V2NoteDocument>, draft: V2ConflictDraftMeta },
     /// The note is deleted.
     Deleted,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[deser(rename_all = "camelCase")]
-#[ts(rename_all = "camelCase")]
-pub struct RecoverNoteResponse {
-    pub outcome: RecoverOutcome,
 }

@@ -31,13 +31,13 @@ describe("state helpers", () => {
     expect(second.pinned.size).toBe(0);
   });
 
-  it("cycles themes light, dark, paper and rejects unknown saved values", () => {
+  it("cycles themes light, dark, paper and falls back to light for unknown saved values", () => {
     expect(nextTheme("light")).toBe("dark");
     expect(nextTheme("dark")).toBe("paper");
     expect(nextTheme("paper")).toBe("light");
     expect(parseTheme(null)).toBe("light");
     expect(parseTheme("paper")).toBe("paper");
-    expect(() => parseTheme("sepia")).toThrow(TypeError);
+    expect(parseTheme("sepia")).toBe("light");
   });
 
   it("finds active and arbitrary saved tabs by note id", () => {

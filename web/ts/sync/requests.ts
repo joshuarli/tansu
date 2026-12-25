@@ -1,4 +1,10 @@
-import type { V2ApiErrorKind, V2MutationResponse, V2NoteMeta } from "../types.generated.ts";
+import type {
+  V2ApiErrorKind,
+  V2ConflictDraftMeta,
+  V2MutationResponse,
+  V2NoteDocument,
+  V2NoteMeta,
+} from "../types.generated.ts";
 import { isRetryableV2Error, V2ApiError, type V2VaultClient } from "../app/v2-api.ts";
 import type { NoteEvent, Sending, ServerVersion } from "./note.js";
 import type { StoredText } from "./store.js";
@@ -48,8 +54,8 @@ export async function deliver(
     default: {
       const { epoch, live, revision } = sending;
       const state = live === null ? { kind: "deleted" as const } : { kind: "live" as const, ...live, content };
-      await client.recoverNote(noteId, { epoch, revision, state }, signal);
-      return { event: { kind: "recovered" }, texts: [] };
+      const answer = await client.recoverNote(noteId, { epoch, revision, state }, signal);
+      return answer.outcome === "conflict" ? conflicted(answer) : { event: { kind: "recovered" }, texts: [] };
     }
   }
 }
@@ -60,7 +66,10 @@ function answerTo({ outcome }: V2MutationResponse): Answer | null {
     const version = outcome.result === null ? null : versionOf(outcome.result);
     return { event: { kind: "accepted", version }, texts: [] };
   }
-  const { current, draft } = outcome;
+  return conflicted(outcome);
+}
+
+function conflicted({ current, draft }: { current: V2NoteDocument; draft: V2ConflictDraftMeta }): Answer {
   return {
     event: { kind: "conflicted", current: versionOf(current.meta), draftId: draft.draftId },
     texts: [{ sourceHash: current.meta.sourceHash, text: current.content }],

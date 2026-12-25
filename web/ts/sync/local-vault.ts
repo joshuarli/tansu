@@ -12,6 +12,7 @@ import {
   type V2VaultClient,
 } from "../app/v2-api.ts";
 import { readNoteTags } from "../editor/tags.ts";
+import { HASH_PREFIXES } from "../source-hash.ts";
 import type { ClueRequest, SearchHunt, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2NotePrecondition } from "../types.generated.ts";
 import { SyncEngine } from "./engine.ts";
 import type { VaultDetails } from "./indexeddb-store.ts";
@@ -126,7 +127,16 @@ export class LocalVault {
         this.asking(id, () =>
           this.locally(async (engine) => {
             if (!hasText(engine.note(id))) return undefined;
-            await engine.remove(id);
+            const received = request.precondition.baseSourceHash;
+            if (!await engine.remove(id, received)) {
+              const note = engine.note(id);
+              const expected = (note === undefined ? null : visibleText(note)) ?? "";
+              throw new V2ApiError(
+                "The note has newer text than this tab shows. Read it, then delete the note again",
+                409,
+                { code: "source_hash_mismatch", expected, received },
+              );
+            }
             this.shown.delete(id);
             return { mutationId: request.mutationId, outcome: { state: "accepted", result: null } };
           }, () => this.network.deleteNote(id, request, signal))),
@@ -705,7 +715,7 @@ function sameMeta(left: V2NoteMeta | undefined, right: V2NoteMeta): boolean {
 
 /** The disk hash the server gives a text with LF line ends, as every text from the editor has. */
 function predictedDiskHash(sourceHash: string): string {
-  return sourceHash.replace("blake3-v3:", "blake3-v2:");
+  return sourceHash.replace(HASH_PREFIXES.source, HASH_PREFIXES.disk);
 }
 
 /** The title that `extract_title` in `src/tags.rs` gives the note. */

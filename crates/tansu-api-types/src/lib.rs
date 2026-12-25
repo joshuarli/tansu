@@ -10,7 +10,7 @@ use std::ops::RangeInclusive;
 use ts_rs::TS;
 
 pub use clue::{ClueCandidate, CluePassage, ClueRequest, ClueResponse, ClueSource};
-pub use epoch::{RecoverNoteRequest, RecoverNoteResponse, RecoverOutcome, RecoveredState};
+pub use epoch::{RecoverNoteRequest, RecoverNoteResponse, RecoveredState};
 pub use hunt::{HuntNote, HuntQuery, SearchHunt, SearchHuntResponse};
 pub use ingest::{
     ClaimImportRequest, ClaimImportResponse, ClientInfo, ClientScope, CompleteImportRequest,

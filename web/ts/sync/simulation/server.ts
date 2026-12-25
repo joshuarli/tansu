@@ -163,7 +163,7 @@ export class SimulatedServer {
   };
 
   /** The texts of every conflict draft, which the API lists only one note at a time. */
-  async drafts(identity: ServerIdentity): Promise<string[]> {
+  async drafts(identity: ServerIdentity): Promise<{ noteId: string; draftId: number; content: string }[]> {
     const tenants = join(this.root, "live/data/tansu/tenants");
     const [tenant = ""] = await readdir(tenants);
     const database = new DatabaseSync(join(tenants, tenant, "vaults", identity.vaultId, "vault.db"), { readOnly: true });
@@ -171,8 +171,10 @@ export class SimulatedServer {
     database.close();
     const vault = this.client().forVault(identity.serverInstanceId, identity.vaultId);
     return Promise.all(rows.map(async (row) => {
-      const { content } = await vault.openConflictDraft(String(row["note_id"]), Number(row["draft_id"]));
-      return content;
+      const noteId = String(row["note_id"]);
+      const draftId = Number(row["draft_id"]);
+      const { content } = await vault.openConflictDraft(noteId, draftId);
+      return { noteId, draftId, content };
     }));
   }
 

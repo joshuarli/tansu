@@ -17,7 +17,8 @@ enrollment capability, so a full table refuses the caller. `login/options` needs
 nothing, so a full table evicts the oldest pending login ceremony instead of
 refusing: anonymous callers cannot keep the owner from starting a login.
 
-`login/options` is also rate limited per client: a burst of 8 requests, then
+`login/options` and the finish routes for login and registration are also rate limited per
+client, each kind with its own budget: a burst of 8 requests, then
 one more every 10 seconds, with a `429 rate_limited` response carrying
 `retryAfterMs`. One client can therefore hold at most 38 pending login
 ceremonies within the 5-minute ceremony lifetime, far below the 256-ceremony

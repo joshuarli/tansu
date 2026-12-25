@@ -3336,7 +3336,7 @@ export class TansuApp {
       else await this.services.passkeys.enroll(capability === "" ? undefined : capability);
       this.state.authCapability = "";
       this.state.authRequired = false;
-      if (this.state.boot === null) await this.boot();
+      if (this.state.boot === null) await this.start();
       else this.notify("Passkey registered");
     } catch (error) {
       this.state.authError = error instanceof Error ? error.message : String(error);

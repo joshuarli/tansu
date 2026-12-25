@@ -19,6 +19,7 @@ import {
   type ModelServer,
   newServer,
   read,
+  requestKey,
   restored,
   versionOf,
 } from "./model-server.js";
@@ -355,8 +356,11 @@ function heldTokens(world: World): Set<string> {
 }
 
 function shownTokens(world: World): Set<string> {
-  const live = Object.values(world.server.notes).filter((note) => !note.deleted);
-  return new Set([...live.map((note) => note.text), ...world.server.drafts].flatMap((text) => text.split("|")));
+  const { drafts, notes } = world.server;
+  const live = Object.values(notes).filter((note) => !note.deleted);
+  const known = world.clients.flatMap((client) => Object.values(client.notes).flatMap((note) => note.conflictDrafts));
+  const offered = known.flatMap((draftId) => drafts[draftId - 1] ?? []);
+  return new Set([...live.map((note) => note.text), ...offered].flatMap((text) => text.split("|")));
 }
 
 /** A token is safe when it, or an edit made over it, is present or was released. */
@@ -379,9 +383,7 @@ function keyOf(world: World): string {
   for (const client of clients) client.cursor = client.epoch === server.epoch ? client.cursor - seen : 0;
   const unanswered = new Set(
     clients.flatMap((client) =>
-      Object.values(client.notes).flatMap(({ sending }) =>
-        sending === null || sending.kind === "recover" ? [] : [sending.mutationId],
-      ),
+      Object.values(client.notes).flatMap(({ noteId, sending }) => sending === null ? [] : [requestKey(noteId, sending)]),
     ),
   );
   server.outcomes = selected(server.outcomes, (id) => unanswered.has(id));
@@ -443,7 +445,7 @@ function drainStep(world: World): World | null {
 
 function convergenceProblem(world: World): string | null {
   const lost = lostTokens(world, shownTokens(world));
-  if (lost.length > 0) return `${lost.join(", ")} is not in a note or a conflict draft`;
+  if (lost.length > 0) return `${lost.join(", ")} is not in a note or in a conflict draft that a client knows`;
   const onServer = Object.entries(world.server.notes)
     .filter(([, note]) => !note.deleted)
     .map(([noteId, note]) => `${noteId} ${note.path} ${note.text}`)

@@ -6,7 +6,7 @@ use super::{
     v2_live_note_row, v2_request_hash, v2_submitted_source_error,
 };
 use crate::api_types::{
-    NoteEventSource, RecoverNoteRequest, RecoverOutcome, RecoveredState, V2ApiErrorKind,
+    NoteEventSource, RecoverNoteRequest, RecoverNoteResponse, RecoveredState, V2ApiErrorKind,
     V2DeleteNoteRequest, V2MutationOutcome, V2MutationResponse, V2NotePrecondition,
     V2RenameNoteRequest,
 };
@@ -29,7 +29,7 @@ impl VaultRuntime {
         &self,
         note_id: &str,
         request: &RecoverNoteRequest,
-    ) -> V2Result<RecoverOutcome> {
+    ) -> V2Result<RecoverNoteResponse> {
         if request.epoch == self.epoch {
             return Err(bad_request("the note already belongs to the current epoch"));
         }
@@ -48,7 +48,7 @@ impl VaultRuntime {
                 let path = normalize_note_path(path)
                     .map_err(|reason| V2VaultError::Api(V2ApiErrorKind::PathInvalid { reason }))?;
                 if base.is_some_and(|base| base.revision >= request.revision) {
-                    return Ok(RecoverOutcome::Superseded);
+                    return self.repeated_recovery(note_id, request);
                 }
                 let copy = LiveCopy { path, submitted };
                 let (outcome, path) = self.recover_live(note_id, request, &history, &copy)?;
@@ -59,10 +59,10 @@ impl VaultRuntime {
             }
             RecoveredState::Deleted => {
                 if base.is_some_and(|base| base.revision > request.revision) {
-                    return Ok(RecoverOutcome::Superseded);
+                    return Ok(RecoverNoteResponse::Superseded);
                 }
                 let outcome = self.recover_deleted(note_id, base)?;
-                let seen = base.filter(|_| outcome == RecoverOutcome::Deleted);
+                let seen = base.filter(|_| matches!(outcome, RecoverNoteResponse::Deleted));
                 (
                     outcome,
                     seen.map(|base| (base.source_hash.clone(), base.path.clone())),
@@ -83,17 +83,33 @@ impl VaultRuntime {
         Ok(outcome)
     }
 
+    /// A client that lost the first answer still has to learn which draft holds its text.
+    fn repeated_recovery(
+        &self,
+        note_id: &str,
+        request: &RecoverNoteRequest,
+    ) -> V2Result<RecoverNoteResponse> {
+        let (mutation_id, payload_hash) = recovery_mutation(note_id, request)?;
+        let mut catalog = self.lock_catalog();
+        let earlier = v2_existing_mutation(self, &mut catalog, &mutation_id, &payload_hash)?;
+        Ok(match earlier.map(|response| response.outcome) {
+            Some(V2MutationOutcome::Conflict { current, draft }) => {
+                RecoverNoteResponse::Conflict { current, draft }
+            }
+            _ => RecoverNoteResponse::Superseded,
+        })
+    }
+
     fn recover_live(
         &self,
         note_id: &str,
         request: &RecoverNoteRequest,
         history: &EpochHistory,
         copy: &LiveCopy,
-    ) -> V2Result<(RecoverOutcome, String)> {
+    ) -> V2Result<(RecoverNoteResponse, String)> {
         let base = history.base();
         let source_hash = copy.submitted.source_hash();
-        let payload_hash = v2_request_hash("recover", Some(note_id), request)?;
-        let mutation_id = format!("recover-{}", blake3::hash(payload_hash.as_bytes()).to_hex());
+        let (mutation_id, payload_hash) = recovery_mutation(note_id, request)?;
         let response = {
             let mut catalog = self.lock_catalog();
             if let Some(response) =
@@ -104,7 +120,7 @@ impl VaultRuntime {
                 if matches!(history, EpochHistory::Unknown)
                     && catalog.note_ever_had(note_id, source_hash)?
                 {
-                    return Ok((RecoverOutcome::Superseded, copy.path.clone()));
+                    return Ok((RecoverNoteResponse::Superseded, copy.path.clone()));
                 }
                 let row = catalog.note_row_by_id(note_id)?;
                 let fresh_id = generate_note_id();
@@ -112,7 +128,7 @@ impl VaultRuntime {
                     None => {
                         let twin = catalog.note_by_path_key(&crate::paths::path_key(&copy.path))?;
                         if twin.is_some_and(|twin| twin.content_hash == source_hash) {
-                            return Ok((RecoverOutcome::Superseded, copy.path.clone()));
+                            return Ok((RecoverNoteResponse::Superseded, copy.path.clone()));
                         }
                         Some(note_id)
                     }
@@ -175,8 +191,10 @@ impl VaultRuntime {
             (_, None) => copy.path.clone(),
         };
         let outcome = match response.outcome {
-            V2MutationOutcome::Accepted { .. } => RecoverOutcome::Recovered,
-            V2MutationOutcome::Conflict { .. } => RecoverOutcome::Conflict,
+            V2MutationOutcome::Accepted { .. } => RecoverNoteResponse::Recovered,
+            V2MutationOutcome::Conflict { current, draft } => {
+                RecoverNoteResponse::Conflict { current, draft }
+            }
             V2MutationOutcome::PendingMaterialization { operation_id } => {
                 return Err(V2VaultError::Api(V2ApiErrorKind::PendingMaterialization {
                     note_id: note_id.to_string(),
@@ -215,16 +233,16 @@ impl VaultRuntime {
         }
     }
 
-    fn recover_deleted(&self, note_id: &str, base: Option<&EpochBase>) -> V2Result<RecoverOutcome> {
+    fn recover_deleted(&self, note_id: &str, base: Option<&EpochBase>) -> V2Result<RecoverNoteResponse> {
         let catalog = self.lock_catalog();
         let Some(row) = catalog.note_row_by_id(note_id)? else {
-            return Ok(RecoverOutcome::Deleted);
+            return Ok(RecoverNoteResponse::Deleted);
         };
         if row.state == NoteState::Tombstoned {
-            return Ok(RecoverOutcome::Deleted);
+            return Ok(RecoverNoteResponse::Deleted);
         }
         if base.is_none_or(|base| base.source_hash != row.meta.content_hash) {
-            return Ok(RecoverOutcome::Superseded);
+            return Ok(RecoverNoteResponse::Superseded);
         }
         let response = self.delete_locked(
             catalog,
@@ -241,18 +259,27 @@ impl VaultRuntime {
                     operation_id,
                 }))
             }
-            _ => Ok(RecoverOutcome::Deleted),
+            _ => Ok(RecoverNoteResponse::Deleted),
         }
     }
 }
 
+fn recovery_mutation(note_id: &str, request: &RecoverNoteRequest) -> V2Result<(String, String)> {
+    let payload_hash = v2_request_hash("recover", Some(note_id), request)?;
+    let mutation_id = format!("recover-{}", blake3::hash(payload_hash.as_bytes()).to_hex());
+    Ok((mutation_id, payload_hash))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, HashMap};
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    use deser::Deserialize;
+
     use super::*;
-    use crate::api_types::{V2MutationOutcome, V2NoteMeta};
+    use crate::api_types::{V2CreateNoteRequest, V2NoteMeta, V2SaveNoteRequest};
     use crate::config::ResolvedVault;
     use crate::failure_point::{self, FailurePoint};
     use crate::vault::tests::{reopen, reopenable_vault, v2_create, v2_save};
@@ -294,10 +321,17 @@ mod tests {
             }
         }
 
-        fn recover(&self, vault: &VaultRuntime) -> RecoverOutcome {
-            vault
-                .recover_note(&self.meta.note_id, &self.live())
-                .unwrap()
+        fn recover(&self, vault: &VaultRuntime) -> &'static str {
+            recover(vault, &self.meta.note_id, &self.live())
+        }
+    }
+
+    fn recover(vault: &VaultRuntime, note_id: &str, request: &RecoverNoteRequest) -> &'static str {
+        match vault.recover_note(note_id, request).unwrap() {
+            RecoverNoteResponse::Superseded => "superseded",
+            RecoverNoteResponse::Recovered => "recovered",
+            RecoverNoteResponse::Conflict { .. } => "conflict",
+            RecoverNoteResponse::Deleted => "deleted",
         }
     }
 
@@ -384,6 +418,182 @@ mod tests {
         paths
     }
 
+    #[derive(Debug, Deserialize)]
+    struct Rules {
+        cases: Vec<RuleCase>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct RuleCase {
+        name: String,
+        steps: Vec<RuleStep>,
+        notes: BTreeMap<String, String>,
+        drafts: Vec<String>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[deser(default)]
+    struct RuleStep {
+        #[deser(rename = "do")]
+        action: String,
+        note: String,
+        path: String,
+        text: String,
+        base: String,
+        held: String,
+        #[deser(rename = "as")]
+        name: String,
+        answer: Option<String>,
+    }
+
+    /// The model separates the regions of a text with `|`.
+    fn markdown(regions: &str) -> String {
+        format!("{}\n", regions.replace('|', "\n\nMiddle line.\n\n"))
+    }
+
+    fn answer_of(written: V2Result<V2MutationResponse>) -> &'static str {
+        match written.map(|response| response.outcome) {
+            Ok(V2MutationOutcome::Accepted { .. }) => "accepted",
+            Ok(V2MutationOutcome::Conflict { .. }) => "conflicted",
+            Err(V2VaultError::Api(V2ApiErrorKind::PathCollision { .. })) => "pathTaken",
+            Err(V2VaultError::Api(V2ApiErrorKind::NoteNotFound { .. })) => "notFound",
+            Err(V2VaultError::Api(
+                V2ApiErrorKind::SourceHashMismatch { .. }
+                | V2ApiErrorKind::DiskHashMismatch { .. }
+                | V2ApiErrorKind::RevisionMismatch { .. },
+            )) => "stale",
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn write(
+        vault: &VaultRuntime,
+        step: &RuleStep,
+        ids: &mut HashMap<String, String>,
+        held: &HashMap<String, Device>,
+    ) -> &'static str {
+        let mutation_id = generate_note_id();
+        let content = markdown(&step.text);
+        let source_hash = tansu_note_core::source_hash(&content);
+        if step.action == "create" {
+            let note_id = generate_note_id();
+            ids.insert(step.note.clone(), note_id.clone());
+            return answer_of(vault.v2_create_note(V2CreateNoteRequest {
+                note_id: Some(note_id),
+                mutation_id,
+                path: step.path.clone(),
+                content,
+                source_hash,
+            }));
+        }
+        let note_id = &ids[&step.note];
+        let base = &held[&step.base].meta;
+        let precondition = V2NotePrecondition {
+            base_revision: base.revision,
+            base_source_hash: base.source_hash.clone(),
+            base_disk_hash: base.disk_hash.clone(),
+        };
+        answer_of(match step.action.as_str() {
+            "save" => vault.v2_save_note(
+                note_id,
+                V2SaveNoteRequest {
+                    mutation_id,
+                    precondition,
+                    content,
+                    source_hash,
+                    merge: true,
+                },
+            ),
+            "rename" => vault.v2_rename_note(
+                note_id,
+                V2RenameNoteRequest {
+                    mutation_id,
+                    path: step.path.clone(),
+                    precondition,
+                },
+            ),
+            "delete" => vault.v2_delete_note(
+                note_id,
+                V2DeleteNoteRequest {
+                    mutation_id,
+                    precondition,
+                },
+            ),
+            action => panic!("there is no step {action}"),
+        })
+    }
+
+    #[test]
+    fn the_server_answers_as_the_model_in_the_browser_tests_does() {
+        let rules: Rules =
+            deser_json::from_str(include_str!("../../web/ts/sync/save-rules.json")).unwrap();
+        for RuleCase {
+            name,
+            steps,
+            notes,
+            drafts,
+        } in rules.cases
+        {
+            let (config, mut vault) = reopenable_vault(&[]);
+            let mut ids: HashMap<String, String> = HashMap::new();
+            let mut held: HashMap<String, Device> = HashMap::new();
+            let mut backup = PathBuf::new();
+            for step in steps {
+                let answer = match step.action.as_str() {
+                    "hold" => {
+                        held.insert(step.name, Device::holding(&vault, &ids[&step.note]));
+                        continue;
+                    }
+                    "backUp" => {
+                        (backup, vault) = back_up(&config, vault);
+                        continue;
+                    }
+                    "restore" => {
+                        vault = restore(&config, vault, &backup);
+                        continue;
+                    }
+                    "recover" => held[&step.held].recover(&vault),
+                    "recoverDeleted" => {
+                        let device = &held[&step.held];
+                        recover(&vault, &device.meta.note_id, &device.deleted())
+                    }
+                    _ => write(&vault, &step, &mut ids, &held),
+                };
+                let answer = if answer == "conflict" {
+                    "conflicted"
+                } else {
+                    answer
+                };
+                assert_eq!(Some(answer), step.answer.as_deref(), "{name}: {step:?}");
+            }
+            let kept: BTreeMap<String, String> = vault
+                .v2_notes()
+                .unwrap()
+                .into_iter()
+                .map(|note| (note.path, content(&vault, &note.note_id)))
+                .collect();
+            let expected: BTreeMap<String, String> = notes
+                .into_iter()
+                .map(|(path, text)| (path, markdown(&text)))
+                .collect();
+            assert_eq!(kept, expected, "{name}");
+            let mut stored: Vec<String> = ids
+                .values()
+                .flat_map(|note_id| {
+                    (1..).map_while(|draft_id| {
+                        vault
+                            .v2_open_conflict_draft(note_id, draft_id)
+                            .ok()
+                            .map(|draft| draft.content)
+                    })
+                })
+                .collect();
+            stored.sort();
+            let expected: Vec<String> = drafts.iter().map(|text| markdown(text)).collect();
+            assert_eq!(stored, expected, "{name}");
+        }
+    }
+
     #[test]
     fn a_restart_keeps_the_epoch_and_a_replaced_database_begins_another() {
         let (config, vault) = reopenable_vault(&[]);
@@ -418,16 +628,16 @@ mod tests {
             let vault = restore(&config, vault, &backup);
             assert_eq!(content(&vault, &note_id), FIRST);
 
-            assert_eq!(stale.recover(&vault), RecoverOutcome::Superseded);
+            assert_eq!(stale.recover(&vault), "superseded");
             if newest_first {
-                assert_eq!(newest.recover(&vault), RecoverOutcome::Recovered);
-                assert_eq!(older.recover(&vault), RecoverOutcome::Superseded);
+                assert_eq!(newest.recover(&vault), "recovered");
+                assert_eq!(older.recover(&vault), "superseded");
             } else {
-                assert_eq!(older.recover(&vault), RecoverOutcome::Recovered);
-                assert_eq!(newest.recover(&vault), RecoverOutcome::Recovered);
+                assert_eq!(older.recover(&vault), "recovered");
+                assert_eq!(newest.recover(&vault), "recovered");
             }
             assert_eq!(content(&vault, &note_id), newest.content);
-            assert_eq!(newest.recover(&vault), RecoverOutcome::Superseded);
+            assert_eq!(newest.recover(&vault), "superseded");
         }
     }
 
@@ -440,7 +650,7 @@ mod tests {
         let device = Device::holding(&vault, &note_id);
         let vault = restore(&config, vault, &backup);
         edit(&vault, &note_id, "Last line.", "Last new edit.");
-        assert_eq!(device.recover(&vault), RecoverOutcome::Recovered);
+        assert_eq!(device.recover(&vault), "recovered");
         assert_eq!(
             content(&vault, &note_id),
             "One lost edit.\n\nMiddle line.\n\nLast new edit.\n"
@@ -456,7 +666,7 @@ mod tests {
         let device = Device::holding(&vault, &note_id);
         let vault = restore(&config, vault, &backup);
         edit(&vault, &note_id, "One line.", "One new edit.");
-        assert_eq!(device.recover(&vault), RecoverOutcome::Conflict);
+        assert_eq!(device.recover(&vault), "conflict");
         assert_eq!(
             content(&vault, &note_id),
             FIRST.replace("One line.", "One new edit.")
@@ -465,6 +675,12 @@ mod tests {
             vault.v2_open_conflict_draft(&note_id, 1).unwrap().content,
             device.content
         );
+        let repeated = vault.recover_note(&note_id, &device.live()).unwrap();
+        let RecoverNoteResponse::Conflict { draft, .. } = repeated else {
+            panic!("the repeated request names the draft");
+        };
+        assert_eq!(draft.draft_id, 1);
+        assert!(vault.v2_open_conflict_draft(&note_id, 2).is_err());
     }
 
     #[test]
@@ -475,10 +691,10 @@ mod tests {
         let device = Device::holding(&vault, &note_id);
         let vault = restore(&config, vault, &backup);
         v2_create(&vault, "a.md", "Another note took the path.\n");
-        assert_eq!(device.recover(&vault), RecoverOutcome::Recovered);
+        assert_eq!(device.recover(&vault), "recovered");
         assert_eq!(content(&vault, &note_id), FIRST);
         assert_eq!(paths(&vault), ["a 2.md", "a.md"]);
-        assert_eq!(device.recover(&vault), RecoverOutcome::Superseded);
+        assert_eq!(device.recover(&vault), "superseded");
     }
 
     #[test]
@@ -488,7 +704,7 @@ mod tests {
         let device = Device::holding(&vault, &v2_create(&vault, "a.md", FIRST).note_id);
         fs::write(backup.join("a.md"), FIRST).unwrap();
         let vault = restore(&config, vault, &backup);
-        assert_eq!(device.recover(&vault), RecoverOutcome::Superseded);
+        assert_eq!(device.recover(&vault), "superseded");
         assert_eq!(paths(&vault), ["a.md"]);
     }
 
@@ -501,7 +717,7 @@ mod tests {
         let device = Device::holding(&vault, &note_id);
         let vault = restore(&config, vault, &backup);
         delete(&vault, &note_id);
-        assert_eq!(device.recover(&vault), RecoverOutcome::Recovered);
+        assert_eq!(device.recover(&vault), "recovered");
         let notes = vault.v2_notes().unwrap();
         assert_eq!(notes.len(), 1);
         assert_ne!(notes[0].note_id, note_id);
@@ -523,18 +739,18 @@ mod tests {
         let vault = restore(&config, vault, &backup);
         edit(&vault, &ids[2], "One line.", "One new edit.");
 
-        assert_eq!(moved.recover(&vault), RecoverOutcome::Recovered);
+        assert_eq!(moved.recover(&vault), "recovered");
         assert_eq!(
-            vault.recover_note(&ids[1], &gone.deleted()).unwrap(),
-            RecoverOutcome::Deleted
+            recover(&vault, &ids[1], &gone.deleted()),
+            "deleted"
         );
         assert_eq!(
-            vault.recover_note(&ids[1], &gone.deleted()).unwrap(),
-            RecoverOutcome::Deleted
+            recover(&vault, &ids[1], &gone.deleted()),
+            "deleted"
         );
         assert_eq!(
-            vault.recover_note(&ids[2], &kept.deleted()).unwrap(),
-            RecoverOutcome::Superseded
+            recover(&vault, &ids[2], &kept.deleted()),
+            "superseded"
         );
         assert_eq!(paths(&vault), ["kept.md", "new.md"]);
     }
@@ -554,14 +770,14 @@ mod tests {
         v2_create(&vault, "wanted.md", "Takes one path.\n");
         v2_create(&vault, "new.md", "Takes the other path.\n");
         for device in &first {
-            assert_eq!(device.recover(&vault), RecoverOutcome::Recovered);
+            assert_eq!(device.recover(&vault), "recovered");
         }
         assert_eq!(
             paths(&vault),
             ["new 2.md", "new.md", "old.md", "wanted.md"]
         );
         for device in &last {
-            assert_eq!(device.recover(&vault), RecoverOutcome::Recovered);
+            assert_eq!(device.recover(&vault), "recovered");
         }
         assert_eq!(
             paths(&vault),
@@ -579,10 +795,10 @@ mod tests {
         let vault = restore(&config, vault, &backup);
         edit(&vault, &note_id, "Last line.", "Last new edit.");
         assert_eq!(
-            vault.recover_note(&note_id, &device.deleted()).unwrap(),
-            RecoverOutcome::Superseded
+            recover(&vault, &note_id, &device.deleted()),
+            "superseded"
         );
-        assert_eq!(device.recover(&vault), RecoverOutcome::Recovered);
+        assert_eq!(device.recover(&vault), "recovered");
         assert!(content(&vault, &note_id).starts_with("One lost edit."));
     }
 
@@ -596,13 +812,13 @@ mod tests {
         edit(&vault, &note_id, "One line.", "One edit between restores.");
         let device = Device::holding(&vault, &note_id);
         let vault = restore(&config, vault, &backup);
-        assert_eq!(unchanged.recover(&vault), RecoverOutcome::Superseded);
+        assert_eq!(unchanged.recover(&vault), "superseded");
         assert_eq!(
-            vault.recover_note(&note_id, &device.deleted()).unwrap(),
-            RecoverOutcome::Superseded
+            recover(&vault, &note_id, &device.deleted()),
+            "superseded"
         );
-        assert_eq!(device.recover(&vault), RecoverOutcome::Conflict);
-        assert_eq!(device.recover(&vault), RecoverOutcome::Conflict);
+        assert_eq!(device.recover(&vault), "conflict");
+        assert_eq!(device.recover(&vault), "conflict");
         assert_eq!(content(&vault, &note_id), FIRST);
         assert_eq!(
             vault.v2_open_conflict_draft(&note_id, 1).unwrap().content,
@@ -636,7 +852,7 @@ mod tests {
             let vault = reopen(&config);
             assert_eq!(
                 device.recover(&vault),
-                RecoverOutcome::Recovered,
+                "recovered",
                 "{point:?}"
             );
             let after = vault.v2_open_note(&note_id).unwrap();

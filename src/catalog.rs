@@ -1204,6 +1204,11 @@ impl Catalog {
         })
     }
 
+    pub fn mark_search_dirty(&mut self) -> Result<()> {
+        let degraded = self.search_status()?.degraded;
+        self.set_search_dirty(true, degraded)
+    }
+
     pub fn set_search_dirty(&mut self, dirty: bool, degraded: bool) -> Result<()> {
         self.conn.execute(
             "INSERT INTO vault_meta(key, value) VALUES('search_dirty', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",

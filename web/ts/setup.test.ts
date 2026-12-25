@@ -6,7 +6,6 @@ import {
   addVaultRow,
   bootSetup,
   buildSettings,
-  csrfToken,
   querySetupElements,
   saveSetup,
   type SetupElements,
@@ -66,11 +65,6 @@ describe("setup settings", () => {
     )).toThrow(PARTIAL_AUTH_MESSAGE);
   });
 
-  it("parses the CSRF cookie", () => {
-    expect(csrfToken("other=1; __Host-tansu_csrf=tok%2F123; third=2")).toBe("tok/123");
-    expect(csrfToken("other=1")).toBeUndefined();
-  });
-
   it("leaves pages without the setup form alone", () => {
     document.body.innerHTML = "";
     expect(querySetupElements()).toBeNull();
@@ -120,6 +114,22 @@ describe("setup page", () => {
     });
     expect(new Headers(seen[0]!.init?.headers).get("X-Tansu-CSRF")).toBe("tok/123");
     expect(elements.status.textContent).toBe(SAVED_MESSAGE);
+  });
+
+  it("shows why the server refused the settings", async () => {
+    const elements = mountSetup();
+    const answers = [
+      Response.json({ error: { code: "internal", requestId: "r7" } }, { status: 500 }),
+      Response.json({ error: { code: "bad_request", message: "the vault name is empty" } }, { status: 400 }),
+      new Response("upstream failed", { status: 502 }),
+    ];
+    const fetch = stubFetch(() => answers.shift());
+    await bootSetup(elements, fetch);
+    expect(elements.status.textContent).toBe("Tansu could not read or write its settings (request r7).");
+    await saveSetup(elements, fetch, "");
+    expect(elements.status.textContent).toBe("the vault name is empty");
+    await saveSetup(elements, fetch, "");
+    expect(elements.status.textContent).toBe("The server answered with HTTP 502.");
   });
 
   it("blocks submit on partial auth without a save request", async () => {

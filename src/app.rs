@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::api_types::{V2BootstrapResponse, V2VaultMeta};
 use crate::api_types::AppSettings;
-use crate::config::{Config, ConfigStore, initialize_state_layout};
+use crate::config::{Config, ConfigStore, RefusedVault, resolve_state_layout};
 use crate::logging::{LogHub, LogLevel, fields};
 use crate::vault::{EventSubscription, VaultRuntime};
 use crate::{Error, Result};
@@ -73,32 +73,26 @@ impl App {
     }
 
     fn from_config(config: Config, logs: LogHub, config_store: Option<ConfigStore>) -> Result<Self> {
-        let (server_instance_id, vault_configs) = initialize_state_layout(&config.data_root, &config.vaults)?;
+        let (server_instance_id, vault_configs) = resolve_state_layout(&config.data_root, &config.vaults)?;
         let mut entries = Vec::with_capacity(vault_configs.len());
         for (index, vault) in vault_configs.iter().enumerate() {
+            let vault = match vault {
+                Ok(vault) => vault,
+                Err(RefusedVault { name, vault_id, message, .. }) => {
+                    log_vault_open_failure(&logs, vault_id, name, message);
+                    entries.push(VaultEntry::Degraded {
+                        vault_id: vault_id.clone(),
+                        name: name.clone(),
+                        message: message.clone(),
+                    });
+                    continue;
+                }
+            };
             match VaultRuntime::open(index, vault, logs.clone()) {
                 Ok(runtime) => entries.push(VaultEntry::Open(Arc::new(runtime))),
                 Err(error @ Error::VaultAlreadyOwned { .. }) => return Err(error),
                 Err(error) => {
-                    if logs.enabled() {
-                        logs.server_event(
-                            LogLevel::Error,
-                            "system.event",
-                            None,
-                            fields([
-                                (
-                                    "system",
-                                    deser_value::value!({
-                                        "component": "startup",
-                                        "action": "vault_open_failed",
-                                    }),
-                                ),
-                                ("vault", deser_value::value!(vault.vault_id.clone())),
-                                ("name", deser_value::value!(vault.name.clone())),
-                                ("error", deser_value::value!(error.to_string())),
-                            ]),
-                        );
-                    }
+                    log_vault_open_failure(&logs, &vault.vault_id, &vault.name, &error.to_string());
                     entries.push(VaultEntry::Degraded {
                         vault_id: vault.vault_id.clone(),
                         name: vault.name.clone(),
@@ -109,7 +103,13 @@ impl App {
         }
         let app = Self {
             vaults: Arc::new(entries),
-            vault_roots: Arc::new(vault_configs.iter().map(|vault| vault.path.clone()).collect()),
+            vault_roots: Arc::new(vault_configs
+                .iter()
+                .map(|vault| match vault {
+                    Ok(vault) => vault.path.clone(),
+                    Err(refused) => refused.path.clone(),
+                })
+                .collect()),
             server_instance_id: Arc::new(server_instance_id),
             release: release_from_env(),
             logs,
@@ -221,6 +221,23 @@ impl App {
     }
 }
 
+fn log_vault_open_failure(logs: &LogHub, vault_id: &str, name: &str, error: &str) {
+    if !logs.enabled() {
+        return;
+    }
+    logs.server_event(
+        LogLevel::Error,
+        "system.event",
+        None,
+        fields([
+            ("system", deser_value::value!({ "component": "startup", "action": "vault_open_failed" })),
+            ("vault", deser_value::value!(vault_id)),
+            ("name", deser_value::value!(name)),
+            ("error", deser_value::value!(error)),
+        ]),
+    );
+}
+
 fn vault_open_error_message(error: &Error) -> String {
     match error {
         Error::Io(inner) => inner.to_string(),
@@ -282,6 +299,47 @@ mod tests {
     }
 
     #[test]
+    fn a_root_that_cannot_be_used_degrades_only_its_own_vault() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let linked = root.path().join("linked");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(root.path().join("target")).unwrap();
+        std::os::unix::fs::symlink(root.path().join("target"), &linked).unwrap();
+        let vault = |name: &str, path: &std::path::Path| crate::config::VaultConfig {
+            name: name.to_string(),
+            path: path.to_path_buf(),
+        };
+        let start = || {
+            let config = Config {
+                data_root: root.path().join("data"),
+                vaults: vec![
+                    vault("Linked", &linked),
+                    vault("First", &first),
+                    vault("Twice", &first),
+                    vault("Last", &root.path().join("last")),
+                ],
+                auth: None,
+            };
+            App::from_config(config, LogHub::new(LogMode::Off), None).unwrap()
+        };
+        let app = start();
+        let vaults = app.v2_bootstrap().vaults;
+        let served = vaults.iter().map(|vault| (vault.name.as_str(), vault.error.is_none())).collect::<Vec<_>>();
+        assert_eq!(served, [("Linked", false), ("First", true), ("Twice", false), ("Last", true)]);
+        assert!(vaults[0].error.as_deref().unwrap().contains("must be a real directory"));
+        assert!(vaults[2].error.as_deref().unwrap().contains("duplicate or nested"));
+        app.shutdown();
+        drop(app);
+
+        std::fs::remove_file(&linked).unwrap();
+        std::fs::create_dir(&linked).unwrap();
+        let repaired = start().v2_bootstrap().vaults;
+        assert_eq!((repaired[0].error.is_none(), &repaired[0].vault_id), (true, &vaults[0].vault_id));
+        assert_eq!(repaired[1].vault_id, vaults[1].vault_id);
+    }
+
+    #[test]
     fn a_later_vault_open_failure_degrades_that_vault_and_preserves_earlier_ownership() {
         let root = tempfile::tempdir().unwrap();
         let first_root = root.path().join("first-notes");
@@ -302,7 +360,7 @@ mod tests {
             ],
             auth: None,
         };
-        let (_, resolved_vaults) = initialize_state_layout(&config.data_root, &config.vaults).unwrap();
+        let (_, resolved_vaults) = crate::config::initialize_state_layout(&config.data_root, &config.vaults).unwrap();
         std::fs::write(
             resolved_vaults[1].state_path.join("vault.db"),
             b"invalid sqlite database",

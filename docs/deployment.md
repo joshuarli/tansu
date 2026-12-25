@@ -1,7 +1,8 @@
 # Deployment
 
-Run one Tansu server per vault root. A server that cannot acquire a vault's
-ownership lock lists that vault as degraded and continues serving other vaults.
+Run one Tansu server per vault root. A server exits at startup when another one owns
+any of its vaults. A vault that fails to open for another reason is listed as degraded,
+and the other vaults stay available.
 
 Tansu binds to `127.0.0.1` on port `3000` by default. Without authentication
 settings, the server uses loopback mode and passkey routes are disabled. Keep
@@ -173,8 +174,9 @@ file and source it from the unit rather than putting it in that file.
 ### When Stats is unavailable
 
 A note save, search, or health check still succeeds when Stats is down. The
-producer drops events once its bounded queue is full; this is not an
-application failure, and the number of dropped events is not reported. A deploy
+producer drops events once its bounded queue is full or its retries are used up;
+this is not an application failure. The server writes one line to standard error
+when it first loses an event, and one with the number of lost events when it stops. A deploy
 whose marker POST fails exits nonzero with the marker still pending:
 `bin/iac status` shows it, and the next deploy retries the same marker id
 after Stats returns. Do not invent a new marker id for a retry. If telemetry is

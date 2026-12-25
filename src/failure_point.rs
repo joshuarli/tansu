@@ -6,6 +6,7 @@ use crate::Error;
 /// A step of a write that tests can interrupt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FailurePoint {
+    AcceptConnection,
     IntentCommitted,
     SnapshotWritePermissionDenied,
     SnapshotWritten,
@@ -63,6 +64,10 @@ pub(crate) fn clock_offset_ms() -> i64 {
 #[cfg(any(test, feature = "failure-points"))]
 fn error_at(point: FailurePoint) -> Error {
     match point {
+        FailurePoint::AcceptConnection => Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "injected accept failure",
+        )),
         FailurePoint::SnapshotWritePermissionDenied => Error::Io(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "injected snapshot permission failure",

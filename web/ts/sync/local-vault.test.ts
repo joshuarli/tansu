@@ -9,7 +9,7 @@ import type { V2MutationOutcome, V2NoteMeta, V2ServerEvent } from "../types.gene
 import { FakeServer, json, meta, soon, until } from "./fake-server.ts";
 import { IndexedDbSyncStore } from "./indexeddb-store.ts";
 import { createLocalApi } from "./local-api.ts";
-import { LocalVault, type TabChannel, titleOf } from "./local-vault.ts";
+import { LocalVault, type TabChannel } from "./local-vault.ts";
 
 const VAULT = { serverInstanceId: serverInstanceId("server-1"), vaultId: vaultId("vault-1") };
 const MUTATION = "11111111-2222-4333-8444-555555555555";
@@ -304,6 +304,24 @@ describe("the offline copy of a vault", () => {
     await expect(client.openNote("n1")).resolves.toMatchObject({ content: "one, changed" });
   });
 
+  it("deletes a note only while the tab shows its latest text", async () => {
+    const one = await server.put("n1", 1, "one");
+    await visit(server);
+    const client = open();
+    await client.bootstrap();
+    const seen = follow(client);
+    await until(() => server.requests.filter((request) => request.includes("/events")).length === 2);
+    const two = await server.put("n1", 2, "two, from another device");
+    server.change(two);
+    await until(() => seen.events.includes("changed n1 2"));
+    const older = await saving(one, "");
+    await expect(client.deleteNote("n1", older)).rejects.toMatchObject({ kind: { code: "source_hash_mismatch" } });
+    await expect(client.openNote("n1")).resolves.toMatchObject({ content: "two, from another device" });
+    const current = await saving(two, "");
+    await expect(client.deleteNote("n1", current)).resolves.toMatchObject({ outcome: { state: "accepted" } });
+    await until(() => server.notes.length === 0);
+  });
+
   it("keeps text saved over a note that was deleted elsewhere as a new note", async () => {
     const one = await server.put("n1", 1, "one");
     await visit(server);
@@ -440,16 +458,5 @@ describe("the offline copy of a vault", () => {
     await sender.close();
     await local.auth.logout();
     await expect(copies()).resolves.toHaveLength(0);
-  });
-});
-
-describe("the title of a note that the server has not seen", () => {
-  it.each([
-    ["a/b.md", "text\n  # First \n# Second", "First"],
-    ["a/b.md", "#not a heading\n# \n", "b"],
-    ["a/ .md", "", "Untitled"],
-    ["a/x.y.md", "", "x.y"],
-  ])("of %s with %j is %s", (path, content, title) => {
-    expect(titleOf(path, content)).toBe(title);
   });
 });

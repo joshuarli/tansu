@@ -2,7 +2,7 @@ pub(crate) mod client;
 mod mcp;
 
 use crate::api_types::{
-    BrowserReport, BrowserReportResponse, ClueRequest, ReadNotesRequest, RecoverNoteRequest, RecoverNoteResponse, SaveLinkRequest, SearchHunt, V2ApiErrorKind, V2ApiErrorResponse,
+    BrowserReport, BrowserReportResponse, ClueRequest, ReadNotesRequest, RecoverNoteRequest, SaveLinkRequest, SearchHunt, V2ApiErrorKind, V2ApiErrorResponse,
     V2CreateNoteRequest, V2DeleteNoteRequest, V2RenameNoteRequest, V2RestoreConflictRequest,
     V2RestoreRevisionRequest, V2SaveNoteDeltaRequest, V2SaveNoteRequest, V2SearchRequest,
     V2SettingsRequest,
@@ -291,8 +291,8 @@ fn dispatch_v2_api(app: &App, request: &HttpRequest) -> std::result::Result<Http
         ("POST", ["notes", note_id, "recover"]) => {
             let body = parse_v2_body::<RecoverNoteRequest>(&request.body)?;
             let started = Instant::now();
-            let outcome = record_operation("note.recover", started, |_| Vec::new(), vault.recover_note(note_id, &body))?;
-            v2_json(200, &RecoverNoteResponse { outcome }, "recovered note")
+            let recovered = record_operation("note.recover", started, |_| Vec::new(), vault.recover_note(note_id, &body))?;
+            v2_json(200, &recovered, "recovered note")
         }
         ("DELETE", ["notes", note_id]) => {
             let body = parse_v2_body::<V2DeleteNoteRequest>(&request.body)?;

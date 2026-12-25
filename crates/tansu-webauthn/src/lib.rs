@@ -6,8 +6,9 @@ use deser::{Deserialize, Serialize};
 use std::fmt;
 
 const MAX_CLIENT_DATA_BYTES: usize = 65_536;
-const MAX_ATTESTATION_BYTES: usize = 1_048_576;
-const MAX_AUTHENTICATOR_DATA_BYTES: usize = 1_048_576;
+const MAX_ATTESTATION_BYTES: usize = 8_192;
+const MAX_AUTHENTICATOR_DATA_BYTES: usize = 4_096;
+const MAX_CBOR_MAP_ENTRIES: usize = 64;
 const MAX_CREDENTIAL_ID_BYTES: usize = 1_024;
 const MAX_SIGNATURE_BYTES: usize = 1_024;
 const MAX_USER_HANDLE_BYTES: usize = 1_024;
@@ -436,7 +437,7 @@ fn parse_auth_data_registration(
 }
 
 fn parse_cose_p256(data: &[u8]) -> Result<([u8; 32], [u8; 32], usize), WebAuthnError> {
-    if data.len() > 1_048_576 {
+    if data.len() > MAX_AUTHENTICATOR_DATA_BYTES {
         return Err(WebAuthnError::InvalidCoseKey("COSE key too large".into()));
     }
     let mut cursor = std::io::Cursor::new(data);
@@ -544,7 +545,7 @@ fn parse_authenticator_data(
     if auth_data.len() < 37 {
         return Err(WebAuthnError::InvalidAuthData("authenticatorData too short".into()));
     }
-    if auth_data.len() > 1_048_576 {
+    if auth_data.len() > MAX_AUTHENTICATOR_DATA_BYTES {
         return Err(WebAuthnError::InvalidAuthData("authenticatorData too large".into()));
     }
     if auth_data[..32] != sha256(rp_id.as_bytes()) {
@@ -605,6 +606,9 @@ fn reject_duplicate_cbor_map_keys(value: &ciborium::value::Value) -> Result<(), 
     use ciborium::value::Value;
     match value {
         Value::Map(entries) => {
+            if entries.len() > MAX_CBOR_MAP_ENTRIES {
+                return Err("too many CBOR map entries".into());
+            }
             for (index, (key, value)) in entries.iter().enumerate() {
                 if entries[..index].iter().any(|(prior, _)| prior == key) {
                     return Err("duplicate CBOR map key".into());
@@ -1222,6 +1226,27 @@ mod tests {
         trailing.push(0);
         set_attestation_bytes(&mut packed_data, &trailing);
         assert!(rp.finish_registration(&decode_registration(packed_data), &state).is_err());
+    }
+
+    #[test]
+    fn oversized_extension_data_is_refused_before_it_is_parsed() {
+        let extension = |entries: i64| {
+            let map = (0..entries).map(|key| (cbor_int(key), cbor_int(0))).collect();
+            let mut data = Vec::new();
+            ciborium::ser::into_writer(&ciborium::value::Value::Map(map), &mut data).unwrap();
+            data
+        };
+        assert!(validate_extension_data(&extension(MAX_CBOR_MAP_ENTRIES as i64), true).is_ok());
+        assert!(validate_extension_data(&extension(MAX_CBOR_MAP_ENTRIES as i64 + 1), true).is_err());
+
+        let mut auth_data = sha256(b"example.com").to_vec();
+        auth_data.push(0x85);
+        auth_data.extend_from_slice(&0u32.to_be_bytes());
+        auth_data.extend(extension(200_000));
+        assert_eq!(
+            parse_authenticator_data("example.com", &auth_data, false).err(),
+            Some(WebAuthnError::InvalidAuthData("authenticatorData too large".into())),
+        );
     }
 
     fn set_cbor_map_text(value: &mut ciborium::value::Value, target: &str, replacement: ciborium::value::Value) {

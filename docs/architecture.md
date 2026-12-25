@@ -138,7 +138,7 @@ cannot apply twice. A save asks the server to merge. When the server refuses, th
 engine shows the server's text, and the submitted text stays in a conflict draft on the
 server. An edit of a note that was deleted elsewhere continues as a new note. A delete
 applies only to the text that was shown when it was made. When another tab, device, or
-program has changed that text, the note stays.
+program has changed that text, the note stays and the app says why.
 
 When a save found its note deleted, the app opens the new note in the same place and says once
 why it is there.
@@ -233,6 +233,10 @@ these rules to the remaining notes:
   vault-relative path and error. The rest of the vault stays available. A note
   whose file or folder is skipped is left unchanged, never tombstoned, and the
   next pass reads it again. An unreadable vault root still fails the vault.
+
+The search index leaves out a note whose snapshot and file cannot be read, and logs it. When
+a rebuild fails, the worker tries again after 1 second, and doubles the wait up to 5 minutes.
+A running rebuild does not hold up writes to the vault, nor does a search that waits for it.
 
 Title, mtime, filename similarity, and fuzzy content matching do not preserve
 identity.

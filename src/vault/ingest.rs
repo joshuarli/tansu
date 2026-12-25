@@ -11,7 +11,7 @@ use crate::api_types::{
 };
 use crate::catalog::clients::ApiClient;
 use crate::catalog::imports::{ImportUrl, InvalidLink, LeaseStatus};
-use crate::catalog::{ProvenanceRow, generate_note_id, now_ms};
+use crate::catalog::{Catalog, ProvenanceRow, generate_note_id, now_ms};
 
 const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILE_NAME_BYTES: usize = 120;
@@ -42,7 +42,12 @@ impl VaultRuntime {
         let mutation_id = generate_note_id();
         let Some(known) = catalog.imported_note(&item.source, &item.external_id)? else {
             let note_id = generate_note_id();
-            let path = self.free_path(&catalog, &format!("imports/{}.md", file_name(&item.title)))?;
+            let path = match self.free_import_path(&catalog, item) {
+                Err(V2VaultError::Api(V2ApiErrorKind::PathCollision { .. } | V2ApiErrorKind::PathInvalid { .. })) => {
+                    return Ok(rejected("no file name can be used for this title"));
+                }
+                path => path?,
+            };
             let response = self.create_locked(
                 catalog,
                 CreateIntent {
@@ -106,6 +111,17 @@ impl VaultRuntime {
             }
             V2MutationOutcome::Conflict { .. } => IngestOutcome::KeptEdited { note_id, path },
         })
+    }
+
+    fn free_import_path(&self, catalog: &Catalog, item: &IngestItem) -> V2Result<String> {
+        let name = file_name(&item.title);
+        match self.free_path(catalog, &format!("imports/{name}.md")) {
+            Err(V2VaultError::Api(V2ApiErrorKind::PathCollision { .. })) => {
+                let id = blake3::hash(format!("{}\n{}", item.source, item.external_id).as_bytes()).to_hex();
+                self.free_path(catalog, &format!("imports/{name} {}.md", &id[..12]))
+            }
+            path => path,
+        }
     }
 
     pub fn known_items(&self, request: &KnownItemsRequest) -> V2Result<Vec<String>> {
@@ -333,6 +349,23 @@ mod tests {
             IngestOutcome::Created { note_id, path } => (note_id, path),
             other => panic!("expected a new note, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_import_still_gets_a_name_when_the_numbered_ones_are_taken() {
+        let vault = test_vault_with_notes(&[]);
+        let imports = vault.root().join("imports");
+        std::fs::create_dir_all(&imports).unwrap();
+        std::fs::write(imports.join("New chat.md"), "taken").unwrap();
+        for number in 2..=1000 {
+            std::fs::write(imports.join(format!("New chat {number}.md")), "taken").unwrap();
+        }
+        let first = item("chat-a", "New chat", "# A\n");
+        let (note_id, path) = created(vault.ingest_item(&first).unwrap());
+        let (_, other) = created(vault.ingest_item(&item("chat-b", "New chat", "# B\n")).unwrap());
+        assert_ne!(path, other);
+        assert!(path.starts_with("imports/New chat ") && other.starts_with("imports/New chat "), "{path} {other}");
+        assert_eq!(vault.ingest_item(&first).unwrap(), IngestOutcome::Unchanged { note_id, path });
     }
 
     #[test]

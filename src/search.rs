@@ -47,6 +47,12 @@ pub struct SearchIndex {
     /// exceeded `MAX_INDEXED_NOTE_BYTES`. They stay in the vault and open
     /// normally; search never returns them.
     skipped_oversize: Vec<String>,
+    skipped_unreadable: Vec<UnreadableNote>,
+}
+
+pub struct UnreadableNote {
+    pub path: String,
+    pub error: String,
 }
 
 enum SearchIndexState {
@@ -76,6 +82,7 @@ impl SearchIndex {
             state,
             path,
             skipped_oversize: Vec::new(),
+            skipped_unreadable: Vec::new(),
         }
     }
 
@@ -84,9 +91,15 @@ impl SearchIndex {
         &self.skipped_oversize
     }
 
+    /// Notes the last rebuild left out because their file could not be read.
+    pub fn skipped_unreadable(&self) -> &[UnreadableNote] {
+        &self.skipped_unreadable
+    }
+
     pub fn rebuild(&mut self, root: &Path, notes: &[NoteMeta]) -> Result<()> {
-        let (notes, skipped) = split_oversize(root, notes)?;
-        self.skipped_oversize = skipped;
+        let IndexableNotes { notes, oversize, mut unreadable } = indexable_notes(root, notes)?;
+        self.skipped_oversize = oversize;
+        self.skipped_unreadable.clear();
         let notes = notes.as_slice();
         let identities = notes
             .iter()
@@ -98,12 +111,18 @@ impl SearchIndex {
                 .call_service(|service| service.is_current(identities.clone()))
                 .map_err(Error::from)?
         {
+            self.skipped_unreadable = unreadable;
             return Ok(());
         }
-        let documents = notes
-            .iter()
-            .zip(identities)
-            .map(|(note, identity)| read_document(root, note, identity));
+        let documents = notes.iter().zip(identities).filter_map(|(note, identity)| {
+            match read_document(root, note, identity) {
+                Err(error) if !is_resource_shortage(&error) => {
+                    unreadable.push(UnreadableNote { path: note.path.clone(), error: error.to_string() });
+                    None
+                }
+                document => Some(document),
+            }
+        });
         let rebuilt = self
             .ensure_service()
             .map_err(Error::from)
@@ -112,6 +131,7 @@ impl SearchIndex {
             self.mark_needs_reconciliation(true);
             return Err(error);
         }
+        self.skipped_unreadable = unreadable;
         self.mark_rebuilt();
         Ok(())
     }
@@ -320,20 +340,37 @@ fn note_identity(
     .map(|identity| identity.with_updated_at_ms(note.updated_at_ms))
 }
 
-/// Separates notes whose file is over `MAX_INDEXED_NOTE_BYTES`. Returns the
-/// notes to index and the ids skipped.
-fn split_oversize(root: &Path, notes: &[NoteMeta]) -> Result<(Vec<NoteMeta>, Vec<String>)> {
-    let mut indexable = Vec::with_capacity(notes.len());
-    let mut skipped = Vec::new();
+struct IndexableNotes {
+    notes: Vec<NoteMeta>,
+    oversize: Vec<String>,
+    unreadable: Vec<UnreadableNote>,
+}
+
+fn indexable_notes(root: &Path, notes: &[NoteMeta]) -> Result<IndexableNotes> {
+    let mut indexable =
+        IndexableNotes { notes: Vec::with_capacity(notes.len()), oversize: Vec::new(), unreadable: Vec::new() };
     for note in notes {
-        let bytes = std::fs::metadata(visible_path(root, &note.path))?.len();
-        if bytes > MAX_INDEXED_NOTE_BYTES as u64 {
-            skipped.push(note.note_id.clone());
-        } else {
-            indexable.push(note.clone());
+        let opened = std::fs::File::open(visible_path(root, &note.path)).and_then(|file| file.metadata());
+        match opened.map_err(Error::Io) {
+            Ok(metadata) if metadata.len() > MAX_INDEXED_NOTE_BYTES as u64 => {
+                indexable.oversize.push(note.note_id.clone());
+            }
+            Ok(_) => indexable.notes.push(note.clone()),
+            Err(error) if is_resource_shortage(&error) => return Err(error),
+            Err(error) => {
+                indexable.unreadable.push(UnreadableNote { path: note.path.clone(), error: error.to_string() });
+            }
         }
     }
-    Ok((indexable, skipped))
+    Ok(indexable)
+}
+
+/// These errors are not about the note, so a later rebuild can still index it.
+fn is_resource_shortage(error: &Error) -> bool {
+    use rustix::io::Errno;
+    let Error::Io(error) = error else { return false };
+    let shortages = [Errno::MFILE, Errno::NFILE, Errno::NOMEM];
+    error.raw_os_error().is_some_and(|code| shortages.iter().any(|errno| errno.raw_os_error() == code))
 }
 
 fn read_document(root: &Path, note: &NoteMeta, identity: NoteIdentity) -> Result<DocumentInput> {
@@ -389,6 +426,25 @@ mod tests {
             content_hash: "blake3-v3:fixture".to_owned(),
             updated_at_ms: 0,
         }
+    }
+
+    #[test]
+    fn a_rebuild_leaves_out_the_notes_it_cannot_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("vault");
+        let state_root = temp.path().join("state");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&state_root).unwrap();
+        std::fs::write(root.join("good.md"), "# Good\n\nquasar\n").unwrap();
+        std::fs::write(root.join("bytes.md"), [0xff, 0xfe, 0x00]).unwrap();
+        let mut index = SearchIndex::open(&state_root);
+        index.mark_needs_reconciliation(true);
+        index.rebuild(&root, &[note_meta("missing"), note_meta("bytes"), note_meta("good")]).unwrap();
+        let mut skipped = index.skipped_unreadable().iter().map(|note| note.path.as_str()).collect::<Vec<_>>();
+        skipped.sort_unstable();
+        assert_eq!(skipped, ["bytes.md", "missing.md"]);
+        assert!(!index.needs_reconciliation());
+        assert!(!index.search_status().degraded);
     }
 
     #[test]
