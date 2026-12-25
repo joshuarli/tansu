@@ -1,10 +1,15 @@
 import { encodeImageDataAsWebp } from "./image-encoder.js";
 import type { EditorImageUploadResult } from "./tansu-extensions.js";
 
-/** Shrinks the image so that neither side is longer than `longestSide` pixels. */
+/** Shrinks the image so that neither side is longer than `longestSide` pixels. A WebP image that needs no change stays as it is. */
 export async function convertImageToWebp(file: Blob, quality: number, longestSide = Infinity): Promise<Blob> {
-  if (file.type === "image/webp") return file;
+  const isWebp = file.type === "image/webp";
+  if (isWebp && longestSide === Infinity) return file;
   const bitmap = await createImageBitmap(file);
+  if (isWebp && Math.max(bitmap.width, bitmap.height) <= longestSide) {
+    bitmap.close();
+    return file;
+  }
   const canvas = document.createElement("canvas");
   const scale = Math.min(1, longestSide / Math.max(bitmap.width, bitmap.height));
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));

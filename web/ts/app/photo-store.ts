@@ -16,6 +16,8 @@ export type StoredPhoto = {
   name: string;
   takenAtMs: number;
   imageMutationId: string;
+  /** True once the stored image is the one to upload. */
+  isConverted: boolean;
   /** The note to create, known once the server has the image. */
   note: { path: string; content: string } | null;
   problem: PhotoProblem | null;
@@ -78,13 +80,18 @@ export class IndexedDbPhotoStore implements PhotoStore {
   }
 
   private async within<T>(mode: IDBTransactionMode, work: (transaction: IDBTransaction) => Promise<T>): Promise<T> {
+    let transaction: IDBTransaction;
     try {
       this.connection ??= this.connect();
-      const transaction = (await this.connection).transaction([PHOTOS, IMAGES], mode, { durability: "strict" });
+      transaction = (await this.connection).transaction([PHOTOS, IMAGES], mode, { durability: "strict" });
+    } catch (error) {
+      this.connection = null;
+      throw storageFailure(error);
+    }
+    try {
       const [result] = await Promise.all([work(transaction), transactionDone(transaction)]);
       return result;
     } catch (error) {
-      await this.close();
       throw storageFailure(error);
     }
   }

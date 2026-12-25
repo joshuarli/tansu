@@ -26,6 +26,8 @@ export type SourcesHost = {
   /** Null while no vault is open. */
   photos: () => PhotoQueue | null;
   addPhotos: (files: File[]) => void;
+  retryPhotos: () => void;
+  leavePhotosOut: () => void;
   /** Asks the server again, then calls `update`. Never rejects. */
   refresh: () => Promise<void>;
   /** Called once for each page that the way back must close. */
@@ -187,7 +189,6 @@ export class SourcesScreen {
   }
 
   private photos(): HTMLElement[] {
-    const queue = this.host.photos();
     const { photos } = this.host.trouble();
     if (photos.length === 0) return [title("No photos are waiting")];
     const grid = el("div", "photo-grid", ...photos.map(({ id, url, state }) => {
@@ -200,11 +201,11 @@ export class SourcesScreen {
     return [
       title(photosTitle(photos)),
       grid,
-      el("p", "sources-says", photosSay(photos, queue?.isStalled === true)),
+      el("p", "sources-says", photosSay(photos, this.host.photos()?.isStalled === true)),
       ...problems.map((line) => el("p", "", line)),
-      ...problems.length === 0 || queue === null ? [] : [el("div", "sources-links",
-        button("Try again", "Try again", () => void queue.retryProblems(), "sources-link"),
-        button("Leave out", "Leave out", () => void queue.dropProblems(), "sources-link"),
+      ...problems.length === 0 ? [] : [el("div", "sources-links",
+        button("Try again", "Try again", () => this.host.retryPhotos(), "sources-link"),
+        button("Leave out", "Leave out", () => this.host.leavePhotosOut(), "sources-link"),
       )],
     ];
   }

@@ -181,7 +181,9 @@ export class TansuApp {
   private readonly sourcesScreen = new SourcesScreen({
     trouble: () => this.trouble(),
     photos: () => this.photos,
-    addPhotos: (files) => this.runAsync(this.addPhotos(files), "Photos could not be added"),
+    addPhotos: (files) => this.withPhotos((photos) => photos.add(files), "Photos could not be added"),
+    retryPhotos: () => this.withPhotos((photos) => photos.retryProblems(), "This browser could not read the photos"),
+    leavePhotosOut: () => this.withPhotos((photos) => photos.dropProblems(), "This browser could not remove the photos"),
     refresh: () => this.refreshSources(),
     onPageOpened: () => {
       this.backLevels.push();
@@ -1858,7 +1860,14 @@ export class TansuApp {
       onFailure: (error) => {
         if (error instanceof V2ApiError && error.kind?.code === "auth_required") {
           this.runAsync(this.lockForAuthentication(), "Local recovery storage failed", false);
-        } else logClientEvent("warn", "client.photos", { error: errorSummary(error) });
+          return;
+        }
+        logClientEvent("warn", "client.photos", { error: errorSummary(error) });
+        if (this.photos !== null && this.photos.shown.length > 0) this.notify("Adding photos stopped, because this browser could not store them. Open Tansu again to go on.");
+      },
+      onNotStored: (count, error) => {
+        logClientEvent("warn", "client.photos", { error: errorSummary(error), count });
+        this.notify(`${count === 1 ? "One photo wasn’t" : `${count} photos weren’t`} added. This browser could not store ${count === 1 ? "it" : "them"}.`);
       },
     });
     this.photos.start();
@@ -1869,9 +1878,8 @@ export class TansuApp {
     this.photos = null;
   }
 
-  private async addPhotos(files: File[]): Promise<void> {
-    const left = await this.photos?.add(files) ?? files.length;
-    if (left > 0) this.notify(`${left === 1 ? "One photo wasn’t" : `${left} photos weren’t`} added. This browser could not store ${left === 1 ? "it" : "them"}.`);
+  private withPhotos(work: (photos: PhotoQueue) => Promise<void>, failure: string): void {
+    if (this.photos !== null) this.runAsync(work(this.photos), failure);
   }
 
   /** Never rejects. The corner keeps what it last knew when the server does not answer. */

@@ -262,8 +262,8 @@ note. `photo-queue.ts` takes them one at a time: it makes a WebP image no longer
 2,560 pixels on a side, uploads it, and creates the note. It stores the image, the path and
 the mutation IDs before it sends them, so a step repeated after a closed page or a lost
 answer changes nothing. A browser lock lets one tab send at a time. The queue retries while
-the server is away, and sets a photo aside when the browser cannot open it or the server
-refuses it.
+the server is away. It sets a photo aside, and goes on with the others, when the browser
+cannot open it, the server refuses it, or the server fails on it five times.
 
 `web/ts/editor/` owns Markdown editing behavior. The app owns tabs, each tab's
 editor session and view, settings, and the shared asset URL cache. A per-note

@@ -2,11 +2,13 @@ import { canonicalSourceHash } from "../source-hash.ts";
 import type { V2MutationResponse, V2NoteMeta } from "../types.generated.ts";
 import { ClientStorageFailureError } from "./browser-storage.ts";
 import type { PhotoProblem, PhotoStore, StoredPhoto } from "./photo-store.ts";
-import { isRetryableV2Error, V2ApiError, type V2VaultClient } from "./v2-api.ts";
+import { isRetryableV2Error, isUnreachable, V2ApiError, type V2VaultClient } from "./v2-api.ts";
 import { acquireWorkspaceLock, type WorkspaceLockManager } from "./workspace-ownership.ts";
 
 const FIRST_RETRY_MS = 2_000;
 const LONGEST_RETRY_MS = 60_000;
+/** How often one photo may meet a failing server before the others get their turn. */
+const MOST_TRIES = 5;
 
 export type ShownPhoto = {
   id: string;
@@ -26,6 +28,8 @@ export type PhotoQueueOptions = {
   usedPaths: () => Iterable<string>;
   onChange: () => void;
   onSaved: (note: V2NoteMeta) => void;
+  /** This browser could not store some of the chosen photos. */
+  onNotStored: (count: number, error: unknown) => void;
   /** The queue stopped. It goes on after `start`, or in the next session. */
   onFailure: (error: unknown) => void;
 };
@@ -36,7 +40,9 @@ export class PhotoQueue {
   private readonly stopping = new AbortController();
   private isRunning = false;
   private isAsked = false;
-  private stalled = false;
+  private failures = 0;
+  /** How often the server answered with an error since the last photo it took. */
+  private serverErrors = 0;
   private wake: (() => void) | null = null;
 
   constructor(private readonly options: PhotoQueueOptions) {
@@ -53,7 +59,7 @@ export class PhotoQueue {
 
   /** True while the server does not answer. */
   get isStalled(): boolean {
-    return this.stalled;
+    return this.failures > 0;
   }
 
   start(): void {
@@ -69,8 +75,7 @@ export class PhotoQueue {
     void this.options.store.close();
   }
 
-  /** Returns how many photos this browser could not store. */
-  async add(files: readonly File[]): Promise<number> {
+  async add(files: readonly File[]): Promise<void> {
     this.forgetSaved();
     const now = Date.now();
     const chosen = files.map((file, index) => ({
@@ -81,6 +86,7 @@ export class PhotoQueue {
         name: file.name,
         takenAtMs: file.lastModified,
         imageMutationId: this.options.newId(),
+        isConverted: false,
         note: null,
         problem: null,
       } satisfies StoredPhoto,
@@ -97,10 +103,9 @@ export class PhotoQueue {
       }
     } catch (error) {
       for (const { photo } of chosen.slice(stored)) this.forget(photo.id);
-      this.options.onFailure(error);
+      this.options.onNotStored(chosen.length - stored, error);
     }
     this.options.onChange();
-    return chosen.length - stored;
   }
 
   /** Forgets the photos that became notes, unless others still wait. */
@@ -135,15 +140,15 @@ export class PhotoQueue {
       while (this.isAsked && !this.stopping.signal.aborted) {
         this.isAsked = false;
         await this.alone(() => this.sendAll());
+        if (this.failures === 0 || this.stopping.signal.aborted) continue;
+        await this.pause(Math.min(FIRST_RETRY_MS * 2 ** (this.failures - 1), LONGEST_RETRY_MS));
+        this.isAsked = true;
       }
     } catch (error) {
-      if (!this.stopping.signal.aborted) {
-        this.stalled = true;
-        this.options.onFailure(error);
-        this.options.onChange();
-      }
+      if (!this.stopping.signal.aborted) this.options.onFailure(error);
+    } finally {
+      this.isRunning = false;
     }
-    this.isRunning = false;
   }
 
   private async alone(work: () => Promise<void>): Promise<void> {
@@ -158,24 +163,29 @@ export class PhotoQueue {
     }
   }
 
+  /** Returns when every photo is a note or set aside, or when the server fails. */
   private async sendAll(): Promise<void> {
-    let failures = 0;
     for (;;) {
       const next = await this.nextStored();
-      if (next === undefined || this.stopping.signal.aborted) return;
+      if (next === undefined || this.stopping.signal.aborted) {
+        this.failures = 0;
+        return;
+      }
       try {
         await this.send(next);
-        failures = 0;
-        this.stalled = false;
+        this.failures = 0;
+        this.serverErrors = 0;
       } catch (error) {
         if (this.stopping.signal.aborted) return;
-        if (isRetryableV2Error(error)) {
-          this.stalled = true;
+        const isAway = isUnreachable(error);
+        if (!isAway && isRetryableV2Error(error)) this.serverErrors += 1;
+        if (isAway || isRetryableV2Error(error) && this.serverErrors < MOST_TRIES) {
+          this.failures += 1;
           this.options.onChange();
-          await this.pause(Math.min(FIRST_RETRY_MS * 2 ** failures, LONGEST_RETRY_MS));
-          failures += 1;
-          continue;
+          return;
         }
+        this.failures = 0;
+        this.serverErrors = 0;
         if (error instanceof ClientStorageFailureError || isSignedOut(error)) throw error;
         await this.setAside(next.id, error instanceof DOMException ? "unreadable" : "refused");
       }
@@ -208,7 +218,7 @@ export class PhotoQueue {
     if (note === null) {
       const { markdown } = await client.uploadImage(photo.imageMutationId, await this.webpOf(photo), this.stopping.signal);
       note = { path: photoPath(photo.takenAtMs, usedPaths()), content: `${markdown}\n` };
-      await store.put({ ...photo, note });
+      await store.put({ ...photo, isConverted: true, note });
     }
     const { path, content } = note;
     const answer = await client.createNote(
@@ -216,6 +226,7 @@ export class PhotoQueue {
       this.stopping.signal,
     );
     const created = createdNote(answer);
+    this.stopping.signal.throwIfAborted();
     await store.remove(photo.id);
     this.mark(photo.id, "saved");
     this.options.onSaved(created);
@@ -229,10 +240,10 @@ export class PhotoQueue {
       this.photos.set(photo.id, { ...shown, url: URL.createObjectURL(image) });
       this.options.onChange();
     }
-    if (image.type === "image/webp") return image;
+    if (photo.isConverted) return image;
     const webp = await this.options.toWebp(image);
     this.stopping.signal.throwIfAborted();
-    await this.options.store.put(photo, webp);
+    await this.options.store.put({ ...photo, isConverted: true }, webp);
     return webp;
   }
 

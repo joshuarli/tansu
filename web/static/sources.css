@@ -109,7 +109,6 @@
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 4px;
-  margin: 0 -12px;
 }
 
 .photo-tile {

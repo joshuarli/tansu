@@ -46,6 +46,7 @@ function open(client: ReturnType<typeof server>, change: Partial<PhotoQueueOptio
     newId: () => crypto.randomUUID(),
     usedPaths: () => [...client.notes.values()].map(({ path }) => path),
     onChange: () => undefined,
+    onNotStored: () => undefined,
     onSaved: () => undefined,
     onFailure: (error) => {
       throw error;
@@ -79,7 +80,7 @@ describe("adding many photos", () => {
     const queue = open(client);
     const adding = queue.add([photo("a.jpg"), photo("b.jpg")]);
     expect(states(queue)).toStrictEqual(["a.jpg copying", "b.jpg copying"]);
-    await expect(adding).resolves.toBe(0);
+    await adding;
     await settled(queue, ["a.jpg saved", "b.jpg saved"]);
     expect([...client.notes.values()].map(({ path }) => path)).toStrictEqual([
       "imports/Photo 2026-12-24 at 09.05.md",
@@ -141,6 +142,36 @@ describe("adding many photos", () => {
     expect(queue.shown).toStrictEqual([]);
   });
 
+  it("lets the others pass a photo that the server keeps failing on", async () => {
+    const client = server();
+    const upload = client.uploadImage.getMockImplementation()!;
+    let first: string | undefined;
+    client.uploadImage.mockImplementation(async (mutationId, image) => {
+      first ??= mutationId;
+      if (mutationId === first) throw new V2ApiError("broken", 500, null);
+      return upload(mutationId, image);
+    });
+    const queue = open(client);
+    await queue.add([photo("a.jpg"), photo("b.jpg")]);
+    await vi.waitFor(() => {
+      queue.start();
+      expect(states(queue)).toStrictEqual(["a.jpg refused", "b.jpg saved"]);
+    });
+    expect(queue.isStalled).toBeFalsy();
+  });
+
+  it("converts a chosen WebP photo too, and only once", async () => {
+    const client = server();
+    client.createNote.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const toWebp = vi.fn(async (image: Blob) => image);
+    const queue = open(client, { toWebp });
+    await queue.add([photo("a.webp", "image/webp")]);
+    await vi.waitFor(() => expect(queue.isStalled).toBeTruthy());
+    queue.start();
+    await settled(queue, ["a.webp saved"]);
+    expect(toWebp).toHaveBeenCalledTimes(1);
+  });
+
   it("stops when the session has ended, and keeps the photos", async () => {
     const client = server();
     const ended = new V2ApiError("Sign in", 401, { code: "auth_required" });
@@ -162,8 +193,10 @@ describe("adding many photos", () => {
       if (stored.name === "b.jpg") throw new ClientStorageFailureError("quota", "full");
       await put(stored, image);
     });
-    const queue = open(client, { store, onFailure: () => undefined });
-    await expect(queue.add([photo("a.jpg"), photo("b.jpg"), photo("c.jpg")])).resolves.toBe(2);
+    const onNotStored = vi.fn();
+    const queue = open(client, { store, onNotStored });
+    await queue.add([photo("a.jpg"), photo("b.jpg"), photo("c.jpg")]);
+    expect(onNotStored).toHaveBeenCalledWith(2, expect.any(ClientStorageFailureError));
     await settled(queue, ["a.jpg saved"]);
   });
 
