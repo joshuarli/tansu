@@ -395,7 +395,8 @@ one.
 #### Items
 
 Every item becomes its own note at `imports/<title>.md`, with a number added when
-that path is taken. `source` and `externalId` together identify the item, so the same
+that path is taken. When the numbered paths are taken too, a short hash of the item's
+identity replaces the number. `source` and `externalId` together identify the item, so the same
 video reached through two links is one item. `markdown` is at most 8 MiB and is
 stored as sent. Each item gets its own result, and one rejected item does not stop
 the others. A request that does not decode is refused as a whole. After an
