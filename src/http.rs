@@ -738,6 +738,7 @@ async fn handle_request(request: Request<Incoming>, state: ServerState) -> Respo
     let started = Instant::now();
     let operation = api::http_operation(request.method().as_str(), request.uri().path());
     let request_bytes = request.body().size_hint().exact().unwrap_or(0);
+    let trace = single_header(request.headers(), "traceparent").ok().flatten().and_then(telemetry::trace_from);
     let mut response = handle_request_inner(request, state).await;
     add_v2_protocol_headers(&mut response);
     let error_code = response.status().as_u16().ge(&400).then(|| {
@@ -747,8 +748,8 @@ async fn handle_request(request: Request<Incoming>, state: ServerState) -> Respo
         operation,
         error_code,
         started.elapsed().as_millis() as u64,
-        request_bytes,
-        response.body().size_hint().exact().unwrap_or(0),
+        [request_bytes, response.body().size_hint().exact().unwrap_or(0)],
+        trace,
     );
     response
 }

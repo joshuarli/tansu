@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, readFile, rm, rename, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { build } from "vite";
 import { webpEncoderAssets, webpEncoderBaseUrl } from "./webp-encoder.mjs";
@@ -8,10 +8,13 @@ const mode = process.argv[2] === "production" ? "production" : "development";
 const hmr = mode === "development" && process.env.TANSU_WEB_HMR === "1";
 const root = resolve("web");
 const dist = resolve(root, "dist");
+const sourceMaps = resolve(root, "source-maps");
 const logMode = process.env.TANSU_LOGS ?? (mode === "production" ? "off" : "pretty");
 const skins = ["default"];
 const skin = process.env.TANSU_SKIN ?? "default";
 if (!skins.includes(skin)) throw new Error(`Unsupported TANSU_SKIN: ${skin}`);
+const release = process.env.TANSU_RELEASE ?? "";
+if (release !== "" && !/^[0-9a-f]{12}$/.test(release)) throw new Error(`TANSU_RELEASE is not a 12-digit revision: ${release}`);
 const encoderBaseUrl = await webpEncoderBaseUrl();
 const encoderAssets = await webpEncoderAssets();
 
@@ -22,6 +25,7 @@ const bundles = await build({
   define: {
     "process.env.NODE_ENV": JSON.stringify(mode),
     "process.env.TANSU_LOGS": JSON.stringify(logMode),
+    "process.env.TANSU_RELEASE": JSON.stringify(release),
     "process.env.TANSU_SKIN": JSON.stringify(skin),
     "process.env.TANSU_WEB_HMR": JSON.stringify(hmr ? "1" : "0"),
     "process.env.TANSU_WEBP_ENCODER_URL": JSON.stringify(`${encoderBaseUrl}/encode.js`),
@@ -32,6 +36,7 @@ const bundles = await build({
     chunkSizeWarningLimit: 800,
     target: "esnext",
     minify: mode === "production",
+    sourcemap: mode === "production" ? "hidden" : false,
     cssMinify: mode === "production",
     rolldownOptions: {
       input: { app: resolve(root, "index.html"), setup: resolve(root, "setup.html") },
@@ -43,6 +48,12 @@ const bundles = await build({
     },
   },
 });
+
+await rm(sourceMaps, { recursive: true, force: true });
+await mkdir(sourceMaps);
+for (const name of await readdir(resolve(dist, "assets"))) {
+  if (name.endsWith(".map")) await rename(resolve(dist, "assets", name), resolve(sourceMaps, name));
+}
 
 const pages = [
   ["/", "index.html"],

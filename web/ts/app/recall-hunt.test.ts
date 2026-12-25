@@ -18,6 +18,7 @@ describe("recall hunt", () => {
     expect(["", " ", "c", " c "].map((words) => clueRequest({ ...hunt, words }))).toStrictEqual([null, null, null, null]);
     expect(clueRequest({ ...hunt, words: "茶" })?.fragments).toStrictEqual(["茶"]);
     expect(clueRequest({
+      ...hunt,
       words: " coffee ",
       close: Array.from({ length: 9 }, (_, index) => ({ noteId: `n${index}`, title: "" })),
       dropped: ["gone"],
@@ -32,9 +33,9 @@ describe("recall hunt", () => {
   it("grows a face for each thing the hunt says, up to three, and always three on a wide screen", () => {
     const candidates = ["a", "b", "c", "d", "e"].map((id) => candidate(id));
     const faces = (words: string, close = 0, wide = false) => arrangeWall({
+      ...newHunt(),
       words,
       close: Array.from({ length: close }, () => ({ noteId: "x", title: "X" })),
-      dropped: [],
     }, { candidates, words: [], probablyAbsent: false }, wide).faces.length;
     expect([faces("coffee"), faces("coffee brazil"), faces("coffee", 1), faces("a cup of coffee")]).toStrictEqual([1, 2, 2, 3]);
     expect([faces("coffee", 0, true), faces("coffee brazil", 0, true)]).toStrictEqual([3, 3]);

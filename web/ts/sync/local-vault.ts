@@ -12,12 +12,15 @@ import {
   type V2VaultClient,
 } from "../app/v2-api.ts";
 import { readNoteTags } from "../editor/tags.ts";
-import type { ClueRequest, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2NotePrecondition } from "../types.generated.ts";
+import type { ClueRequest, SearchHunt, V2MutationResponse, V2NoteDocument, V2NoteMeta, V2NotePrecondition } from "../types.generated.ts";
 import { SyncEngine } from "./engine.ts";
 import type { VaultDetails } from "./indexeddb-store.ts";
 import { isVisible, nextStep, type Note, visiblePath, visibleText } from "./note.ts";
 import { type CopiedNote, copiedNote, findInCopy } from "./offline-search.ts";
 import type { StoredText, SyncStore } from "./store.ts";
+import { SyncMeter } from "./sync-meter.ts";
+import { errorCode } from "../telemetry/error-code.ts";
+import { measure, measureFailure } from "../telemetry/measure.ts";
 
 const MANY_CHANGES = 50;
 const SETTLE_TIMEOUT_MS = 10_000;
@@ -45,6 +48,8 @@ export type LocalVaultOptions = {
   wait: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   newId: () => string;
   now: () => number;
+  /** Keeps a hunt for the search journal until the server has it. */
+  keepHunt: (hunt: SearchHunt) => void;
 };
 
 type Subscriber = {
@@ -83,11 +88,13 @@ export class LocalVault {
   private readonly settling = new Set<() => void>();
   /** What offline search reads, by note. Dropped once the server answers a search again. */
   private searchable: Map<string, CopiedNote> | null = null;
+  private readonly meter: SyncMeter;
 
   constructor(private readonly options: LocalVaultOptions) {
-    const { network, vault, tabs, now } = options;
+    const { network, vault, tabs, now, keepHunt } = options;
     this.network = network.forVault(vault.serverInstanceId, vault.vaultId);
     this.openedAt = now();
+    this.meter = new SyncMeter(now);
     this.client = {
       ...this.network,
       bootstrap: (signal) => this.bootstrap(signal),
@@ -139,6 +146,7 @@ export class LocalVault {
         return response;
       },
       findClues: (request, signal) => this.findClues(request, signal),
+      recordHunt: async (hunt) => keepHunt(hunt),
       connectEvents: (after, handlers) => this.connectEvents(after, handlers),
     };
     tabs.listen((noteIds) => {
@@ -151,6 +159,7 @@ export class LocalVault {
     this.subscriber?.stop.abort();
     this.subscriber?.network?.close();
     this.subscriber = null;
+    this.meter.stop();
     this.options.tabs.close();
     await Promise.allSettled([this.opening]);
     await this.running;
@@ -182,8 +191,9 @@ export class LocalVault {
       this.reportSync(this.syncStatus.offline);
       return engine;
     } catch (error) {
-      if (error instanceof ClientStorageFailureError) return null;
-      throw error;
+      if (!(error instanceof ClientStorageFailureError)) throw error;
+      measureFailure("web.storage", errorCode(error));
+      return null;
     }
   }
 
@@ -229,6 +239,7 @@ export class LocalVault {
       return;
     }
     if (this.engine === null) return;
+    measureFailure("web.storage", errorCode(error));
     this.engine = null;
     this.reportSync(false);
     for (const settled of this.settling) settled();
@@ -265,7 +276,12 @@ export class LocalVault {
       if (document === null) return undefined;
       if (this.connected) this.importFileChanges(id);
       return document;
-    }, () => this.network.openNote(id, signal));
+    }, async () => {
+      const startedAt = performance.now();
+      const document = await this.network.openNote(id, signal);
+      measure("web.note.fetch", performance.now() - startedAt);
+      return document;
+    });
   }
 
   private async findClues(request: ClueRequest, signal?: AbortSignal): Promise<FoundClues> {
@@ -483,6 +499,7 @@ export class LocalVault {
 
   /** Without usable storage, the count stays what it was when the storage failed. */
   private reportSync(offline: boolean) {
+    if (this.engine !== null) this.meter.observe(this.engine.storedNotes(), offline);
     const unsentNotes = this.engine?.unsentNotes() ?? this.syncStatus.unsentNotes;
     if (offline === this.syncStatus.offline && unsentNotes === this.syncStatus.unsentNotes) return;
     this.syncStatus = { offline, unsentNotes };

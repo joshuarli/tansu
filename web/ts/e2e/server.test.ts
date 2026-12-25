@@ -2,6 +2,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import net from "node:net";
 import { join, resolve } from "node:path";
 
@@ -36,6 +37,9 @@ let serverBinaryPath = "";
 let serverArtifactHash = "";
 let settingsSeeded = false;
 const serverOutput: string[] = [];
+const statsBatches: string[] = [];
+let stats: http.Server | undefined;
+let statsPort = 0;
 const e2eBrowser = browserTypeFromEnv();
 
 type TestFixture = {
@@ -84,6 +88,8 @@ describe("real server harness", () => {
     vaultOnePath = fixture.vaultOne;
     serverPort = await freePort();
     baseUrl = `http://127.0.0.1:${serverPort}`;
+    stats = await startFakeStats();
+    statsPort = (stats.address() as net.AddressInfo).port;
     await startFixtureServer();
     const bootstrap = await fetch(`${baseUrl}/api/v2/bootstrap`).then((response) => response.json()) as {
       serverInstanceId: string;
@@ -110,6 +116,7 @@ describe("real server harness", () => {
     } finally {
       try {
         await stopFixtureServer();
+        stats?.close();
       } finally {
         if (fixtureRoot !== undefined) {
           await rm(fixtureRoot, { recursive: true, force: true });
@@ -1183,6 +1190,34 @@ describe("real server harness", () => {
     await page.close();
   });
 
+  it("acceptance: Stats learns what the browser did, and not what it was about", async () => {
+    const page = await newLoggedPage();
+    await page.goto(baseUrl);
+    await createCodeMirrorNote(page, "Quokka Ledger");
+    await replaceEditorContent(page, "# Quokka Ledger\n\nThe marsupial owes eleven coins.\n");
+    await expect.poll(() => readVaultFile("quokka-ledger.md"), { timeout: 20_000 }).toContain("marsupial");
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.locator(".recall input").fill("marsupial coins");
+    await page.locator('.recall-piece[title="Quokka Ledger"]').waitFor();
+    await page.keyboard.press("Enter");
+    await page.evaluate(() => {
+      setTimeout(() => {
+        throw new RangeError("Quokka Ledger is out of range");
+      }, 0);
+    });
+
+    const release = "0000000e2e00";
+    const fromBrowser = () => statsEvents().filter((event) => event.release === release && event.operation.startsWith("web."));
+    await expect.poll(() => fromBrowser().map(({ operation }) => operation), { timeout: 40_000 })
+      .toEqual(expect.arrayContaining(["web.start", "web.search", "web.hunt", "web.sync", "web.request", "web.error"]));
+    expect(fromBrowser().find(({ error }) => error?.code === "client.range_error")).toMatchObject({ operation: "web.error", outcome: "failed" });
+    expect(fromBrowser().every(({ host }) => host?.startsWith("web-") === true)).toBeTruthy();
+    const requested = new Set(fromBrowser().flatMap(({ trace }) => trace === undefined ? [] : [trace.traceId]));
+    expect(statsEvents().some(({ operation, trace }) => operation.startsWith("http.") && trace !== undefined && requested.has(trace.traceId))).toBeTruthy();
+    expect(statsBatches.join("")).not.toMatch(/quokka|ledger|marsupial|coins|127\.0\.0\.1/iu);
+    await page.close();
+  }, 120_000);
+
   it("acceptance: a save held in flight across a server restart lands on disk", async () => {
     const page = await newLoggedPage();
     await page.goto(baseUrl);
@@ -1696,6 +1731,28 @@ async function freePort(): Promise<number> {
   });
 }
 
+/** Keeps what the server reports to Stats. */
+async function startFakeStats(): Promise<http.Server> {
+  const listener = http.createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      statsBatches.push(Buffer.concat(chunks).toString("utf8"));
+      response.writeHead(202, { "Content-Type": "application/json" }).end('{"accepted":1,"duplicate":0}');
+    });
+  });
+  await new Promise<void>((resolveListening) => {
+    listener.listen(0, "127.0.0.1", resolveListening);
+  });
+  return listener;
+}
+
+type StatsEvent = { operation: string; outcome: string; release: string; host?: string; error?: { code: string }; work: Record<string, number>; trace?: { traceId: string } };
+
+function statsEvents(): StatsEvent[] {
+  return statsBatches.flatMap((batch) => (JSON.parse(batch) as { events: StatsEvent[] }).events);
+}
+
 async function startFixtureServer(): Promise<void> {
   if (fixture === undefined || fixtureRoot === undefined) throw new Error("test fixture is not initialized");
   const runtimeRoot = join(fixtureRoot, "server-runtime");
@@ -1718,6 +1775,9 @@ async function startFixtureServer(): Promise<void> {
     XDG_CACHE_HOME: cacheHome,
     TMPDIR: tempHome,
     PATH: emptyPath,
+    TANSU_STATS_ENDPOINT: `http://127.0.0.1:${statsPort}`,
+    TANSU_STATS_TOKEN: "e2e-token",
+    TANSU_RELEASE: "5e7e7000e2e0",
   };
   if (!serverBinaryBuilt) {
     const supplied = process.env["TANSU_E2E_SERVER_BINARY"];

@@ -97,9 +97,19 @@ fn main() {
     push::<ClueCandidate>(&mut output);
     push::<ClueResponse>(&mut output);
     push::<HuntQuery>(&mut output);
-    push::<HuntOpened>(&mut output);
+    push::<HuntNote>(&mut output);
     push::<SearchHunt>(&mut output);
     push::<SearchHuntResponse>(&mut output);
+    push::<BrowserOperation>(&mut output);
+    push::<BrowserOutcome>(&mut output);
+    push::<BrowserErrorCode>(&mut output);
+    push::<BrowserMeasure>(&mut output);
+    push::<BrowserKind>(&mut output);
+    push::<BrowserTrace>(&mut output);
+    push::<BrowserEvent>(&mut output);
+    push::<BrowserLoss>(&mut output);
+    push::<BrowserReport>(&mut output);
+    push::<BrowserReportResponse>(&mut output);
     push::<V2ApiErrorResponse>(&mut output);
     push::<V2ApiErrorKind>(&mut output);
 

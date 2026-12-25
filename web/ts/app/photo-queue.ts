@@ -4,6 +4,7 @@ import { ClientStorageFailureError } from "./browser-storage.ts";
 import type { PhotoProblem, PhotoStore, StoredPhoto } from "./photo-store.ts";
 import { isRetryableV2Error, isUnreachable, V2ApiError, type V2VaultClient } from "./v2-api.ts";
 import { acquireWorkspaceLock, type WorkspaceLockManager } from "./workspace-ownership.ts";
+import { measure, measureFailure } from "../telemetry/measure.ts";
 
 const FIRST_RETRY_MS = 2_000;
 const LONGEST_RETRY_MS = 60_000;
@@ -229,6 +230,7 @@ export class PhotoQueue {
     this.stopping.signal.throwIfAborted();
     await store.remove(photo.id);
     this.mark(photo.id, "saved");
+    measure("web.photo", Date.now() - photo.order);
     this.options.onSaved(created);
   }
 
@@ -248,6 +250,7 @@ export class PhotoQueue {
   }
 
   private async setAside(id: string, problem: PhotoProblem): Promise<void> {
+    measureFailure("web.photo", `photo.${problem}`);
     const photo = (await this.options.store.all()).find((stored) => stored.id === id);
     if (photo !== undefined) await this.options.store.put({ ...photo, problem });
     this.mark(id, problem);

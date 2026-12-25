@@ -231,9 +231,13 @@ deleted, or unresolved `noteId` returns `note_not_found`.
 ### Search
 
 `POST .../search/hunts` records one finished search in the opt-in search journal.
-The body is `{ queries: [{ query, atMs, shown }], opened }`, where `shown` lists
-note ids in the order shown and `opened` is `{ noteId, atMs }` or null. A hunt has 1
-to 64 queries, each at most 1,024 bytes with at most 20 shown notes. The response is
+The body is `{ startedAtMs, queries, looked, opened }`. A query is
+`{ query, atMs, shown, close, dropped, offline }`: `shown` lists note ids in the order
+shown, `close` and `dropped` the notes that were kept and refused, and `offline` says
+that the browser searched its own copy. `looked` lists `{ noteId, atMs }` for notes that
+were looked at and left, and `opened` is one of those or null. A hunt has 1 to 64 queries,
+each at most 1,024 bytes with at most 20 shown, 64 close and 64 dropped notes, and at most
+64 looks. Sending an identical hunt again stores it once. The response is
 `{ recorded }`. It is false, and nothing is stored, unless the vault's
 `searchJournal` setting is on.
 
@@ -321,6 +325,20 @@ variant, so a normal event cannot serialize with `resyncRequired: true`.
 reconciliation; removed notes arrive as `noteDeleted`. Clients merge the
 changed metadata and remove only the IDs named by `noteDeleted`. If an event
 cannot fit the bounded stream payload, the server sends `resyncRequired`.
+
+### Browser measurements
+
+`POST /api/v2/telemetry` takes what a browser measured:
+`{ release, browser, lost, events }` with at most 64 events of
+`{ id, ageMs, operation, outcome, code, durationMs, work, trace }`. Every name comes from a
+closed list, and an unknown name or field refuses the whole report. `lost` is
+`{ id, count }` for measurements that the browser had to discard, or null. Sending an event
+or a loss again under the same ID does not count it twice. The response is `{ accepted }`, which is
+false when the server does not report to Stats. A server whose queue is full answers
+`rate_limited` and keeps none of the report.
+
+An API request may carry a `traceparent` header. The server's own event for the request
+then joins that trace.
 
 ### Authentication
 

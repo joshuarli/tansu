@@ -1,7 +1,8 @@
 # Logging
 
 The dev and e2e log stream combines Rust server, browser, and harness events for
-local debugging.
+local debugging. Release builds leave it out, because it holds error messages and page
+addresses. [Observability](observability.md) covers what a release reports.
 
 ## Modes
 
