@@ -177,7 +177,7 @@ impl ConfigStore {
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
-        config_from_settings(settings.clone())?;
+        require_usable_vault_roots(&config_from_settings(settings.clone())?.vaults)?;
         let mut connection = open_settings_database(&self.path)?;
         let transaction = connection.transaction()?;
         transaction.execute(
@@ -189,7 +189,7 @@ impl ConfigStore {
     }
 
     pub fn initialize_settings(&self, settings: &AppSettings) -> Result<()> {
-        config_from_settings(settings.clone())?;
+        require_usable_vault_roots(&config_from_settings(settings.clone())?.vaults)?;
         let mut connection = open_settings_database(&self.path)?;
         let transaction = connection.transaction()?;
         let existing = transaction
@@ -211,7 +211,29 @@ fn open_settings_database(path: &Path) -> Result<Connection> {
     )?)
 }
 
+/// A configured vault that this server does not serve, because its root cannot be used.
+#[derive(Debug, Clone)]
+pub struct RefusedVault {
+    pub name: String,
+    pub path: PathBuf,
+    pub vault_id: String,
+    pub message: String,
+}
+
+/// Resolves every vault, and fails when one of the roots cannot be used.
 pub fn initialize_state_layout(data_root: &Path, vaults: &[VaultConfig]) -> Result<(String, Vec<ResolvedVault>)> {
+    let (server_instance_id, vaults) = resolve_state_layout(data_root, vaults)?;
+    let vaults = vaults
+        .into_iter()
+        .map(|vault| vault.map_err(|refused| Error::BadRequest(refused.message)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok((server_instance_id, vaults))
+}
+
+pub fn resolve_state_layout(
+    data_root: &Path,
+    vaults: &[VaultConfig],
+) -> Result<(String, Vec<std::result::Result<ResolvedVault, RefusedVault>>)> {
     if vaults.is_empty() {
         return Err(Error::BadRequest("config must contain at least one vault".to_string()));
     }
@@ -227,41 +249,21 @@ pub fn initialize_state_layout(data_root: &Path, vaults: &[VaultConfig]) -> Resu
     let server_instance_id = persistent_id(&identity.join("server-instance-id"))?;
     let mapping_path = tenant.tenant_root.join("vault-roots.json");
     let mut mappings = read_root_mappings(&mapping_path)?;
-    let mut canonical_roots = Vec::with_capacity(vaults.len());
-    for vault in vaults {
-        if let Some(known) = missing_known_root(&vault.path, &mappings)? {
-            canonical_roots.push(known);
-            continue;
-        }
-        fs::create_dir_all(&vault.path)?;
-        let metadata = fs::symlink_metadata(&vault.path)?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(Error::BadRequest(format!(
-                "vault root must be a real directory: {}",
-                vault.path.display()
-            )));
-        }
-        canonical_roots.push(vault.path.canonicalize()?);
-    }
-    for (index, root) in canonical_roots.iter().enumerate() {
-        for other in canonical_roots.iter().skip(index + 1) {
-            if root == other || root.starts_with(other) || other.starts_with(root) {
-                return Err(Error::BadRequest(format!(
-                    "duplicate or nested vault roots are not allowed: {} and {}",
-                    root.display(),
-                    other.display()
-                )));
-            }
-        }
-    }
+    let mut served_roots = Vec::with_capacity(vaults.len());
     let mut resolved = Vec::with_capacity(vaults.len());
     let mut ids = std::collections::HashSet::new();
-    for (vault, root) in vaults.iter().zip(canonical_roots) {
-        let root_key = root
+    for vault in vaults {
+        let root = open_vault_root(&vault.path, &mappings, &served_roots);
+        let root_key = match &root {
+            Ok(root) => root.clone(),
+            Err(_) => path_of_refused_root(&vault.path),
+        };
+        let root_key = root_key
             .to_str()
             .ok_or_else(|| Error::BadRequest("vault root path must be valid UTF-8".to_string()))?
             .to_string();
         let vault_id = match mappings.get(&root_key) {
+            Some(vault_id) if root.is_err() && ids.contains(vault_id) => generate_opaque_id(),
             Some(vault_id) => vault_id.clone(),
             None => {
                 let vault_id = generate_opaque_id();
@@ -273,9 +275,22 @@ pub fn initialize_state_layout(data_root: &Path, vaults: &[VaultConfig]) -> Resu
         if !valid_opaque_id(&vault_id) || !ids.insert(vault_id.clone()) {
             return Err(Error::BadRequest("vault identity mapping is invalid or colliding".to_string()));
         }
+        let root = match root {
+            Ok(root) => root,
+            Err(error) => {
+                resolved.push(Err(RefusedVault {
+                    name: vault.name.clone(),
+                    path: vault.path.clone(),
+                    vault_id,
+                    message: error.to_string(),
+                }));
+                continue;
+            }
+        };
+        served_roots.push(root.clone());
         let state_path = tenant.tenant_root.join("vaults").join(&vault_id);
         ensure_real_directory(&state_path)?;
-        resolved.push(ResolvedVault {
+        resolved.push(Ok(ResolvedVault {
             name: vault.name.clone(),
             path: root,
             vault_id,
@@ -283,32 +298,83 @@ pub fn initialize_state_layout(data_root: &Path, vaults: &[VaultConfig]) -> Resu
             blob_root: tenant.tenant_root.join("blobs"),
             tenant_root: tenant.tenant_root.clone(),
             state_path,
-        });
+        }));
     }
     Ok((server_instance_id, resolved))
 }
 
-/// The canonical path of a vault root that Tansu has served before and that does not exist now.
-/// It is not created: an empty directory would read as every note deleted.
-fn missing_known_root(
+/// Creates the root unless Tansu has served it before: an empty directory in place of a known one
+/// would read as every note deleted.
+fn open_vault_root(
     path: &Path,
     mappings: &rustc_hash::FxHashMap<String, String>,
-) -> Result<Option<PathBuf>> {
+    served: &[PathBuf],
+) -> Result<PathBuf> {
+    let VaultRoot { path: root, exists } = locate_vault_root(path)?;
+    require_separate_root(&root, served)?;
+    if exists || root.to_str().is_some_and(|root| mappings.contains_key(root)) {
+        return Ok(root);
+    }
+    fs::create_dir_all(&root)
+        .map_err(|error| Error::BadRequest(format!("vault root {}: {error}", root.display())))?;
+    Ok(root)
+}
+
+struct VaultRoot {
+    path: PathBuf,
+    exists: bool,
+}
+
+/// Finds the canonical path of a vault root, which need not exist, without creating anything.
+fn locate_vault_root(path: &Path) -> Result<VaultRoot> {
+    let refuse = |error: std::io::Error| Error::BadRequest(format!("vault root {}: {error}", path.display()));
     let mut missing = Vec::new();
     for ancestor in path.ancestors() {
-        match fs::symlink_metadata(ancestor) {
-            Err(error) if error.kind() == ErrorKind::NotFound => missing.extend(ancestor.file_name()),
-            Err(error) => return Err(error.into()),
-            Ok(_) if missing.is_empty() => return Ok(None),
-            Ok(_) => {
-                let mut root = ancestor.canonicalize()?;
-                root.extend(missing.iter().rev());
-                let is_known = root.to_str().is_some_and(|root| mappings.contains_key(root));
-                return Ok(is_known.then_some(root));
+        let metadata = match fs::symlink_metadata(ancestor) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                missing.extend(ancestor.file_name());
+                continue;
             }
+            Err(error) => return Err(refuse(error)),
+        };
+        if missing.is_empty() && (metadata.file_type().is_symlink() || !metadata.is_dir()) {
+            return Err(Error::BadRequest(format!("vault root must be a real directory: {}", path.display())));
         }
+        let mut root = ancestor.canonicalize().map_err(refuse)?;
+        root.extend(missing.iter().rev());
+        return Ok(VaultRoot { path: root, exists: missing.is_empty() });
     }
-    Ok(None)
+    Err(Error::BadRequest(format!("vault root has no existing parent: {}", path.display())))
+}
+
+fn require_separate_root(root: &Path, others: &[PathBuf]) -> Result<()> {
+    match others.iter().find(|other| root.starts_with(other) || other.starts_with(root)) {
+        Some(other) => Err(Error::BadRequest(format!(
+            "duplicate or nested vault roots are not allowed: {} and {}",
+            other.display(),
+            root.display()
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Keeps the vault ID when the owner later puts a real directory at the same place.
+fn path_of_refused_root(path: &Path) -> PathBuf {
+    match (path.parent().and_then(|parent| parent.canonicalize().ok()), path.file_name()) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+fn require_usable_vault_roots(vaults: &[VaultConfig]) -> Result<()> {
+    let mut roots = Vec::with_capacity(vaults.len());
+    for vault in vaults {
+        let root = locate_vault_root(&vault.path)?.path;
+        require_separate_root(&root, &roots)?;
+        roots.push(root);
+    }
+    Ok(())
 }
 
 fn read_root_mappings(path: &Path) -> Result<rustc_hash::FxHashMap<String, String>> {
@@ -441,7 +507,7 @@ fn generate_opaque_id() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn valid_opaque_id(value: &str) -> bool {
+pub(crate) fn valid_opaque_id(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -648,8 +714,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = ConfigStore::open(&root.path().join("settings.sqlite3")).unwrap();
         assert_eq!(store.settings().unwrap(), None);
+        let vault = |name: &str| root.path().join(name).to_str().unwrap().to_string();
         let settings = AppSettings {
-            vaults: vec![AppVaultSettings { name: "A".into(), path: "/tmp/a".into() }],
+            vaults: vec![AppVaultSettings { name: "A".into(), path: vault("a") }],
             auth: None,
         };
         store.initialize_settings(&settings).unwrap();
@@ -658,11 +725,49 @@ mod tests {
         assert!(store.initialize_settings(&settings).is_err());
 
         let updated = AppSettings {
-            vaults: vec![AppVaultSettings { name: "B".into(), path: "/tmp/b".into() }],
+            vaults: vec![AppVaultSettings { name: "B".into(), path: vault("b") }],
             auth: None,
         };
         store.save_settings(&updated).unwrap();
         assert_eq!(store.settings().unwrap(), Some(updated));
+    }
+
+    #[test]
+    fn settings_with_a_root_that_startup_refuses_are_not_stored() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ConfigStore::open(&root.path().join("settings.sqlite3")).unwrap();
+        let real = root.path().join("real");
+        let link = root.path().join("link");
+        let aliased = root.path().join("alias");
+        let file = root.path().join("file");
+        fs::create_dir_all(real.join("sub")).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        std::os::unix::fs::symlink(root.path(), &aliased).unwrap();
+        fs::write(&file, "text").unwrap();
+        let settings = |paths: &[&Path]| AppSettings {
+            vaults: paths
+                .iter()
+                .enumerate()
+                .map(|(index, path)| AppVaultSettings { name: format!("V{index}"), path: path.to_str().unwrap().into() })
+                .collect(),
+            auth: None,
+        };
+        let through_alias = aliased.join("real");
+        let nested_missing = aliased.join("real/new/deep");
+        for paths in [
+            vec![real.as_path(), real.as_path()],
+            vec![link.as_path()],
+            vec![file.as_path()],
+            vec![real.as_path(), through_alias.as_path()],
+            vec![real.as_path(), nested_missing.as_path()],
+        ] {
+            let error = store.initialize_settings(&settings(&paths)).unwrap_err();
+            assert!(matches!(&error, Error::BadRequest(message) if message.contains("vault root")), "{paths:?}: {error}");
+            assert!(store.save_settings(&settings(&paths)).is_err(), "{paths:?}");
+        }
+        assert_eq!(store.settings().unwrap(), None);
+        store.initialize_settings(&settings(&[&through_alias, &root.path().join("new")])).unwrap();
+        assert!(!root.path().join("new").exists());
     }
 
     #[test]

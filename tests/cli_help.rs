@@ -120,6 +120,24 @@ fn settings_cannot_be_initialized_twice_and_auth_commands_need_auth_settings() {
 }
 
 #[test]
+fn settings_refuse_vault_folders_that_repeat_or_are_links() {
+    let home = Home::new();
+    let notes = home.path("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let link = home.path("link");
+    std::os::unix::fs::symlink(&notes, &link).unwrap();
+    let notes = notes.to_str().unwrap();
+    let repeated = home.run(&["config", "init", "--vault", "Notes", notes, "--vault", "Again", notes]);
+    let linked = home.run(&["config", "init", "--vault", "Notes", link.to_str().unwrap()]);
+    for refused in [repeated, linked] {
+        assert!(!refused.status.success());
+        assert!(refused.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("vault"), "{refused:?}");
+    }
+    assert!(home.run(&["config", "init", "--vault", "Notes", notes]).status.success());
+}
+
+#[test]
 fn auth_backup_and_restore_failures_report_the_cause_and_write_nothing() {
     let home = Home::new();
     let notes = home.path("notes");

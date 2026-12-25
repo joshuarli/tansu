@@ -1,7 +1,8 @@
 # Deployment
 
-Run one Tansu server per vault root. A server that cannot acquire a vault's
-ownership lock lists that vault as degraded and continues serving other vaults.
+Run one Tansu server per vault root. A server exits at startup when another one owns
+any of its vaults. A vault that fails to open for another reason is listed as degraded,
+and the other vaults stay available.
 
 Tansu binds to `127.0.0.1` on port `3000` by default. Without authentication
 settings, the server uses loopback mode and passkey routes are disabled. Keep

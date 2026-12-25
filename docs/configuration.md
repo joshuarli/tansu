@@ -17,7 +17,10 @@ tansu config init --vault Notes "$HOME/Documents/Notes"
 ```
 
 Repeat `--vault NAME PATH` for more vaults. Paths must be absolute; `~` and
-`~/` are expanded. Nested vault roots and duplicate vault names are rejected. Existing TOML files are not imported.
+`~/` are expanded. Setup, the command line, and the settings route reject duplicate vault
+names and a vault root that is a symlink, is not a directory, or is, holds, or lies in
+another vault's root. A root that becomes unusable later opens as a degraded vault.
+Existing TOML files are not imported.
 
 ## Settings
 
