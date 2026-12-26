@@ -12,16 +12,16 @@ exclude = ["vendor/tantivy"]
 failure-points = []
 
 [dependencies]
-async-channel = { package = "laputa-async-channel", version = "0.3" }
+async-channel = { package = "laputa-async-channel", version = "0.4" }
 async-executor = { package = "laputa-async-executor", version = "0.3" }
 async-io = { package = "laputa-async-io", version = "0.3" }
 async-lock = { package = "laputa-async-lock", version = "0.3" }
 async-net = { package = "laputa-async-net", version = "0.3" }
-fastrand = { package = "laputa-fastrand", version = "0.3" }
+fastrand = { package = "laputa-fastrand", version = "0.4" }
 blake3 = "1.8"
 blocking = { package = "laputa-blocking", version = "0.3" }
 ctrlc = { version = "3.4", features = ["termination"] }
-event-listener = { package = "laputa-event-listener", version = "0.3" }
+event-listener = { package = "laputa-event-listener", version = "0.4" }
 futures-io = "0.3"
 futures-lite = { package = "laputa-futures-lite", version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await", "std"] }

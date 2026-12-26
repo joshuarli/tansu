@@ -7,14 +7,12 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
-        - 'laputa-systems/buildlib@release-54f678f42385ace2dc79a994dab1386e2d50bd2d'
-        - 'laputa-systems/buildlib@v0.16.1'
-        - 'leanprover/lean-action@v1.7.1'
+        - 'laputa-systems/buildlib@v0.17.0'
+        - 'leanprover/lean-action@v1.8.0'
         - 'pnpm/setup@v3.2.0'
     '.github/workflows/lint.yml':
         - 'actions/checkout@v7.0.1'
-        - 'laputa-systems/buildlib@release-54f678f42385ace2dc79a994dab1386e2d50bd2d'
-        - 'laputa-systems/buildlib@v0.16.1'
+        - 'laputa-systems/buildlib@v0.17.0'
         - 'pnpm/setup@v3.2.0'
 dependencies:
     'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9':
@@ -42,23 +40,16 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
-    'laputa-systems/buildlib@release-54f678f42385ace2dc79a994dab1386e2d50bd2d':
-        ref: 'release-54f678f42385ace2dc79a994dab1386e2d50bd2d'
-        commit: 'sha1-54f678f42385ace2dc79a994dab1386e2d50bd2d'
+    'laputa-systems/buildlib@v0.17.0':
+        ref: 'v0.17.0'
+        commit: 'sha1-e8fc4e6f1d9f1e1f34ced0924faf5b3fbd363660'
         owner_id: 283495689
         repo_id: 1455604523
         uses:
             - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
-    'laputa-systems/buildlib@v0.16.1':
-        ref: 'v0.16.1'
-        commit: 'sha1-c15befa75a744f5b6f6e3b48de2b0691a8894096'
-        owner_id: 283495689
-        repo_id: 1455604523
-        uses:
-            - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
-    'leanprover/lean-action@v1.7.1':
-        ref: 'v1.7.1'
-        commit: 'sha1-ba3fdfe5c4476c925da13bf11a005ddb47e47aee'
+    'leanprover/lean-action@v1.8.0':
+        ref: 'v1.8.0'
+        commit: 'sha1-841eaf6e2f0625d0822542fb7d8c2ebde453927c'
         owner_id: 7233018
         repo_id: 795738301
         uses:
