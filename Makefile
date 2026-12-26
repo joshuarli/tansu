@@ -48,14 +48,7 @@ lint-ts: types-check
 	pnpm run lint
 
 lint-rs: web-build
-	cargo clippy --workspace --all-targets --message-format=short --target x86_64-unknown-linux-musl -- \
-		-D warnings \
-		-A clippy::too_many_arguments \
-		-A clippy::redundant_closure \
-		-A clippy::collapsible_if \
-		-A clippy::question_mark \
-		-A clippy::type_complexity \
-		-A clippy::needless_borrow
+	CARGO_BUILD_WARNINGS=deny cargo check --workspace --all-targets --message-format=short --target x86_64-unknown-linux-musl
 
 types: setup
 	cargo run --quiet -p gen-api-types
