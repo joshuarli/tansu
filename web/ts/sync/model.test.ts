@@ -640,7 +640,7 @@ describe("two devices and a server", () => {
   });
 
   it("keeps the draft of an older edit after the deleted note is restored", () => {
-    const beforeDelete = after(start({ edits: 1, lateEdits: 1, deletes: 1, restores: 2 }), [
+    const beforeDelete = after(start({ edits: 1, lateEdits: 1, deletes: 1, restores: 3 }), [
       "A edits region 0 of shared",
       "A requests shared",
       "A receives a response",
@@ -668,12 +668,31 @@ describe("two devices and a server", () => {
     expect(isVisible(hidden)).toBeFalsy();
     expect(nextStep(hidden)).toBe("idle");
     expect(lostTokens(deletedCopy, shownTokens(deletedCopy))).toStrictEqual([]);
+    const absentAgain = after(deletedCopy, ["restore", "B receives an event"]);
+    expect(absentAgain.clients[1]?.notes[FIRST_NOTE]).toStrictEqual(hidden);
+    expect(applyNoteEvent(
+      { ...hidden, conflictDrafts: [] },
+      { kind: "epochChanged", from: String(absentAgain.server.epoch), listed: null },
+      "unused",
+    )).toStrictEqual([]);
 
-    const liveCopy = after({ ...deletedCopy, backup: beforeDelete.server }, ["restore", "B receives an event"]);
+    const liveCopy = after({ ...absentAgain, backup: beforeDelete.server }, ["restore", "B receives an event"]);
     const listed = liveCopy.clients[1]!.notes[FIRST_NOTE]!;
     expect(isVisible(listed)).toBeTruthy();
     expect(listed.sending).toBeNull();
     expect(listed.conflictDrafts).toStrictEqual([1]);
+  });
+
+  it("does not treat an existing provisional revision zero as a draft-only owner", () => {
+    const initial = start({});
+    const previous = { ...initial.clients[0]!.notes[FIRST_NOTE]!, conflictDrafts: [1] };
+    const pending = settled(applyNoteEvent(previous, { kind: "epochChanged", from: "1", listed: null }, "unused"));
+    const recovered = settled(applyNoteEvent(pending, { kind: "recovered" }, "unused"));
+    const unknown = settled(applyNoteEvent(recovered, { kind: "rejected", reason: "notFound" }, "unused"));
+    expect(unknown.server).toMatchObject({ state: "deleted", revision: 0 });
+    const listed = versionOf(initial.server, FIRST_NOTE);
+    const entered = settled(applyNoteEvent(unknown, { kind: "epochChanged", from: "2", listed }, "unused"));
+    expect(entered.sending).toStrictEqual({ kind: "recover", epoch: "2", revision: 0, live: null });
   });
 
   it("keep an edit whose note is in one restored backup and missing from the next", () => {

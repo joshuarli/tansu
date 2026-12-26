@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { serverInstanceId, vaultId } from "../app/identity.ts";
 import { IndexedDbSyncStore } from "./indexeddb-store.ts";
-import { applyNoteEvent, newNote, type Note, serverNote, type ServerVersion } from "./note.ts";
+import { applyNoteEvent, newNote, nextStep, type Note, serverNote, type ServerVersion } from "./note.ts";
 import { Draft, MemorySyncStore, type SyncStore } from "./store.ts";
 
 function version(revision: number, sourceHash: string): ServerVersion {
@@ -124,6 +124,34 @@ describe("the offline copy in IndexedDB", () => {
       draft.put(newNote("n1", "a.md", "h1"), { sourceHash: "h1", text: "one" });
     });
   }
+
+  it("reopens a hidden conflict draft owner without reviving an old deletion", async () => {
+    const initial = IndexedDbSyncStore.of(VAULT);
+    const known = version(1, "h1");
+    await change(initial, ["n1"], (draft) => {
+      draft.epoch = "e2";
+      draft.put({ ...readNote("n1", known), conflictDrafts: [1] }, { sourceHash: "h1", text: "one" });
+      draft.apply(draft.get("n1")!, { kind: "serverDeleted" });
+      draft.apply(draft.get("n1")!, { kind: "epochChanged", from: "e1", listed: null });
+    });
+    await initial.close();
+
+    const reopened = IndexedDbSyncStore.of(VAULT);
+    const { epoch, notes } = await reopened.load();
+    expect(epoch).toBe("e2");
+    const owner = notes.get("n1")!;
+    expect(owner).toMatchObject({ server: { state: "deleted" }, conflictDrafts: [1] });
+    expect(nextStep(owner)).toBe("idle");
+    await expect(reopened.text("n1", "h1")).resolves.toBeNull();
+    await change(reopened, ["n1"], (draft) => {
+      draft.epoch = "e3";
+      draft.apply(draft.get("n1")!, { kind: "epochChanged", from: "e2", listed: known });
+    });
+    expect((await reopened.load()).notes.get("n1")).toMatchObject({
+      server: { state: "live", version: known }, sending: null, conflictDrafts: [1],
+    });
+    await reopened.close();
+  });
 
   it("is shared by the tabs of one vault and by no other vault", async () => {
     await fill(IndexedDbSyncStore.of(VAULT));

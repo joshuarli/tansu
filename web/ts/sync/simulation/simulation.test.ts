@@ -360,6 +360,9 @@ describe("restoring a real server", () => {
         if (olderHash === null) throw new Error("the author has the original note");
         await expect(peer.engine.edit(noteId, olderHash, current)).resolves.toBe(noteId);
         await expect.poll(() => author.engine.text(noteId), options).toBe(current);
+        await server.kill();
+        await server.backUp("before-conflict");
+        await server.start();
         await expect(author.engine.edit(noteId, olderHash, submitted)).resolves.toBe(noteId);
         await expect.poll(() => author.engine.note(noteId)?.conflictDrafts.length, options).toBe(1);
         const [draftId] = author.engine.note(noteId)!.conflictDrafts;
@@ -373,6 +376,7 @@ describe("restoring a real server", () => {
         expect(author.engine.note(noteId)?.conflictDrafts).toStrictEqual([draftId]);
         await expect(server.files()).resolves.toStrictEqual(new Map());
         const originalEpoch = author.engine.epoch;
+        if (originalEpoch === null) throw new Error("the author has entered the original epoch");
         await Promise.all([author.stop(), peer.stop()]);
         await server.kill();
         await server.backUp();
@@ -389,6 +393,29 @@ describe("restoring a real server", () => {
         expect(author.engine.visibleNotes()).toStrictEqual([]);
         expect(author.engine.unsettled()).toStrictEqual([]);
         await expect(server.files()).resolves.toStrictEqual(new Map());
+
+        await author.stop();
+        await author.start();
+        expect(author.engine.note(noteId)?.conflictDrafts).toStrictEqual([draftId]);
+        await author.stop();
+        await server.kill();
+        await server.restore("before-conflict");
+        await server.start();
+
+        const earlier = await vault.bootstrap();
+        expect(earlier.epoch).not.toBe(epoch);
+        // An older tab may attempt to replay the local-only marker as a deleted revision.
+        await expect(vault.recoverNote(noteId, {
+          epoch: originalEpoch, revision: -1, state: { kind: "deleted" },
+        })).resolves.toStrictEqual({ outcome: "superseded" });
+        await expect(vault.openConflictDraft(noteId, draftId)).rejects.toMatchObject({
+          status: 404, kind: { code: "conflict_draft_not_found" },
+        });
+        await author.start();
+        await expect.poll(() => author.engine.epoch, options).toBe(earlier.epoch);
+        await expect.poll(() => author.engine.text(noteId), options).toBe(current);
+        expect(author.engine.unsentNotes()).toBe(0);
+        await expect(server.files()).resolves.toStrictEqual(new Map([["Restore.md", current]]));
       } finally {
         await Promise.all([author.stop(), peer.stop()]);
       }

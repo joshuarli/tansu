@@ -100,16 +100,16 @@ export class SimulatedServer {
   }
 
   /** Copies the vault and the server's state. The server must be stopped. */
-  async backUp(): Promise<void> {
+  async backUp(name = "backup"): Promise<void> {
     this.assertStopped();
-    await rm(join(this.root, "backup"), { recursive: true, force: true });
-    await cp(join(this.root, "live"), join(this.root, "backup"), { recursive: true });
+    await rm(join(this.root, name), { recursive: true, force: true });
+    await cp(join(this.root, "live"), join(this.root, name), { recursive: true });
   }
 
-  async restore(): Promise<void> {
+  async restore(name = "backup"): Promise<void> {
     this.assertStopped();
     await rename(join(this.root, "live"), join(this.root, "replaced"));
-    await cp(join(this.root, "backup"), join(this.root, "live"), { recursive: true });
+    await cp(join(this.root, name), join(this.root, "live"), { recursive: true });
     await rm(join(this.root, "replaced"), { recursive: true });
   }
 
