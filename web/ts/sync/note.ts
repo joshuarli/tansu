@@ -337,7 +337,14 @@ function epochChanged(note: Note, from: string, listed: ServerVersion | null): N
   const next = { ...note, server: restored, stale: false, problem: null };
   if (note.sending?.kind === "recover") return { ...next, server: provisional(restored, visiblePath(note)) };
   if (server.state === "deleted") {
-    if (listed === null) return localText(note) === null ? null : { ...note, sending: null };
+    if (listed === null) {
+      if (localText(note) !== null) return { ...note, sending: null };
+      if (note.conflictDrafts.length === 0) return null;
+      // The backup can still hold drafts for an unlisted note. Keep their owner, not an
+      // old epoch's deletion to replay if a later restore lists this note again.
+      return { ...note, server: { ...server, revision: 0 }, sending: null };
+    }
+    if (server.revision === 0 && note.conflictDrafts.length > 0) return { ...next, sending: null };
     return { ...next, sending: { kind: "recover", epoch: from, revision: server.revision, live: null } };
   }
   if (server.state === "absent") {

@@ -639,6 +639,43 @@ describe("two devices and a server", () => {
     expect(explore(world)).toBeGreaterThan(20);
   });
 
+  it("keeps the draft of an older edit after the deleted note is restored", () => {
+    const beforeDelete = after(start({ edits: 1, lateEdits: 1, deletes: 1, restores: 2 }), [
+      "A edits region 0 of shared",
+      "A requests shared",
+      "A receives a response",
+      "B receives an event",
+      "B requests shared",
+      "B receives a response",
+      "B edits region 0 of the first text",
+      "B requests shared",
+      "B receives a response",
+    ]);
+    const beforeRestore = after(beforeDelete, [
+      "A deletes shared",
+      "A requests shared",
+      "A receives a response",
+      "B receives an event",
+      "back up",
+    ]);
+    expect(beforeRestore.clients[1]?.notes[FIRST_NOTE]).toMatchObject({
+      server: { state: "deleted" }, conflictDrafts: [1],
+    });
+    expect(lostTokens(beforeRestore, shownTokens(beforeRestore))).toStrictEqual([]);
+    const deletedCopy = after(beforeRestore, ["restore", "A receives an event", "B receives an event"]);
+    expect(deletedCopy.clients[0]?.notes[FIRST_NOTE]).toBeUndefined();
+    const hidden = deletedCopy.clients[1]!.notes[FIRST_NOTE]!;
+    expect(isVisible(hidden)).toBeFalsy();
+    expect(nextStep(hidden)).toBe("idle");
+    expect(lostTokens(deletedCopy, shownTokens(deletedCopy))).toStrictEqual([]);
+
+    const liveCopy = after({ ...deletedCopy, backup: beforeDelete.server }, ["restore", "B receives an event"]);
+    const listed = liveCopy.clients[1]!.notes[FIRST_NOTE]!;
+    expect(isVisible(listed)).toBeTruthy();
+    expect(listed.sending).toBeNull();
+    expect(listed.conflictDrafts).toStrictEqual([1]);
+  });
+
   it("keep an edit whose note is in one restored backup and missing from the next", () => {
     const world = after(start({ edits: 2, deletes: 1, restores: 3 }), [
       "A edits region 0 of shared",

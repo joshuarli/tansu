@@ -157,7 +157,9 @@ second keeps its text as an unsaved draft until the server has answered the firs
 Every session starts from a complete note list, because startup reconciliation can
 change notes without a retained event. When the vault's epoch has changed, the engine
 sends the versions it holds to the [recovery route](api.md#recovery-after-a-restore)
-before anything else.
+before anything else. If a restored vault omits a deleted note, the engine still
+remembers its unresolved conflict draft IDs without replaying the deletion against
+a later backup.
 
 ## Loading the page offline
 
