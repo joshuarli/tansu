@@ -181,9 +181,9 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cc"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
+checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -909,10 +909,10 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c878b5ba8ec149c5e61715e3e0fb6c943cad5442ff4c61aa24058ec3b5a6ee7b"
 dependencies = [
- "laputa-async-task",
+ "laputa-async-task 0.3.0",
  "laputa-concurrent-queue 0.3.0",
  "laputa-fastrand 0.3.0",
- "laputa-futures-lite",
+ "laputa-futures-lite 0.3.0",
  "pin-project-lite",
  "slab",
 ]
@@ -927,7 +927,7 @@ dependencies = [
  "cfg-if",
  "futures-io",
  "laputa-concurrent-queue 0.3.0",
- "laputa-futures-lite",
+ "laputa-futures-lite 0.3.0",
  "laputa-parking 0.3.0",
  "laputa-polling",
  "rustix",
@@ -952,8 +952,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f7afa51532ccc106f9f7251cc43bfc8503a82e8c1668da4c16e744085bb422b9"
 dependencies = [
  "laputa-async-io",
- "laputa-blocking",
- "laputa-futures-lite",
+ "laputa-blocking 0.3.0",
+ "laputa-futures-lite 0.3.0",
 ]
 
 [[package]]
@@ -963,10 +963,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f9214e1398617e925fbab32e339cdca4cc5e28b8a5588b2b96d8dda1806e86a"
 
 [[package]]
+name = "laputa-async-task"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d87c5c6effb79c3189409fbee2c47ab8aa3ceb03a3dbae6be4e976e395e01fef"
+
+[[package]]
 name = "laputa-atomic-waker"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4dfbb69b3249a24b88f19721ed8298cc45698dc174bce20bb3ad01f74a429e0a"
+
+[[package]]
+name = "laputa-atomic-waker"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e671ef9d11c4c00b8a69119ec553ee5317acb41f2777798268d5501f7ecbd82"
 
 [[package]]
 name = "laputa-blocking"
@@ -976,9 +988,22 @@ checksum = "1330f150657c1a20d8d9ae7bb8f8ae399c34cd214a88f19c3eb699a1a8e6d266"
 dependencies = [
  "futures-io",
  "laputa-async-channel 0.3.0",
- "laputa-async-task",
- "laputa-futures-lite",
- "laputa-piper",
+ "laputa-async-task 0.3.0",
+ "laputa-futures-lite 0.3.0",
+ "laputa-piper 0.3.0",
+]
+
+[[package]]
+name = "laputa-blocking"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5251d46a03f7de6159b1b54d391df3498f763a19e4ce38d7bb757c38f85ad909"
+dependencies = [
+ "futures-io",
+ "laputa-async-channel 0.4.0",
+ "laputa-async-task 0.4.0",
+ "laputa-futures-lite 0.4.0",
+ "laputa-piper 0.4.0",
 ]
 
 [[package]]
@@ -1065,6 +1090,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "laputa-futures-lite"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "245678c96ecf68828a94c609bded8442cbe85de86f5c80f8e4925b51af4d9e0d"
+dependencies = [
+ "futures-core",
+ "pin-project-lite",
+]
+
+[[package]]
 name = "laputa-h2-futures-lite"
 version = "0.4.20-beta.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1077,8 +1112,8 @@ dependencies = [
  "futures-sink",
  "http",
  "indexmap",
- "laputa-atomic-waker",
- "laputa-futures-lite",
+ "laputa-atomic-waker 0.3.0",
+ "laputa-futures-lite 0.3.0",
  "log",
  "pin-project-lite",
  "slab",
@@ -1099,8 +1134,8 @@ dependencies = [
  "httparse",
  "httpdate",
  "itoa",
- "laputa-atomic-waker",
- "laputa-futures-lite",
+ "laputa-atomic-waker 0.3.0",
+ "laputa-futures-lite 0.3.0",
  "laputa-h2-futures-lite",
  "pin-project-lite",
  "smallvec",
@@ -1126,8 +1161,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fbeb67a14cf0b8c79c39b733ef35e83f1104c8bc5476b22ea096f5137107e1ad"
 dependencies = [
  "futures-io",
- "laputa-atomic-waker",
+ "laputa-atomic-waker 0.3.0",
  "laputa-fastrand 0.3.0",
+]
+
+[[package]]
+name = "laputa-piper"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94e010b4022e20dfe9cd00bb6b41b8b38ec13d254c038088aa8e1eb028ec1a75"
+dependencies = [
+ "futures-io",
+ "laputa-atomic-waker 0.4.0",
+ "laputa-fastrand 0.4.0",
 ]
 
 [[package]]
@@ -1915,10 +1961,10 @@ dependencies = [
  "laputa-async-io",
  "laputa-async-lock",
  "laputa-async-net",
- "laputa-blocking",
+ "laputa-blocking 0.4.0",
  "laputa-event-listener 0.4.0",
  "laputa-fastrand 0.4.0",
- "laputa-futures-lite",
+ "laputa-futures-lite 0.3.0",
  "laputa-hyper-futures-lite",
  "laputa-rustix",
  "lz4_flex",
