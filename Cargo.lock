@@ -418,16 +418,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "deser-value"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dce5a64c8cb0da3fcc7881bf0e0ef6b41d77c7f2d1588f6d31248716e41ef99"
-dependencies = [
- "deser-core",
- "indexmap",
-]
-
-[[package]]
 name = "dispatch2"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1022,6 +1012,55 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c0f2f9e7870af31f1165f599cd03e76b3de5e77b01c47efe2845c330d0c4363"
 dependencies = [
  "crossbeam-utils",
+]
+
+[[package]]
+name = "laputa-deser"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "6faf1b829b9eb18cb8b6fcac2dbf74f3ada2cca41916d225585d0abb9036819c"
+dependencies = [
+ "laputa-deser-core",
+ "laputa-deser-derive",
+]
+
+[[package]]
+name = "laputa-deser-core"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "278b2409811930fcb8879664e411295639a4cbba9166f32ed312074e12f2ac83"
+
+[[package]]
+name = "laputa-deser-derive"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "cd1148f4660d70229909198b86500acdf959cc9a7675463a22a508612502e1db"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "laputa-deser-json"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "62c9112d9f95ed1b71e8c3723f3b7955fd2c11cf8f649c95b95fd5f8a093ce02"
+dependencies = [
+ "itoa",
+ "laputa-deser-core",
+ "simdutf8",
+ "zmij",
+]
+
+[[package]]
+name = "laputa-deser-value"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "856b11820e8b27226f970f098a6a1583e79a2d48b3d1bd17286c3ed9c81a5619"
+dependencies = [
+ "indexmap",
+ "laputa-deser-core",
 ]
 
 [[package]]
@@ -1949,9 +1988,6 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "ctrlc",
- "deser",
- "deser-json",
- "deser-value",
  "futures-io",
  "futures-util",
  "getrandom 0.4.4",
@@ -1962,6 +1998,9 @@ dependencies = [
  "laputa-async-lock",
  "laputa-async-net",
  "laputa-blocking 0.4.0",
+ "laputa-deser",
+ "laputa-deser-json",
+ "laputa-deser-value",
  "laputa-event-listener 0.4.0",
  "laputa-fastrand 0.4.0",
  "laputa-futures-lite 0.3.0",
@@ -1984,9 +2023,9 @@ dependencies = [
 name = "tansu-api-types"
 version = "0.1.0"
 dependencies = [
- "deser",
- "deser-json",
- "deser-value",
+ "laputa-deser",
+ "laputa-deser-json",
+ "laputa-deser-value",
  "tansu-search-policy",
  "ts-rs",
 ]
@@ -2021,10 +2060,10 @@ version = "0.1.0"
 dependencies = [
  "base64ct",
  "ciborium",
- "deser",
- "deser-json",
- "deser-value",
  "graviola",
+ "laputa-deser",
+ "laputa-deser-json",
+ "laputa-deser-value",
 ]
 
 [[package]]

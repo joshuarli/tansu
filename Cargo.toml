@@ -35,9 +35,9 @@ rusqlite = { version = "0.44", features = ["backup", "modern_sqlite"] }
 rustix = { package = "laputa-rustix", registry = "mycrates", version = "1.1", default-features = false, features = ["fs", "std"] }
 rustc-hash = "2"
 stats-producer = { version = "0.2.0", registry = "mycrates" }
-deser = { version = "0.10.2", features = ["derive"] }
-deser-json = "0.10.2"
-deser-value = "0.10.2"
+deser = { package = "laputa-deser", version = "=0.10.3", registry = "mycrates", features = ["derive"] }
+deser-json = { package = "laputa-deser-json", version = "=0.10.3", registry = "mycrates" }
+deser-value = { package = "laputa-deser-value", version = "=0.10.3", registry = "mycrates" }
 tansu-search = { path = "crates/tansu-search" }
 tansu-api-types = { path = "crates/tansu-api-types" }
 tansu-note-core = { path = "crates/tansu-note-core" }
@@ -48,8 +48,8 @@ hyper = { package = "laputa-hyper-futures-lite", version = "=1.12.0-beta.1", def
 tempfile = "3.27"
 
 [build-dependencies]
-deser-json = "0.10.2"
-deser-value = "0.10.2"
+deser-json = { package = "laputa-deser-json", version = "=0.10.3", registry = "mycrates" }
+deser-value = { package = "laputa-deser-value", version = "=0.10.3", registry = "mycrates" }
 rustc-hash = "2"
 
 [profile.dev]
@@ -69,3 +69,8 @@ strip = false
 name = "tansu"
 path = "src/main.rs"
 
+[patch.crates-io]
+laputa-deser-core = { version = "=0.10.3", registry = "mycrates" }
+laputa-deser-derive = { version = "=0.10.3", registry = "mycrates" }
+laputa-deser-json = { version = "=0.10.3", registry = "mycrates" }
+laputa-deser-value = { version = "=0.10.3", registry = "mycrates" }
