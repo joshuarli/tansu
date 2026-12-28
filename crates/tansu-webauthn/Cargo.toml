@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 base64ct = { version = "1", features = ["alloc"] }
 ciborium = "0.2"
-graviola = "0.4"
-deser = { version = "0.10.2", features = ["derive"] }
-deser-json = "0.10.2"
-deser-value = "0.10.2"
+graviola = { package = "laputa-graviola", version = "=0.4.5" }
+deser = { package = "laputa-deser", version = "=0.10.3", registry = "mycrates", features = ["derive"] }
+deser-json = { package = "laputa-deser-json", version = "=0.10.3", registry = "mycrates" }
+deser-value = { package = "laputa-deser-value", version = "=0.10.3", registry = "mycrates" }

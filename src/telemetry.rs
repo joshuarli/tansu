@@ -226,15 +226,16 @@ pub fn last_error() -> Option<String> {
 
 /// The server's own span in the trace that a `traceparent` header names.
 pub fn trace_from(traceparent: &str) -> Option<Trace> {
-    let mut parts = traceparent.split('-');
-    let (version, trace_id, parent, flags) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    if version != "00" || parts.next().is_some() || !is_hex_id(trace_id, 32) || !is_hex_id(parent, 16) || !is_hex(flags, 2) {
-        return None;
-    }
+    let parent = stats_producer::parse_traceparent(traceparent)?;
     let mut span = [0_u8; 8];
     getrandom::fill(&mut span).ok()?;
     span[0] |= 1;
-    Some(Trace { trace_id: trace_id.to_owned(), span_id: format!("{:016x}", u64::from_be_bytes(span)) })
+    Some(Trace {
+        trace_id: parent.trace_id,
+        span_id: format!("{:016x}", u64::from_be_bytes(span)),
+        parent_span_id: Some(parent.parent_span_id),
+        sampled: Some(stats_producer::trace_flags_sampled(&parent.trace_flags)),
+    })
 }
 
 fn event(operation: &str, outcome: &str, duration_ms: u64, work: impl IntoIterator<Item = (&'static str, u64)>) -> OperationEvent {
@@ -263,10 +264,7 @@ fn browser_event(reported: &BrowserEvent, browser: BrowserKind, now: u64) -> Ope
     event.at_ms = Some(now.saturating_sub(reported.age_ms));
     event.host = Some(browser.label().to_owned());
     event.error_code = reported.code.map(|code| code.label().to_owned());
-    event.trace = reported.trace.as_ref().map(|trace| Trace {
-        trace_id: trace.trace_id.clone(),
-        span_id: trace.span_id.clone(),
-    });
+    event.trace = reported.trace.as_ref().map(|trace| Trace::new(&trace.trace_id, &trace.span_id));
     event
 }
 
