@@ -28,7 +28,7 @@ futures-util = { version = "0.3", default-features = false, features = ["async-a
 getrandom = "0.4"
 http-body-util = "0.1"
 hyper = { package = "laputa-hyper-futures-lite", version = "=1.12.0-beta.1", default-features = false, features = ["server", "http1", "http2"] }
-lz4_flex = "0.14"
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 psl = "2.1.241"
 rusqlite = { version = "0.44", features = ["backup", "modern_sqlite"] }
