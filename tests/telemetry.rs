@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tansu::api_types::V2NotePrecondition;
@@ -18,6 +17,7 @@ use tansu::CancellationToken;
 #[derive(Deserialize)]
 #[deser(deny_unknown_fields)]
 struct CapturedEvent {
+    delivery: CapturedDelivery,
     #[deser(rename = "schemaVersion")]
     schema_version: u8,
     #[deser(rename = "eventId")]
@@ -51,51 +51,139 @@ struct CapturedError {
 #[deser(deny_unknown_fields)]
 struct CapturedBatch {
     events: Vec<CapturedEvent>,
+    producer: CapturedProducer,
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
+#[derive(Deserialize)]
+#[deser(deny_unknown_fields)]
+struct CapturedProducer {
+    name: String,
+    version: String,
+}
+
+#[derive(Deserialize)]
+#[deser(deny_unknown_fields)]
+struct CapturedDelivery {
+    id: String,
+    sequence: u64,
+    accepted: u64,
+    dropped: u64,
+    queued: u64,
+    #[deser(rename = "startedAtMs")]
+    started_at_ms: u64,
+    #[deser(rename = "atMs")]
+    at_ms: u64,
+    #[deser(default, rename = "sampledOut")]
+    sampled_out: Option<u64>,
+}
+
+#[test]
+fn incoming_trace_preserves_parent_and_sampling_bit() {
+    let trace_id = "d".repeat(32);
+    let parent = "e".repeat(16);
+    for (flags, sampled) in [("00", false), ("03", true)] {
+        let trace = telemetry::trace_from(&format!("00-{trace_id}-{parent}-{flags}")).unwrap();
+        assert_eq!(trace.trace_id, trace_id);
+        assert_eq!(trace.parent_span_id.as_deref(), Some(parent.as_str()));
+        assert_eq!(trace.sampled, Some(sampled));
+    }
+    assert!(telemetry::trace_from(&format!("00-{trace_id}-0000000000000000-01")).is_none());
+}
+
+fn read_request(stream: &mut TcpStream, stop: &CancellationToken) -> Option<Vec<u8>> {
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     let mut data = Vec::new();
     let mut buffer = [0_u8; 4096];
-    loop {
+    while !stop.is_cancelled() {
         let read = stream.read(&mut buffer).ok()?;
         if read == 0 {
             return None;
         }
         data.extend_from_slice(&buffer[..read]);
+        if data.len() > stats_producer::MAX_BATCH_BYTES + buffer.len() {
+            return None;
+        }
         if let Some(index) = data.windows(4).position(|window| window == b"\r\n\r\n") {
             let headers = String::from_utf8_lossy(&data[..index + 4]).to_ascii_lowercase();
             let length = headers.lines().find_map(|line| line.strip_prefix("content-length:")).and_then(|value| value.trim().parse::<usize>().ok()).unwrap_or(0);
-            while data.len() < index + 4 + length {
+            if length > stats_producer::MAX_BATCH_BYTES {
+                return None;
+            }
+            while data.len() < index + 4 + length && !stop.is_cancelled() {
                 let read = stream.read(&mut buffer).ok()?;
                 if read == 0 {
-                    break;
+                    return None;
                 }
                 data.extend_from_slice(&buffer[..read]);
             }
-            return Some(data[index + 4..].to_vec());
+            return Some(data.get(index + 4..index + 4 + length)?.to_vec());
+        }
+    }
+    None
+}
+
+struct TestServer<T> {
+    stop: CancellationToken,
+    worker: Option<thread::JoinHandle<T>>,
+}
+
+impl<T: Send + 'static> TestServer<T> {
+    fn start(run: impl FnOnce(CancellationToken) -> T + Send + 'static) -> Self {
+        let stop = CancellationToken::new();
+        let worker = thread::spawn({
+            let token = stop.clone();
+            move || run(token)
+        });
+        Self { stop, worker: Some(worker) }
+    }
+
+    fn finish(mut self) -> T {
+        self.stop.cancel();
+        self.worker.take().unwrap().join().unwrap()
+    }
+}
+
+impl<T> Drop for TestServer<T> {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            self.stop.cancel();
+            let _ = worker.join();
         }
     }
 }
 
-fn fake_stats() -> (String, Arc<Mutex<Vec<String>>>) {
+fn fake_stats() -> (String, TestServer<Vec<CapturedEvent>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let bodies = Arc::new(Mutex::new(Vec::new()));
-    let stored = Arc::clone(&bodies);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            if let Some(body) = read_request(&mut stream) {
-                stored.lock().unwrap().push(String::from_utf8_lossy(&body).into_owned());
-            }
-            let body = br#"{"accepted":4,"duplicate":0}"#;
+    listener.set_nonblocking(true).unwrap();
+    let server = TestServer::start(move |stop| {
+        let mut events = Vec::new();
+        while !stop.is_cancelled() {
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(error) => panic!("accept failed: {error}"),
+            };
+            stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+            let Some(bytes) = read_request(&mut stream, &stop) else { continue };
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(!text.contains("wine cellar"), "a refused report reached Stats");
+            let batch = deser_json::from_str::<CapturedBatch>(&text).unwrap();
+            assert_eq!(batch.producer.name, "stats-producer");
+            assert_eq!(batch.producer.version, "0.4.0");
+            let ack = format!(r#"{{"accepted":{},"duplicate":0}}"#, batch.events.len());
+            events.extend(batch.events);
+            let body = ack.as_bytes();
             let head = format!("HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(body);
         }
+        events
     });
-    (endpoint, bodies)
+    (endpoint, server)
 }
 
 fn send(address: SocketAddr, method: &str, path: &str, headers: &str, body: &str) -> String {
@@ -117,7 +205,7 @@ fn now_ms() -> u64 {
 
 #[test]
 fn requests_publish_operation_records_with_the_release_and_the_reason_for_a_refusal() {
-    let (endpoint, bodies) = fake_stats();
+    let (endpoint, receiver) = fake_stats();
     let telemetry = Telemetry::new(ProducerConfig::new(endpoint, "tansu", "test-token", "test-release")).unwrap();
     assert!(telemetry::init_with(telemetry));
 
@@ -152,9 +240,7 @@ fn requests_publish_operation_records_with_the_release_and_the_reason_for_a_refu
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let shutdown = CancellationToken::new();
-    let stop = shutdown.clone();
-    let serving = thread::spawn(move || serve_listener_with_shutdown(app, listener, ServerServices::default(), stop).unwrap());
+    let serving = TestServer::start(move |stop| serve_listener_with_shutdown(app, listener, ServerServices::default(), stop).unwrap());
     let instance = format!("X-Tansu-Server-Instance: {server}\r\n");
     let own_origin = format!("{instance}Origin: http://localhost\r\n");
     let saved = send(address, "PUT", &format!("/api/v2/vaults/{vault_id}/notes/{note_id}"), &own_origin, &save_body);
@@ -224,17 +310,21 @@ fn requests_publish_operation_records_with_the_release_and_the_reason_for_a_refu
         many.push(post(&report("ba9876543210", events), ""));
     }
     assert!(many.iter().all(|answer| answer.starts_with("HTTP/1.1 200") || answer.starts_with("HTTP/1.1 429")), "{many:?}");
-    shutdown.cancel();
-    serving.join().unwrap();
+    serving.finish();
 
     telemetry::flush();
     telemetry::shutdown();
 
-    let bodies = bodies.lock().unwrap();
-    let events = bodies.iter()
-        .flat_map(|body| deser_json::from_str::<CapturedBatch>(body).unwrap().events)
-        .collect::<Vec<_>>();
-    assert!(!bodies.iter().any(|body| body.contains("wine cellar")), "a refused report reached Stats");
+    let events = receiver.finish();
+    for event in &events {
+        let delivery = &event.delivery;
+        assert!(!delivery.id.is_empty());
+        assert!((1..=delivery.accepted).contains(&delivery.sequence));
+        assert!(delivery.started_at_ms <= delivery.at_ms);
+        assert!(delivery.queued <= delivery.accepted);
+        assert_eq!(delivery.dropped, 0);
+        assert_eq!(delivery.sampled_out, None);
+    }
     let (browser, events): (Vec<_>, Vec<_>) = events.into_iter().partition(|event| event.release != "test-release");
     assert!(events.iter().all(|event| event.schema_version == 1 && event.service == "tansu"));
     let phone = browser.iter().filter(|event| event.release == "0123456789ab").collect::<Vec<_>>();
@@ -247,6 +337,7 @@ fn requests_publish_operation_records_with_the_release_and_the_reason_for_a_refu
     let traced = events.iter().find(|event| event.trace.is_some()).expect("a traced request");
     assert_eq!(traced.operation, "http.telemetry");
     assert_eq!(traced.trace.as_ref().unwrap()["traceId"].as_str(), Some("d".repeat(32).as_str()));
+    assert_eq!(traced.trace.as_ref().unwrap()["parentSpanId"].as_str(), Some("e".repeat(16).as_str()));
 
     let save = events.iter().find(|event| event.operation == "note.save").expect("note.save record");
     assert_eq!(save.outcome, "ok");

@@ -5,6 +5,12 @@ for itself, and the server on behalf of every browser that runs the web app. Rep
 names from closed lists and numbers. [Security](security.md#reports-to-stats) says what
 they never hold. Local debugging uses the separate [log stream](logging.md).
 
+The server uses the Rust Stats producer 0.4.0. The receiver must accept
+batch producer metadata and event delivery counters before rollout. Each
+valid version 00 `traceparent` starts a new server span under the incoming
+parent. The server passes the sampling bit to the producer for its local
+decision. Browser reports carry their own trace and span IDs.
+
 ## Read the daily report
 
 ```sh
