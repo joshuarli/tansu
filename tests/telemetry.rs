@@ -155,18 +155,17 @@ impl<T> Drop for TestServer<T> {
 fn fake_stats() -> (String, TestServer<Vec<CapturedEvent>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    listener.set_nonblocking(true).unwrap();
+    let listener = async_io::Async::new(listener).unwrap();
     let server = TestServer::start(move |stop| {
         let mut events = Vec::new();
         while !stop.is_cancelled() {
-            let mut stream = match listener.accept() {
-                Ok((stream, _)) => stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(5));
-                    continue;
-                }
-                Err(error) => panic!("accept failed: {error}"),
-            };
+            let accepted = async_io::block_on(futures_lite::future::race(
+                async { Some(listener.accept().await.unwrap()) },
+                async { stop.cancelled().await; None },
+            ));
+            let Some((stream, _)) = accepted else { break };
+            let mut stream = stream.into_inner().unwrap();
+            stream.set_nonblocking(false).unwrap();
             stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
             let Some(bytes) = read_request(&mut stream, &stop) else { continue };
             let text = String::from_utf8(bytes).unwrap();
