@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "joshuarli/tansu",
+    "id": "TNS-173"
+  },
+  "title": "A response-lost conflict becomes orphaned across repeated backup restores",
+  "priority": "P1",
+  "state": "open",
+  "problem": "A stale editor's save creates conflict draft 1 on the server; the completed response is lost. A backup includes draft 1 and its mutation result. Restoring it and reconnecting clears the original in-flight save identity and creates duplicate draft 2, the only ID the client learns. Restoring the same backup again leaves draft 1 with its original bytes but the client offers only missing ID 2, so the preserved edit is unreachable. The canonical note remains live throughout. Reproduced deterministically against native x86-64 failure-points server from master 659e1af with both the unchanged master sync logic and TNS-172 candidate bf4ad615. Seed 105's separate randomized lost-marker failure motivated the reproduction, but not every lost marker has been explained. Where: `web/ts/sync/note.ts`, epoch transition of a pending save; native sync simulation.",
+  "recommendation": "Preserve the submitted save's exact mutation ID and payload across an epoch when the listed version matches the held base source hash and path, using the existing mutation ledger. Rebase normally if the base/path differs. Do not reuse rename, delete, or create requests or add a new ID schema.",
+  "done_when": [
+    "Actual native server, two restores of the same backup, deliberate lost response, exact submitted text reachable through the original draft, one draft only, and unchanged canonical text. Controls: restored snapshot lacks the mutation, changed base/path, independent unrelated conflict drafts, correct stale-precondition handling. Test fails without fix. Rerun the combined TNS-172 broader randomized gates without relaxing assertions or counting adverse runs as passes."
+  ],
+  "scope": [
+    "web/ts/sync/note.ts"
+  ]
+}
