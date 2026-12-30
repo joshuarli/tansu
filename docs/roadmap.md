@@ -12,7 +12,7 @@ the work runs in this order, which differs from the phase numbers:
 2. Phase 8, the recall UI, with the owner at a screen.
 3. Phase 6 and the rest of phase 7, which open Tansu to other people.
 
-Only phase 8 needs visual review. Bounded follow-ups are in [TODO.md](../TODO.md).
+Only phase 8 needs visual review. Bounded follow-ups are in [work/tickets](../work/tickets).
 Add a **Status** section here when a phase starts. The storage engine and the sync engine
 are built; [Architecture](architecture.md) describes them.
 
