@@ -304,28 +304,121 @@ function seeds(): number[] {
   return Array.from({ length: last - first + 1 }, (_, index) => first + index);
 }
 
+async function withServer(test: (server: SimulatedServer) => Promise<void>): Promise<void> {
+  const binary = process.env["TANSU_SYNC_SERVER_BINARY"];
+  if (binary === undefined) throw new Error("TANSU_SYNC_SERVER_BINARY names no server; run make test-sync");
+  const parent = resolve(".work/tmp");
+  await mkdir(parent, { recursive: true });
+  const root = await mkdtemp(join(parent, "sync-"));
+  let server: SimulatedServer | null = null;
+  try {
+    server = await SimulatedServer.create(resolve(binary), root);
+    await test(server);
+  } finally {
+    await server?.kill();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 describe("three devices, one with two tabs, and a server that fails", () => {
   it.each(seeds())("lose no write and converge with seed %i", async (seed) => {
-    const binary = process.env["TANSU_SYNC_SERVER_BINARY"];
-    if (binary === undefined) throw new Error("TANSU_SYNC_SERVER_BINARY names no server; run make test-sync");
-    const parent = resolve(".work/tmp");
-    await mkdir(parent, { recursive: true });
-    const root = await mkdtemp(join(parent, "sync-"));
-    const server = await SimulatedServer.create(resolve(binary), root);
-    let simulation: Simulation | null = null;
-    try {
-      simulation = await Simulation.create(server, seed);
-      await simulation.run();
-      const { shown, files, lost } = await simulation.outcome();
-      for (const texts of shown) expect(texts).toStrictEqual(files);
-      expect(lost).toStrictEqual([]);
-    } catch (error) {
-      const trace = simulation?.trace.join("\n") ?? "";
-      throw new Error(`${String(error)}\n${trace}\n${server.output.join("").slice(-2000)}`, { cause: error });
-    } finally {
-      await simulation?.stop();
-      await server.kill();
-      await rm(root, { recursive: true, force: true });
-    }
+    await withServer(async (server) => {
+      let simulation: Simulation | null = null;
+      try {
+        simulation = await Simulation.create(server, seed);
+        await simulation.run();
+        const { shown, files, lost } = await simulation.outcome();
+        for (const texts of shown) expect(texts).toStrictEqual(files);
+        expect(lost).toStrictEqual([]);
+      } catch (error) {
+        const trace = simulation?.trace.join("\n") ?? "";
+        throw new Error(`${String(error)}\n${trace}\n${server.output.join("").slice(-2000)}`, { cause: error });
+      } finally {
+        await simulation?.stop();
+      }
+    });
+  });
+});
+
+describe("restoring a real server", () => {
+  it("keeps an older edit's conflict draft through deletion and restore", async () => {
+    await withServer(async (server) => {
+      const identity = await server.identity();
+      const vault = server.client().forVault(identity.serverInstanceId, identity.vaultId);
+      const author = new Device("author", server, identity, () => 0.5);
+      const peer = new Device("peer", server, identity, () => 0.5);
+      const initial = "# Note\n\noriginal line\n\nuntouched\n";
+      const current = initial.replace("original", "peer's");
+      const submitted = initial.replace("original", "author's");
+      const options = { timeout: 10_000 };
+      try {
+        await author.start();
+        await peer.start();
+        const noteId = await author.engine.create("Restore.md", initial);
+        await expect.poll(() => peer.engine.text(noteId), options).toBe(initial);
+        const olderHash = visibleText(author.engine.note(noteId)!);
+        if (olderHash === null) throw new Error("the author has the original note");
+        await expect(peer.engine.edit(noteId, olderHash, current)).resolves.toBe(noteId);
+        await expect.poll(() => author.engine.text(noteId), options).toBe(current);
+        await server.kill();
+        await server.backUp("before-conflict");
+        await server.start();
+        await expect(author.engine.edit(noteId, olderHash, submitted)).resolves.toBe(noteId);
+        await expect.poll(() => author.engine.note(noteId)?.conflictDrafts.length, options).toBe(1);
+        const [draftId] = author.engine.note(noteId)!.conflictDrafts;
+        if (draftId === undefined) throw new Error("the server accepted a conflict draft");
+        await expect(vault.openConflictDraft(noteId, draftId)).resolves.toMatchObject({ content: submitted });
+
+        const currentHash = visibleText(peer.engine.note(noteId)!);
+        if (currentHash === null) throw new Error("the peer has the current note");
+        await expect(peer.engine.remove(noteId, currentHash)).resolves.toBeTruthy();
+        await expect.poll(() => author.engine.note(noteId)?.server.state, options).toBe("deleted");
+        expect(author.engine.note(noteId)?.conflictDrafts).toStrictEqual([draftId]);
+        await expect(server.files()).resolves.toStrictEqual(new Map());
+        const originalEpoch = author.engine.epoch;
+        if (originalEpoch === null) throw new Error("the author has entered the original epoch");
+        await Promise.all([author.stop(), peer.stop()]);
+        await server.kill();
+        await server.backUp();
+        await server.restore();
+        await server.start();
+
+        const { epoch, notes } = await vault.bootstrap();
+        expect(epoch).not.toBe(originalEpoch);
+        expect(notes).toStrictEqual([]);
+        await expect(vault.openConflictDraft(noteId, draftId)).resolves.toMatchObject({ content: submitted });
+        await author.start();
+        await expect.poll(() => author.engine.epoch, options).toBe(epoch);
+        expect(author.engine.note(noteId)?.conflictDrafts).toStrictEqual([draftId]);
+        expect(author.engine.visibleNotes()).toStrictEqual([]);
+        expect(author.engine.unsettled()).toStrictEqual([]);
+        await expect(server.files()).resolves.toStrictEqual(new Map());
+
+        await author.stop();
+        await author.start();
+        expect(author.engine.note(noteId)?.conflictDrafts).toStrictEqual([draftId]);
+        await author.stop();
+        await server.kill();
+        await server.restore("before-conflict");
+        await server.start();
+
+        const earlier = await vault.bootstrap();
+        expect(earlier.epoch).not.toBe(epoch);
+        // An older tab may attempt to replay the local-only marker as a deleted revision.
+        await expect(vault.recoverNote(noteId, {
+          epoch: originalEpoch, revision: -1, state: { kind: "deleted" },
+        })).resolves.toStrictEqual({ outcome: "superseded" });
+        await expect(vault.openConflictDraft(noteId, draftId)).rejects.toMatchObject({
+          status: 404, kind: { code: "conflict_draft_not_found" },
+        });
+        await author.start();
+        await expect.poll(() => author.engine.epoch, options).toBe(earlier.epoch);
+        await expect.poll(() => author.engine.text(noteId), options).toBe(current);
+        expect(author.engine.unsentNotes()).toBe(0);
+        await expect(server.files()).resolves.toStrictEqual(new Map([["Restore.md", current]]));
+      } finally {
+        await Promise.all([author.stop(), peer.stop()]);
+      }
+    });
   });
 });
